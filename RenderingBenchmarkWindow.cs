@@ -68,7 +68,8 @@ public partial class MainWindow
         var dispatcher = Dispatcher;
         int textureBudget = preferences.GpuTextureCacheMiB, resourceBudget = preferences.GpuResourceCacheMiB;
         var disabledEffects = preferences.CpuOnlyGpuEffects ?? [];
-        var effectOptions = new GpuEffectOptions(disabledEffects, preferences.CpuOnlyOuterGlow);
+        var approximateEffects = preferences.ApproximateGpuEffects ?? [];
+        var effectOptions = new GpuEffectOptions(disabledEffects, preferences.CpuOnlyOuterGlow, approximateEffects);
 
         try
         {
@@ -179,7 +180,7 @@ public partial class MainWindow
             }
 
             return new(rows.ToArray(), cpu.Snapshot(), gpuMetrics.Snapshot(),
-                $"Profile: {profile} · Warm-ups: {warmups} · Runs: {runs} · Sample multiplier: {multiplier} · Requested cache MiB: textures {textureBudget}, Skia {resourceBudget} (0 = automatic). CPU-only effect preferences: {(disabledEffects.Length == 0 ? "none" : string.Join(", ", disabledEffects))}. Outer Glow GPU enabled: {effectOptions.AllowsOuterGlow}.");
+                $"Profile: {profile} · Warm-ups: {warmups} · Runs: {runs} · Sample multiplier: {multiplier} · Requested cache MiB: textures {textureBudget}, Skia {resourceBudget} (0 = automatic). CPU-only effect preferences: {(disabledEffects.Length == 0 ? "none" : string.Join(", ", disabledEffects))}. Outer Glow GPU enabled: {effectOptions.AllowsOuterGlow}. GPU alternatives enabled: {(approximateEffects.Length == 0 ? "none" : string.Join(", ", approximateEffects))}.");
         }
     }
 

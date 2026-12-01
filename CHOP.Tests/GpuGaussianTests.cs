@@ -40,4 +40,15 @@ public sealed class GpuGaussianTests
         Assert.False(outerOnly.AllowsOuterGlow);
         Assert.True(outerOnly.Allows(EffectKind.Glow));
     }
+    [Fact]
+    public void ApproximatePathIsOptInAndHonorsTheIndividualCpuSwitch()
+    {
+        Assert.False(new GpuEffectOptions().AllowsApproximation(GpuApproximateEffect.GaussianBlur));
+        var options = new GpuEffectOptions([EffectKind.Glow], approximate:
+            [GpuApproximateEffect.GaussianBlur, GpuApproximateEffect.InnerGlow, GpuApproximateEffect.OuterGlow]);
+        Assert.True(options.AllowsApproximation(GpuApproximateEffect.GaussianBlur));
+        Assert.False(options.AllowsApproximation(GpuApproximateEffect.InnerGlow));
+        Assert.True(options.AllowsApproximation(GpuApproximateEffect.OuterGlow));
+        Assert.False(options.AllowsApproximation(GpuApproximateEffect.DropShadow));
+    }
 }

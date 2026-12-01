@@ -97,6 +97,19 @@ public partial class MainWindow
         foreach (var (kind, label) in supported)
             effectChecks.Add(kind, Check(switches, label, policy.Allows(kind)));
         var outerGlow = Check(switches, "Outer Glow (Normal blend)", !preferences.CpuOnlyOuterGlow);
+        var approximatePage = Page("GPU Alternatives");
+        approximatePage.Children.Add(new TextBlock { Text = "Allow additional GPU settings for these effects. The preview may differ from CPU rendering.",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
+        var alternatives = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
+        approximatePage.Children.Add(alternatives);
+        var approximateChecks = new Dictionary<GpuApproximateEffect, CheckBox>();
+        foreach (var (feature, label) in new (GpuApproximateEffect, string)[]
+        {
+            (GpuApproximateEffect.GaussianBlur, "Gaussian Blur"), (GpuApproximateEffect.DropShadow, "Drop Shadow"),
+            (GpuApproximateEffect.InnerShadow, "Inner Shadow"), (GpuApproximateEffect.InnerGlow, "Inner Glow"),
+            (GpuApproximateEffect.OuterGlow, "Outer Glow")
+        })
+            approximateChecks.Add(feature, Check(alternatives, label, preferences.ApproximateGpuEffects?.Contains(feature) == true));
         var rulers = Page("Units and Rulers");
         rulers.Children.Add(new Label { Content = "Ruler units" });
         var units = new ComboBox { ItemsSource = Enum.GetValues<RulerUnit>(), SelectedItem = preferences.RulerUnit };
@@ -122,10 +135,13 @@ public partial class MainWindow
                 !int.TryParse(resources.Text, out int resourceBudget) || resourceBudget is < 0 or > GpuCacheBudget.MaximumOverrideMiB) return;
             var disabled = effectChecks.Where(entry => entry.Value.IsChecked != true).Select(entry => entry.Key).ToArray();
             bool disableOuter = outerGlow.IsChecked != true;
-            bool gpuChanged = preferences.CpuOnlyOuterGlow != disableOuter || !disabled.ToHashSet().SetEquals(preferences.CpuOnlyGpuEffects ?? []) || preferences.ExperimentalGpu != (useGpu.IsChecked == true) ||
+            var approximate = approximateChecks.Where(entry => entry.Value.IsChecked == true).Select(entry => entry.Key).ToArray();
+            bool gpuChanged = !approximate.ToHashSet().SetEquals(preferences.ApproximateGpuEffects ?? []) ||
+                preferences.CpuOnlyOuterGlow != disableOuter || !disabled.ToHashSet().SetEquals(preferences.CpuOnlyGpuEffects ?? []) || preferences.ExperimentalGpu != (useGpu.IsChecked == true) ||
                 preferences.GpuTextureCacheMiB != textureBudget || preferences.GpuResourceCacheMiB != resourceBudget;
             preferences.CpuOnlyGpuEffects = disabled;
             preferences.CpuOnlyOuterGlow = disableOuter;
+            preferences.ApproximateGpuEffects = approximate;
             preferences.GpuTextureCacheMiB = textureBudget;
             preferences.GpuResourceCacheMiB = resourceBudget;
             preferences.ExperimentalGpu = useGpu.IsChecked == true;

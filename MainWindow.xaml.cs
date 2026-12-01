@@ -86,6 +86,7 @@ public partial class MainWindow : Window
         public int GpuResourceCacheMiB { get; set; }
         public EffectKind[] CpuOnlyGpuEffects { get; set; } = [];
         public bool CpuOnlyOuterGlow { get; set; }
+        public GpuApproximateEffect[] ApproximateGpuEffects { get; set; } = [];
         public bool ShowPixelGrid { get; set; } = true;
         public double FillSamplingDiameter { get; set; } = 48;
         public int CheckerSize { get; set; } = 8;
@@ -1135,7 +1136,7 @@ public partial class MainWindow : Window
                     maskLayer is not null || vectorLayer is not null ? "mask view" :
                     cached ? null : SkiaRenderer.GpuIneligibilityReason(target);
                 var accelerator = !cached && fallback is null ? gpu ??= new WindowsGpuCompositor(preferences.GpuTextureCacheMiB, preferences.GpuResourceCacheMiB,
-                    new GpuEffectOptions(preferences.CpuOnlyGpuEffects, preferences.CpuOnlyOuterGlow)) : null;
+                    new GpuEffectOptions(preferences.CpuOnlyGpuEffects, preferences.CpuOnlyOuterGlow, preferences.ApproximateGpuEffects)) : null;
                 var frame = cached ? (Pixels: session.Composite!, Frame: session.Frame!, Backend: session.RenderBackend) : await Task.Run(() =>
                 {
                     if (shift is { } offset && snapshot.Selection is { } area && targetId is not null &&

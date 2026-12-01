@@ -31,6 +31,26 @@ public static partial class RenderBenchmarkWorkload
         CreateCases(new("Hard Drop Shadow", n => [Shadow(n) with { Id = "hard-shadow", Spread = 100,
             Contour = n % 2 == 0 ? StyleContour.Linear : StyleContour.Rounded }])).ToArray());
 
+    private static IReadOnlyList<RenderBenchmarkScenario> AlternativeScenarios => alternativeScenarios.Value;
+    private static readonly Lazy<IReadOnlyList<RenderBenchmarkScenario>> alternativeScenarios = new(() =>
+        new RenderBenchmarkScenario[]
+        {
+            new("GPU alternative / Gaussian Blur range", 3, (_, doc, n) => IsolateEffect(doc,
+                new Effect("alternative-blur", EffectKind.GaussianBlur, A: (n % 3) switch { 0 => .6, 1 => 1.5, _ => 22 })),
+                ExpectedEffects: [EffectKind.GaussianBlur]),
+            new("GPU alternative / Drop Shadow contour", 3, (_, doc, n) => IsolateEffect(doc,
+                Shadow(n) with { Id = "alternative-shadow", Contour = StyleContour.Rounded }), ExpectedEffects: [EffectKind.DropShadow]),
+            new("GPU alternative / Inner Shadow small blur", 3, (_, doc, n) => IsolateEffect(doc,
+                Shadow(n) with { Id = "alternative-inner-shadow", Kind = EffectKind.InnerShadow, Size = 1 + n % 3 * .25 }),
+                ExpectedEffects: [EffectKind.InnerShadow]),
+            new("GPU alternative / Inner Glow small blur", 3, (_, doc, n) => IsolateEffect(doc,
+                Glow(n, StrokeAlignment.Inside) with { Id = "alternative-inner-glow", Size = 1 + n % 3 * .25 }),
+                ExpectedEffects: [EffectKind.Glow]),
+            new("GPU alternative / Outer Glow range and contour", 3, (_, doc, n) => IsolateEffect(doc,
+                Glow(n, StrokeAlignment.Outside) with { Id = "alternative-outer-glow", Size = 9 + n,
+                    GlowRange = 65, Contour = StyleContour.Rounded }), ExpectedEffects: [EffectKind.Glow])
+        });
+
     private static IEnumerable<RenderBenchmarkScenario> CreateCases(StyleCase style)
     {
         var initial = style.Effects(0);

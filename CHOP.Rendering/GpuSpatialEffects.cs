@@ -62,6 +62,18 @@ public sealed partial class SkiaRenderer
         }
         """));
 
+    private static readonly Lazy<SKRuntimeEffect?> SoftShadowContourShader = new(() => Compile(CoverageCurveSource + """
+        uniform shader shadow;
+        uniform float maximum;
+        uniform int contour;
+        float4 main(float2 p) {
+            float4 sample = shadow.eval(p);
+            if (sample.a == 0 || maximum == 0) return sample;
+            float alpha = floor(curve(sample.a / maximum, contour) * maximum * 255 + .5) / 255;
+            return float4(sample.rgb * (alpha / sample.a), alpha);
+        }
+        """));
+
     public sealed partial class GpuCompositor
     {
         private bool TryDrawStroke(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect)
@@ -93,9 +105,10 @@ public sealed partial class SkiaRenderer
         {
             double sigma = effect.Size * (1 - effect.Spread / 100);
             int spread = (int)Math.Round(effect.Size * effect.Spread / 100);
-            if (sigma is < 2 or > 16 || spread > MaxMorphologyRadius || effect.Contour != StyleContour.Linear ||
-                GaussianShader.Value is null || ShadowCoverageShader.Value is null) return false;
-            var (weights, radius) = GaussianWeights(sigma);
+            bool extendedContour = effect.Contour != StyleContour.Linear;
+            if (!CanUseGpuBlur(sigma, GpuApproximateEffect.DropShadow) || spread > MaxMorphologyRadius ||
+                (extendedContour && (!effectOptions.AllowsApproximation(GpuApproximateEffect.DropShadow) ||
+                    SoftShadowContourShader.Value is null)) || ShadowCoverageShader.Value is null) return false;
             int padding = (int)Math.Ceiling(3 * sigma);
             double angle = effect.A * Math.PI / 180;
             int dx = (int)Math.Round(Math.Cos(angle) * effect.B), dy = (int)Math.Round(Math.Sin(angle) * effect.B);
@@ -111,14 +124,31 @@ public sealed partial class SkiaRenderer
                     if (bw > 16384 || bh > 16384 || (long)bw * bh > 32_000_000) return null;
                     using var tint = CreateSpatialSurface(width, height);
                     if (tint is null || !DrawShadowCoverage(tint.Canvas, image, width, height,
-                        spread, spread, spread, effect, CreateSpatialSurface)) return null;
+                        spread, spread, spread, effect with { Contour = StyleContour.Linear }, CreateSpatialSurface)) return null;
                     using var tinted = tint.Snapshot();
-                    using var blurred = RenderGaussian(tinted, new(-padding, -padding, bw, bh),
-                        weights, radius, CreateSpatialSurface, straightSource: false);
+                    using var blurred = RenderConfiguredBlur(tinted, new(-padding, -padding, bw, bh),
+                        sigma, GpuApproximateEffect.DropShadow, straightSource: false);
                     if (blurred is null) return null;
                     using var result = CreateSpatialSurface(region.Width, region.Height);
                     if (result is null) return null;
-                    result.Canvas.DrawImage(blurred, left - region.X, top - region.Y);
+                    if (extendedContour)
+                    {
+                        var shader = SoftShadowContourShader.Value!;
+                        using var alpha = blurred.ToShader(SKShaderTileMode.Decal, SKShaderTileMode.Decal);
+                        if (alpha is null) return null;
+                        float maximum = (float)(PixelValue.FromArgb(Format.Color(effect.Ink)).A * effect.Opacity);
+                        var uniforms = new SKRuntimeEffectUniforms(shader) { ["maximum"] = maximum, ["contour"] = (int)effect.Contour };
+                        using var contour = shader.ToShader(uniforms, new SKRuntimeEffectChildren(shader) { ["shadow"] = alpha });
+                        if (contour is null) return null;
+                        using var contourPaint = new SKPaint { Shader = contour };
+                        result.Canvas.Save();
+                        result.Canvas.Translate(left - region.X, top - region.Y);
+                        result.Canvas.DrawRect(SKRect.Create(0, 0, bw, bh), contourPaint);
+                        result.Canvas.Restore();
+                        if (HasMatchingBlurKernel(sigma))
+                            renderer.Diagnostics?.Count("GPU approximate effect · DropShadow");
+                    }
+                    else result.Canvas.DrawImage(blurred, left - region.X, top - region.Y);
                     result.Canvas.DrawImage(image, -region.X, -region.Y);
                     return result.Snapshot();
                 });

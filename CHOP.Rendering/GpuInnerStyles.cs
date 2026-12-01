@@ -50,8 +50,9 @@ public sealed partial class SkiaRenderer
             bool shadow = effect.Kind == EffectKind.InnerShadow;
             int spread = shadow ? 0 : (int)Math.Round(effect.Size * effect.Spread / 100);
             double sigma = shadow ? effect.Size : effect.Size * (1 - effect.Spread / 100);
-            if (effect.ProfiledCmykStyle || sigma is < 2 or > 16 || spread > MaxMorphologyRadius ||
-                InnerStyleShader.Value is not { } shader || GaussianShader.Value is null) return false;
+            var feature = shadow ? GpuApproximateEffect.InnerShadow : GpuApproximateEffect.InnerGlow;
+            if (effect.ProfiledCmykStyle || !CanUseGpuBlur(sigma, feature) || spread > MaxMorphologyRadius ||
+                InnerStyleShader.Value is not { } shader) return false;
             int pad = (int)Math.Ceiling(3 * sigma);
             var ink = PixelValue.FromArgb(Format.Color(effect.Ink));
             double angle = effect.A * Math.PI / 180;
@@ -61,7 +62,7 @@ public sealed partial class SkiaRenderer
                 pixels => new(0, 0, pixels.Width, pixels.Height),
                 (image, region) =>
                 {
-                    using var filtered = CreateBlurredAlpha(image, effect, spread, sigma);
+                    using var filtered = CreateBlurredAlpha(image, effect, spread, sigma, feature);
                     var sampling = new SKSamplingOptions(SKFilterMode.Nearest);
                     using var alpha = filtered?.ToShader(SKShaderTileMode.Decal, SKShaderTileMode.Decal, sampling,
                         SKMatrix.CreateTranslation(-pad - spread, -pad - spread));
@@ -85,16 +86,20 @@ public sealed partial class SkiaRenderer
         {
             int spread = (int)Math.Round(effect.Size * effect.Spread / 100);
             double sigma = Math.Max(.1, (effect.Size - spread) / 3) * (effect.PreciseGlow ? .75 : 1);
-            if (effect.ProfiledCmykStyle || sigma is < 2 or > 16 || spread > MaxMorphologyRadius ||
-                effect.Contour != StyleContour.Linear || effect.GlowRange != 50 ||
-                OuterGlowShader.Value is not { } shader || GaussianShader.Value is null) return false;
+            const GpuApproximateEffect feature = GpuApproximateEffect.OuterGlow;
+            bool extendedContour = effect.Contour != StyleContour.Linear || effect.GlowRange != 50;
+            if (effect.ProfiledCmykStyle || !CanUseGpuBlur(sigma, feature) || spread > MaxMorphologyRadius ||
+                (extendedContour && !effectOptions.AllowsApproximation(feature)) ||
+                OuterGlowShader.Value is not { } shader) return false;
             int padding = spread + (int)Math.Ceiling(3 * sigma);
             var ink = PixelValue.FromArgb(Format.Color(effect.Ink));
             return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect,
                 pixels => new(-padding, -padding, pixels.Width + 2 * padding, pixels.Height + 2 * padding),
                 (image, region) =>
                 {
-                    using var filtered = CreateBlurredAlpha(image, effect, spread, sigma);
+                    using var filtered = CreateBlurredAlpha(image, effect, spread, sigma, feature);
+                    if (filtered is not null && extendedContour && HasMatchingBlurKernel(sigma))
+                        renderer.Diagnostics?.Count($"GPU approximate effect · {feature}");
                     using var alpha = filtered?.ToShader(SKShaderTileMode.Decal, SKShaderTileMode.Decal);
                     if (alpha is null) return null;
                     var uniforms = new SKRuntimeEffectUniforms(shader)
@@ -111,9 +116,8 @@ public sealed partial class SkiaRenderer
                 });
         }
 
-        private SKImage? CreateBlurredAlpha(SKImage image, Effect effect, int spread, double sigma)
+        private SKImage? CreateBlurredAlpha(SKImage image, Effect effect, int spread, double sigma, GpuApproximateEffect feature)
         {
-            var (weights, radius) = GaussianWeights(sigma);
             int pad = (int)Math.Ceiling(3 * sigma);
             int w = image.Width + 2 * spread, h = image.Height + 2 * spread;
             int bw = w + 2 * pad, bh = h + 2 * pad;
@@ -123,7 +127,7 @@ public sealed partial class SkiaRenderer
             if (coverage is null || !DrawShadowCoverage(coverage.Canvas, image, w, h, spread, spread,
                 spread, coverageEffect, CreateSpatialSurface)) return null;
             using var expanded = coverage.Snapshot();
-            return RenderGaussian(expanded, new(-pad, -pad, bw, bh), weights, radius, CreateSpatialSurface, straightSource: false);
+            return RenderConfiguredBlur(expanded, new(-pad, -pad, bw, bh), sigma, feature, straightSource: false);
         }
     }
 }

@@ -56,11 +56,33 @@ public sealed partial class SkiaRenderer
 
     public sealed partial class GpuCompositor
     {
+        private static bool HasMatchingBlurKernel(double sigma) => sigma is >= 2 and <= 16 && GaussianShader.Value is not null;
+
+        private bool CanUseGpuBlur(double sigma, GpuApproximateEffect effect) =>
+            HasMatchingBlurKernel(sigma) || (sigma > 0 && effectOptions.AllowsApproximation(effect));
+
+        private SKImage? RenderConfiguredBlur(SKImage image, Area region, double sigma, GpuApproximateEffect effect,
+            bool straightSource = true)
+        {
+            if (HasMatchingBlurKernel(sigma))
+            {
+                var (weights, radius) = GaussianWeights(sigma);
+                return RenderGaussian(image, region, weights, radius, CreateSpatialSurface, straightSource);
+            }
+            if (sigma <= 0 || !effectOptions.AllowsApproximation(effect)) return null;
+            using var surface = CreateSpatialSurface(region.Width, region.Height);
+            if (surface is null) return null;
+            using var blur = SKImageFilter.CreateBlur((float)sigma, (float)sigma, SKShaderTileMode.Decal);
+            if (blur is null) return null;
+            using var paint = new SKPaint { ImageFilter = blur };
+            surface.Canvas.DrawImage(image, -region.X, -region.Y, paint);
+            renderer.Diagnostics?.Count($"GPU approximate effect · {effect}");
+            return surface.Snapshot();
+        }
+
         private bool TryDrawGaussian(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect)
         {
-            // Small blurs and wider kernels use different CPU algorithms.
-            if (effect.A is < 2 or > 16 || GaussianShader.Value is null) return false;
-            var (weights, radius) = GaussianWeights(effect.A);
+            if (!CanUseGpuBlur(effect.A, GpuApproximateEffect.GaussianBlur)) return false;
             int pad = (int)Math.Ceiling(3 * effect.A);
             return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect,
                 pixels =>
@@ -69,7 +91,7 @@ public sealed partial class SkiaRenderer
                     return width > 16384 || height > 16384 || (long)width * height > 32_000_000
                         ? new(0, 0, pixels.Width, pixels.Height) : new(-pad, -pad, width, height);
                 },
-                (image, region) => RenderGaussian(image, region, weights, radius, CreateSpatialSurface));
+                (image, region) => RenderConfiguredBlur(image, region, effect.A, GpuApproximateEffect.GaussianBlur));
         }
     }
 
