@@ -10,8 +10,8 @@ public readonly record struct GpuCacheBudget(int TextureMiB, int ResourceMiB)
     public static GpuCacheBudget Choose(int? reportedAvailableMiB = null, int textureOverrideMiB = 0, int resourceOverrideMiB = 0)
     {
         int available = reportedAvailableMiB ?? 512;
-        int textures = Math.Clamp(available / 8, 16, 192);
-        int resources = Math.Clamp(available / 4, 32, 384);
+        int textures = Math.Clamp(available / 8, 1, 192);
+        int resources = Math.Clamp(available / 4, 1, 384);
         return new(Override(textureOverrideMiB, textures), Override(resourceOverrideMiB, resources));
 
         static int Override(int value, int automatic) => value is > 0 and <= MaximumOverrideMiB ? value : automatic;

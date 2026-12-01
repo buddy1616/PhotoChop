@@ -35,6 +35,8 @@ public static class RenderBenchmarkWorkload
         }),
         new("Clipping stack and CPU fallback", 1, (engine, doc, _) => engine.Preview(doc,
             Command.Of("layer.clipping", true, "layer-2"))),
+        new("Repeated clipping fallback", 3, (engine, doc, _) => engine.Preview(doc,
+            Command.Of("layer.clipping", true, "layer-2"))),
         new("Render without effects", 3, (_, doc, _) => IsolateEffect(doc)),
         new("Isolated Color Overlay", 5, (_, doc, sample) => IsolateEffect(doc,
             doc.Layers[1].Effects[1] with { Opacity = .3 + sample * .08 })),
@@ -42,12 +44,15 @@ public static class RenderBenchmarkWorkload
             doc.Layers[1].Effects[0] with { A = .14 + sample * .025 })),
         new("Chained pointwise adjustments", 5, (_, doc, sample) => IsolateEffect(doc,
             doc.Layers[1].Effects[0] with { A = .21 + sample * .03 },
-            doc.Layers[1].Effects[1], new Effect("chain-hue", EffectKind.HueSaturation, A: 25, B: .2)))
+            doc.Layers[1].Effects[1], new Effect("chain-hue", EffectKind.HueSaturation, A: 25, B: .2))),
+        new("Isolated Gradient Overlay", 5, (_, doc, sample) => IsolateEffect(doc,
+            new Effect("gradient", EffectKind.GradientOverlay, A: 15 + sample * 29, Mode: Blend.Multiply, Opacity: .75,
+                Stops: [new(0, "#FF449AEF"), new(.35, "#6033AA55"), new(1, "#FFFF7722")])))
     });
 
     private static Document IsolateEffect(Document document, params Effect[] effects) =>
         document with { Layers = document.Layers.Select((layer, index) =>
-            layer with { Effects = index == 1 ? effects : [] }).ToArray() };
+            index != 1 && layer.Effects.Length == 0 ? layer : layer with { Effects = index == 1 ? effects : [] }).ToArray() };
 
     private static Document Paint(CommandEngine engine, Document doc, int sample, TonalStroke tone) =>
         engine.Preview(doc, Command.Of("layer.paintStroke", Stroke(doc, sample, tone), "layer-1"));

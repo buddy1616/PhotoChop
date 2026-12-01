@@ -54,6 +54,24 @@ public sealed partial class SkiaRenderer
         private SKImageInfo retainedInfo;
         private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pixels, EffectTextureKeys> effectKeys = new();
 
+        private sealed record LayerRevision(Pixels Pixels, PixelShift[] Shifts, object Owner);
+        private readonly Dictionary<object, Dictionary<string, LayerRevision>> revisionOwners = new(ReferenceEqualityComparer.Instance);
+
+        private object? RevisionOwner(object? document, Layer layer)
+        {
+            if (document is null || layer.Kind != LayerKind.Raster || layer.Pixels is not { } pixels) return document;
+            if (!revisionOwners.TryGetValue(document, out var layers)) revisionOwners.Add(document, layers = new());
+            if (layers.TryGetValue(layer.Id, out var previous))
+            {
+                if (ReferenceEquals(previous.Pixels, pixels) && ReferenceEquals(previous.Shifts, layer.PixelShifts))
+                    return previous.Owner;
+                textures.ReleaseOwner(previous.Owner, renderer.Diagnostics, "GPU obsolete pixel revision release");
+            }
+            var owner = new object();
+            layers[layer.Id] = new(pixels, layer.PixelShifts, owner);
+            return owner;
+        }
+
         internal GpuCompositor(SkiaRenderer renderer, GRContext context, GpuCacheBudget budget)
         {
             this.renderer = renderer;
@@ -70,6 +88,15 @@ public sealed partial class SkiaRenderer
             if (!CanCompositeOnGpu(document)) return null;
             if (context.IsAbandoned) throw new InvalidOperationException("Skia lost the OpenGL context.");
             if (Math.Max(document.Width, document.Height) > context.MaxRenderTargetSize) return null;
+            if (cacheOwner is not null && revisionOwners.TryGetValue(cacheOwner, out var knownLayers))
+            {
+                var currentLayers = document.AllLayers().Select(layer => layer.Id).ToHashSet(StringComparer.Ordinal);
+                foreach (var id in knownLayers.Keys.Where(id => !currentLayers.Contains(id)).ToArray())
+                {
+                    textures.ReleaseOwner(knownLayers[id].Owner, diagnostics, "GPU deleted layer release");
+                    knownLayers.Remove(id);
+                }
+            }
             var region = new Area(0, 0, document.Width, document.Height);
             var info = new SKImageInfo(region.Width, region.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
             bool retain = (long)info.RowBytes * info.Height <= budget.ResourceBytes / 2;
@@ -115,8 +142,10 @@ public sealed partial class SkiaRenderer
                 if (!layer.Visible || layer.Opacity == 0) return;
                 if (layer.Kind != LayerKind.Group || !CanDrawGroupDirectly(layer))
                 {
-                    renderer.Draw(canvas, layer, region, parent, DrawGpuFrame,
-                        drawEffects: document.Color == PixelBuffer.Rgba8 && document.IccProfile is null ? DrawGpuEffects : null);
+                    var owner = RevisionOwner(cacheOwner, layer);
+                    renderer.Draw(canvas, layer, region, parent, (c, frame, paint) => DrawGpuFrame(c, frame, paint, owner),
+                        drawEffects: document.Color == PixelBuffer.Rgba8 && document.IccProfile is null
+                            ? (c, item, chain, bounds, paint) => DrawGpuEffects(c, item, chain, bounds, paint, owner) : null);
                     return;
                 }
                 using var timing = renderer.MeasureLayer(layer);
@@ -128,7 +157,7 @@ public sealed partial class SkiaRenderer
                 if (isolate) canvas.Restore();
             }
 
-            bool DrawGpuEffects(SKCanvas target, Layer layer, Effect[] effects, Area? fillArea, SKPaint paint)
+            bool DrawGpuEffects(SKCanvas target, Layer layer, Effect[] effects, Area? fillArea, SKPaint paint, object? owner)
             {
                 if (layer.Kind == LayerKind.Path) return false;
                 var ordered = OrderedEffects(effects).Where(ProcessesPixels).ToArray();
@@ -147,8 +176,12 @@ public sealed partial class SkiaRenderer
                 Effect[] chain = ordered[start..];
                 if (layer.FillOpacity != 1)
                     chain = [.. chain, new Effect("fill-opacity", EffectKind.Opacity, A: layer.FillOpacity)];
-                if (chain.Length > 12 || PointwiseShader.Value is null || PremultiplyShader.Value is null) return false;
-                var key = effectKeys.GetOrCreateValue(pixels).Get(pixels, chain);
+                if (chain.Length > 12) return false;
+                diagnostics?.Count(PointwiseShader.IsValueCreated && PremultiplyShader.IsValueCreated
+                    ? "GPU pointwise runtime effects previously initialized" : "GPU pointwise runtime effects first initialization");
+                if (PointwiseShader.Value is null || PremultiplyShader.Value is null) return false;
+                var key = effectKeys.GetOrCreateValue(pixels).Get(pixels, chain, out var expired);
+                if (expired is not null) textures.RemoveExpiredEffect(expired, diagnostics);
                 try
                 {
                     textures.Use(key, _ =>
@@ -165,10 +198,10 @@ public sealed partial class SkiaRenderer
                             DrawPointwiseShader(effectSurface.Canvas, shader);
                             result = effectSurface.Snapshot();
                             foreach (var effect in chain) diagnostics?.Count($"GPU effect · {effect.Kind}");
-                        }, diagnostics, "GPU texture cache", cacheOwner);
+                        }, diagnostics, "GPU texture cache", owner);
                         return result ?? throw new PointwiseUnavailableException();
                     }, image => target.DrawImage(image, source.X, source.Y, new SKSamplingOptions(SKFilterMode.Linear), paint),
-                        diagnostics, "GPU effect result cache", cacheOwner);
+                        diagnostics, "GPU effect result cache", owner);
                     return true;
                 }
                 catch (PointwiseUnavailableException)
@@ -178,12 +211,12 @@ public sealed partial class SkiaRenderer
                 }
             }
 
-            void DrawGpuFrame(SKCanvas target, Frame frame, SKPaint? paint) =>
+            void DrawGpuFrame(SKCanvas target, Frame frame, SKPaint? paint, object? owner) =>
                 textures.Use(frame.Pixels, Upload, image =>
                 {
                     using var timing = diagnostics?.Measure("GPU DrawImage submission (CPU)");
                     target.DrawImage(image, frame.X, frame.Y, new SKSamplingOptions(SKFilterMode.Linear), paint);
-                }, diagnostics, "GPU texture cache", cacheOwner);
+                }, diagnostics, "GPU texture cache", owner);
         }
 
         private SKImage Upload(Pixels pixels)
@@ -200,6 +233,8 @@ public sealed partial class SkiaRenderer
         public void ReleaseDocument(object owner)
         {
             textures.ReleaseOwner(owner, renderer.Diagnostics);
+            if (revisionOwners.Remove(owner, out var layers))
+                foreach (var revision in layers.Values) textures.ReleaseOwner(revision.Owner, renderer.Diagnostics);
             ReleaseSurface();
             if (!context.IsAbandoned) context.PurgeUnlockedResources(false);
             RecordMemory();
@@ -313,7 +348,17 @@ public sealed partial class SkiaRenderer
             item.Image.Dispose();
         }
 
-        public void ReleaseOwner(object owner, RenderDiagnostics? diagnostics)
+        public void RemoveExpiredEffect(Pixels key, RenderDiagnostics? diagnostics)
+        {
+            lock (order)
+                if (lookup.TryGetValue(key, out var node))
+                {
+                    diagnostics?.Count("GPU expired effect variant release", node.Value.Bytes);
+                    Remove(node);
+                }
+        }
+
+        public void ReleaseOwner(object owner, RenderDiagnostics? diagnostics, string metric = "GPU texture cache document release")
         {
             lock (order)
             {
@@ -323,7 +368,7 @@ public sealed partial class SkiaRenderer
                     var next = node.Next;
                     if (node.Value.Owners is { } owners && owners.Remove(owner) && owners.Count == 0)
                     {
-                        diagnostics?.Count("GPU texture cache document release", node.Value.Bytes);
+                        diagnostics?.Count(metric, node.Value.Bytes);
                         Remove(node);
                     }
                     node = next;

@@ -6,7 +6,8 @@ namespace Chop.Rendering;
 
 public sealed partial class SkiaRenderer
 {
-    private static readonly Lazy<SKRuntimeEffect?> PointwiseShader = new(() => Compile("""
+    private static readonly Lazy<SKRuntimeEffect?> PointwiseShader = new(() => Compile(PointwiseSource));
+    private const string PointwiseSource = """
         uniform shader inputImage;
         uniform int operation;
         uniform int blendMode;
@@ -88,7 +89,25 @@ public sealed partial class SkiaRenderer
             // CPU effects store each step back to straight RGBA8 before the next operation.
             return floor(clamp(x,0,1)*255+.5)/255;
         }
-        """));
+        """;
+
+    private static readonly Lazy<SKRuntimeEffect?> GradientShader = new(() => Compile(PointwiseSource
+        .Replace("uniform float4 paramsB;", """
+            uniform float4 paramsB;
+            uniform float4 colors[8];
+            uniform float positions[8];
+            """, StringComparison.Ordinal)
+        .Replace("if (operation == 0) {", """
+            if (operation == 5) {
+                float position = clamp(dot(p - paramsB.yz, paramsA.xy) + .5, 0, 1);
+                float4 ink = colors[0];
+                for (int i = 1; i < 8; ++i) {
+                    float t = (position - positions[i-1]) / (positions[i] - positions[i-1]);
+                    ink = mix(ink, colors[i], clamp(t, 0, 1));
+                }
+                x.rgb = mix(x.rgb, overlay(x.rgb, ink.rgb), ink.a * paramsA.z);
+            } else if (operation == 0) {
+            """, StringComparison.Ordinal)));
 
     private static readonly Lazy<SKRuntimeEffect?> PremultiplyShader = new(() => Compile("""
         uniform shader inputImage;
@@ -97,6 +116,12 @@ public sealed partial class SkiaRenderer
             return float4(x.rgb*x.a,x.a);
         }
         """));
+
+    public static string GpuRuntimeEffectStatus =>
+        $"Pointwise: {Status(PointwiseShader)}; gradient: {Status(GradientShader)}.";
+
+    private static string Status(Lazy<SKRuntimeEffect?> effect) =>
+        !effect.IsValueCreated ? "cold" : effect.Value is null ? "unavailable" : "initialized";
 
     private static SKRuntimeEffect? Compile(string source)
     {
@@ -108,13 +133,14 @@ public sealed partial class SkiaRenderer
     private static bool CanRunPointwise(Effect effect) => effect.Kind switch
     {
         EffectKind.ColorOverlay => effect.CmykInk is null,
+        EffectKind.GradientOverlay => !effect.ProfiledCmykStyle && effect.Stops is { Length: >= 2 and <= 8 },
         EffectKind.BrightnessContrast or EffectKind.HueSaturation or EffectKind.Grayscale or EffectKind.Opacity => true,
         _ => false
     };
 
     private static SKShader? BuildPointwiseShader(SKImage source, Effect[] effects)
     {
-        if (PointwiseShader.Value is not { } effectShader || PremultiplyShader.Value is not { } premultiply ||
+        if (PointwiseShader.Value is not { } pointwise || PremultiplyShader.Value is not { } premultiply ||
             source.AlphaType is not (SKAlphaType.Unpremul or SKAlphaType.Opaque)) return null;
         var shader = source.ToRawShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp,
             new SKSamplingOptions(SKFilterMode.Nearest));
@@ -123,6 +149,8 @@ public sealed partial class SkiaRenderer
         {
             foreach (var effect in effects)
             {
+                var effectShader = effect.Kind == EffectKind.GradientOverlay ? GradientShader.Value : pointwise;
+                if (effectShader is null) return null;
                 var uniforms = new SKRuntimeEffectUniforms(effectShader);
                 float[] a = new float[4], b = new float[4];
                 int operation;
@@ -134,6 +162,31 @@ public sealed partial class SkiaRenderer
                         bool replaces = ReducesOverlayCoverage(effect);
                         a = [(float)ink.R, (float)ink.G, (float)ink.B, (float)((replaces ? 1 : ink.A) * effect.Opacity)];
                         b[0] = (float)(replaces ? 1 - effect.Opacity * (1 - ink.A) : 1);
+                        break;
+                    case EffectKind.GradientOverlay:
+                        operation = 5;
+                        double radians = effect.A * Math.PI / 180;
+                        double dx = Math.Cos(radians), dy = Math.Sin(radians);
+                        double extent = Math.Max(1, Math.Abs(dx) * (source.Width - 1) + Math.Abs(dy) * (source.Height - 1));
+                        a[0] = (float)(dx / extent);
+                        a[1] = (float)(dy / extent);
+                        a[2] = (float)effect.Opacity;
+                        b[1] = source.Width / 2f;
+                        b[2] = source.Height / 2f;
+                        float[] colors = new float[32], positions = new float[8];
+                        var stops = effect.Stops!;
+                        for (int i = 0; i < 8; i++)
+                        {
+                            var stop = stops[Math.Min(i, stops.Length - 1)];
+                            var color = PixelValue.FromArgb(Format.Color(stop.Color));
+                            positions[i] = i < stops.Length ? (float)stop.Position : i - stops.Length + 2;
+                            colors[i * 4] = (float)color.R;
+                            colors[i * 4 + 1] = (float)color.G;
+                            colors[i * 4 + 2] = (float)color.B;
+                            colors[i * 4 + 3] = (float)color.A;
+                        }
+                        uniforms["colors"] = colors;
+                        uniforms["positions"] = positions;
                         break;
                     case EffectKind.BrightnessContrast:
                         operation = 1;
@@ -193,11 +246,16 @@ public sealed partial class SkiaRenderer
     {
         private readonly List<(Effect[] Effects, Pixels Key)> entries = [];
 
-        public Pixels Get(Pixels pixels, Effect[] effects)
+        public Pixels Get(Pixels pixels, Effect[] effects, out Pixels? expired)
         {
+            expired = null;
             int index = entries.FindIndex(entry => entry.Effects.SequenceEqual(effects));
             if (index >= 0) return entries[index].Key;
-            if (entries.Count == 8) entries.RemoveAt(0);
+            if (entries.Count == 8)
+            {
+                expired = entries[0].Key;
+                entries.RemoveAt(0);
+            }
             var key = pixels with { };
             entries.Add((effects, key));
             return key;
