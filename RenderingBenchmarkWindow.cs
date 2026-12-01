@@ -12,9 +12,9 @@ namespace PhotoChop;
 public partial class MainWindow
 {
     private sealed record BenchmarkRow(string Route, string Size, string Scenario, string Backend,
-        int Samples, double MedianCommand, double MedianRender, double P95Render, double MaxRender, double MedianBitmap, double MedianViewport);
+        string ShaderState, int Samples, double MedianCommand, double MedianRender, double P95Render, double MaxRender, double MedianBitmap, double MedianViewport);
 
-    private sealed record BenchmarkResult(BenchmarkRow[] Rows, RenderDiagnosticSnapshot Cpu, RenderDiagnosticSnapshot Gpu);
+    private sealed record BenchmarkResult(BenchmarkRow[] Rows, RenderDiagnosticSnapshot Cpu, RenderDiagnosticSnapshot Gpu, string Configuration);
 
     private Window? renderingBenchmarkWindow;
     private BenchmarkResult? lastRenderingBenchmark;
@@ -27,10 +27,22 @@ public partial class MainWindow
             return;
         }
 
+        var settings = Form("Benchmark settings", ("Warm-up iterations per scenario (0–10)", "1"),
+            ("Independent runs (1–5)", "1"), ("Sample multiplier (1–10)", "1"));
+        if (settings is null) return;
+        if (!int.TryParse(settings[0], out int warmups) || warmups is < 0 or > 10 ||
+            !int.TryParse(settings[1], out int runs) || runs is < 1 or > 5 ||
+            !int.TryParse(settings[2], out int multiplier) || multiplier is < 1 or > 10)
+        {
+            MessageBox.Show(this, "Enter whole numbers within the displayed ranges.", "Rendering Benchmark");
+            return;
+        }
+
         var label = new TextBlock { Text = "Preparing benchmark…", Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap };
         var progress = new ProgressBar
         {
-            Height = 14, Maximum = 2 * RenderBenchmarkWorkload.Sizes.Count * RenderBenchmarkWorkload.Scenarios.Sum(item => item.Samples)
+            Height = 14, Maximum = 2 * runs * RenderBenchmarkWorkload.Sizes.Count *
+                RenderBenchmarkWorkload.Scenarios.Sum(item => item.Name == "Cold render" ? 1 : warmups + multiplier * item.Samples)
         };
         var panel = new StackPanel { Margin = new Thickness(16) };
         panel.Children.Add(label);
@@ -72,9 +84,11 @@ public partial class MainWindow
             var cpu = new RenderDiagnostics();
             var gpuMetrics = new RenderDiagnostics();
             var token = cancellation.Token;
+            for (int run = 1; run <= runs; run++)
             foreach (bool tryGpu in new[] { false, true })
             {
                 string route = tryGpu ? "GPU requested" : "CPU";
+                if (runs > 1) route += $" #{run}";
                 var diagnostics = tryGpu ? gpuMetrics : cpu;
                 _ = new SkiaRenderer().Composite(RenderBenchmarkWorkload.CreateDocument(64, 64));
                 foreach (var (width, height) in RenderBenchmarkWorkload.Sizes)
@@ -90,14 +104,19 @@ public partial class MainWindow
                     {
                         var samples = new List<(double Command, double Render, double Bitmap, double Viewport)>();
                         var backends = new HashSet<string>();
-                        for (int sample = 0; sample < scenario.Samples; sample++)
+                        string shaderBefore = tryGpu ? SkiaRenderer.GpuRuntimeEffectStatus : "—";
+                        bool cold = scenario.Name == "Cold render";
+                        int unmeasured = cold ? 0 : warmups;
+                        int measured = cold ? 1 : multiplier * scenario.Samples;
+                        for (int sample = -unmeasured; sample < measured; sample++)
                         {
                             token.ThrowIfCancellationRequested();
-                            string status = $"{route} · {size} · {scenario.Name} ({sample + 1}/{scenario.Samples})";
+                            string status = sample < 0 ? $"{route} · {size} · Warm up {scenario.Name}" :
+                                $"{route} · {size} · {scenario.Name} ({sample + 1}/{measured})";
                             await dispatcher.InvokeAsync(() => label.Text = status, DispatcherPriority.Background, token);
 
                             long start = Stopwatch.GetTimestamp();
-                            var target = scenario.Prepare(engine, document, sample);
+                            var target = scenario.Prepare(engine, document, Math.Max(sample, 0) % scenario.Samples);
                             double command = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                             start = Stopwatch.GetTimestamp();
                             var (accelerated, backend) = tryGpu
@@ -106,6 +125,11 @@ public partial class MainWindow
                                 : ((Pixels?)null, "CPU");
                             var pixels = accelerated ?? benchmarkRenderer.Composite(target);
                             double render = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                            if (sample < 0)
+                            {
+                                await dispatcher.InvokeAsync(() => { progress.Value++; }, DispatcherPriority.Background, token);
+                                continue;
+                            }
                             backends.Add(backend);
                             diagnostics.Backend(backend);
                             diagnostics.Count($"Backend · {backend}");
@@ -125,7 +149,7 @@ public partial class MainWindow
                             }, DispatcherPriority.Background, token);
                             samples.Add((command, render, conversion, viewport));
                         }
-                        rows.Add(new(route, size, scenario.Name, string.Join(", ", backends), samples.Count,
+                        rows.Add(new(route, size, scenario.Name, string.Join(", ", backends), shaderBefore, samples.Count,
                             Median(samples.Select(sample => sample.Command)), Median(samples.Select(sample => sample.Render)),
                             samples.Select(sample => sample.Render).Order().ElementAt((int)Math.Ceiling(.95 * samples.Count) - 1),
                             samples.Max(sample => sample.Render),
@@ -135,7 +159,8 @@ public partial class MainWindow
                 }
             }
 
-            return new(rows.ToArray(), cpu.Snapshot(), gpuMetrics.Snapshot());
+            return new(rows.ToArray(), cpu.Snapshot(), gpuMetrics.Snapshot(),
+                $"Warm-ups: {warmups} · Runs: {runs} · Sample multiplier: {multiplier} · Requested cache MiB: textures {textureBudget}, Skia {resourceBudget} (0 = automatic).");
         }
     }
 

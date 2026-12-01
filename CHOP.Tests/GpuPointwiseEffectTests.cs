@@ -20,6 +20,24 @@ public sealed class GpuPointwiseEffectTests
             new("overlay", EffectKind.ColorOverlay, Mode: blend, Ink: "#AEFF8050", Opacity: .62),
             new("hue", EffectKind.HueSaturation, A: 18, B: -.2)
         ];
+        AssertShaderParity(pixels, effects);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(43)]
+    [InlineData(192)]
+    public void GradientOverlayPreservesStopAlphaAndDirection(double angle)
+    {
+        var pixels = new Pixels(8, 6, Enumerable.Range(0, 8 * 6 * 4).Select(index =>
+            (byte)(80 + index * 17 % 176)).ToArray());
+        var gradient = new Effect("gradient", EffectKind.GradientOverlay, A: angle, Mode: Blend.Overlay, Opacity: .8,
+            Stops: [new(0, "#FF4050C0"), new(.33, "#40FFAA55"), new(1, "#FF6010E0")]);
+        AssertShaderParity(pixels, [gradient, new("gray", EffectKind.Grayscale)]);
+    }
+
+    private static void AssertShaderParity(Pixels pixels, Effect[] effects)
+    {
         var document = new Document("test", pixels.Width, pixels.Height)
         {
             Layers = [new Layer("source", "Source", LayerKind.Raster) { Pixels = pixels, Effects = effects }]

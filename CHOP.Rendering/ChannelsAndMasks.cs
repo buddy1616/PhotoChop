@@ -73,6 +73,7 @@ public sealed partial class SkiaRenderer
     {
         var basis = stack[0];
         if (!basis.Visible || basis.Opacity == 0) return;
+        using var timing = Diagnostics?.Measure("CPU clipping stack (inclusive)");
         using var surface = Surface(region.Width, region.Height, precision);
         using var canvas = new SKCanvas(surface);
         canvas.Clear(SKColors.Transparent);

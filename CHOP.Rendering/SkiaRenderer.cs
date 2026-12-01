@@ -1205,18 +1205,20 @@ public sealed partial class SkiaRenderer : IRasterBackend
     }
 
     private readonly ConditionalWeakTable<Layer, RasterEdit> resolved = new();
-    private readonly ConditionalWeakTable<Layer, Dictionary<(int, int), Pixels>> fills = new();
+    private readonly Dictionary<(string Color, int Width, int Height), WeakReference<Pixels>> fills = new();
 
     private Pixels FillSource(Layer layer, int width, int height)
     {
-        var sizes = fills.GetOrCreateValue(layer);
-        lock (sizes)
+        var key = (layer.Color, width, height);
+        lock (fills)
         {
-            if (sizes.TryGetValue((width, height), out var pixels)) return pixels;
+            if (fills.TryGetValue(key, out var cached) && cached.TryGetTarget(out var pixels)) return pixels;
+            if (fills.Count >= 32) fills.Clear();
             using var image = Surface(width, height);
             image.Erase(new SKColor(Format.Color(layer.Color)));
-            sizes.Clear();
-            return sizes[(width, height)] = Unpremultiply(image);
+            pixels = Unpremultiply(image);
+            fills[key] = new(pixels);
+            return pixels;
         }
     }
 
