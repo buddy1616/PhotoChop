@@ -557,6 +557,7 @@ public partial class MainWindow : Window
             .ToolTip = "Requires a GitHub account. You can also send feedback by email.";
         Item(help, "Email feedback…", () => OpenSupportLink("mailto:buddy.wagner@hotmail.com?subject=PhotoChop%20feedback"));
         Item(help, "Rendering Diagnostics…", ShowRenderingDiagnostics);
+        Item(help, "Run Rendering Benchmark…", RunRenderingBenchmark);
         Item(help, "Editing controls", () => MessageBox.Show(this,
             "Use the wheel to zoom. Pan with the middle mouse button or Space + drag.\nDrag layers to reorder. Drop onto the center of a group to move into it.\nDrag inside a selection to move its outline with the Selection tool. Use Ctrl or Shift to select multiple layers or log entries.", "CHOP"));
         help.Items.Add(new Separator());

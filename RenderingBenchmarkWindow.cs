@@ -1,0 +1,158 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Chop.Core;
+using Chop.Rendering;
+
+namespace PhotoChop;
+
+public partial class MainWindow
+{
+    private sealed record BenchmarkRow(string Route, string Size, string Scenario, string Backend,
+        int Samples, double MedianCommand, double MedianRender, double MedianBitmap, double MedianViewport);
+
+    private sealed record BenchmarkResult(BenchmarkRow[] Rows, RenderDiagnosticSnapshot Cpu, RenderDiagnosticSnapshot Gpu);
+
+    private Window? renderingBenchmarkWindow;
+    private BenchmarkResult? lastRenderingBenchmark;
+
+    private async void RunRenderingBenchmark()
+    {
+        if (renderingBenchmarkWindow is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+
+        var label = new TextBlock { Text = "Preparing benchmark…", Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap };
+        var progress = new ProgressBar
+        {
+            Height = 14, Maximum = 2 * RenderBenchmarkWorkload.Sizes.Count * RenderBenchmarkWorkload.Scenarios.Sum(item => item.Samples)
+        };
+        var panel = new StackPanel { Margin = new Thickness(16) };
+        panel.Children.Add(label);
+        panel.Children.Add(progress);
+        var dialog = new Window
+        {
+            Owner = this, Title = "Rendering Benchmark", Content = panel, Width = 470,
+            SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        using var cancellation = new CancellationTokenSource();
+        bool closed = false;
+        dialog.Closed += (_, _) => { closed = true; cancellation.Cancel(); };
+        renderingBenchmarkWindow = dialog;
+        dialog.Show();
+        var dispatcher = Dispatcher;
+
+        try
+        {
+            lastRenderingBenchmark = await Task.Run(Measure);
+            dialog.Close();
+            ShowRenderingDiagnostics();
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            if (!closed) MessageBox.Show(dialog, error.Message, "Rendering Benchmark", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            if (!closed) dialog.Close();
+            renderingBenchmarkWindow = null;
+        }
+
+        async Task<BenchmarkResult> Measure()
+        {
+            var rows = new List<BenchmarkRow>();
+            var cpu = new RenderDiagnostics();
+            var gpuMetrics = new RenderDiagnostics();
+            var token = cancellation.Token;
+            foreach (bool tryGpu in new[] { false, true })
+            {
+                string route = tryGpu ? "GPU requested" : "CPU";
+                var diagnostics = tryGpu ? gpuMetrics : cpu;
+                _ = new SkiaRenderer().Composite(RenderBenchmarkWorkload.CreateDocument(64, 64));
+                foreach (var (width, height) in RenderBenchmarkWorkload.Sizes)
+                {
+                    token.ThrowIfCancellationRequested();
+                    string size = $"{width} × {height}";
+                    var document = RenderBenchmarkWorkload.CreateDocument(width, height);
+                    var benchmarkRenderer = new SkiaRenderer { Diagnostics = diagnostics };
+                    var engine = new CommandEngine(benchmarkRenderer);
+                    using var gpuBenchmark = tryGpu ? new WindowsGpuCompositor() : null;
+                    foreach (var scenario in RenderBenchmarkWorkload.Scenarios)
+                    {
+                        var samples = new List<(double Command, double Render, double Bitmap, double Viewport)>();
+                        var backends = new HashSet<string>();
+                        for (int sample = 0; sample < scenario.Samples; sample++)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            string status = $"{route} · {size} · {scenario.Name} ({sample + 1}/{scenario.Samples})";
+                            await dispatcher.InvokeAsync(() => label.Text = status, DispatcherPriority.Background, token);
+
+                            long start = Stopwatch.GetTimestamp();
+                            var target = scenario.Prepare(engine, document, sample);
+                            double command = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                            start = Stopwatch.GetTimestamp();
+                            var (accelerated, backend) = tryGpu
+                                ? SkiaRenderer.GpuIneligibilityReason(target) is { } reason
+                                    ? ((Pixels?)null, $"CPU · {reason}") : gpuBenchmark!.TryComposite(benchmarkRenderer, target)
+                                : ((Pixels?)null, "CPU");
+                            var pixels = accelerated ?? benchmarkRenderer.Composite(target);
+                            double render = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                            backends.Add(backend);
+                            diagnostics.Backend(backend);
+                            diagnostics.Count($"Backend · {backend}");
+
+                            start = Stopwatch.GetTimestamp();
+                            var bitmap = EditorCanvas.Bitmap(pixels);
+                            double conversion = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                            diagnostics.RecordElapsed("Benchmark bitmap conversion (CPU)", start);
+                            double viewport = await dispatcher.InvokeAsync(() =>
+                            {
+                                long draw = Stopwatch.GetTimestamp();
+                                DrawBenchmarkViewport(bitmap, target);
+                                double elapsed = Stopwatch.GetElapsedTime(draw).TotalMilliseconds;
+                                diagnostics.RecordElapsed("Benchmark offscreen WPF viewport", draw);
+                                progress.Value++;
+                                return elapsed;
+                            }, DispatcherPriority.Background, token);
+                            samples.Add((command, render, conversion, viewport));
+                        }
+                        rows.Add(new(route, size, scenario.Name, string.Join(", ", backends), samples.Count,
+                            Median(samples.Select(sample => sample.Command)), Median(samples.Select(sample => sample.Render)),
+                            Median(samples.Select(sample => sample.Bitmap)), Median(samples.Select(sample => sample.Viewport))));
+                    }
+                }
+            }
+
+            return new(rows.ToArray(), cpu.Snapshot(), gpuMetrics.Snapshot());
+        }
+    }
+
+    private static double Median(IEnumerable<double> values)
+    {
+        var sorted = values.Order().ToArray();
+        return (sorted[(sorted.Length - 1) / 2] + sorted[sorted.Length / 2]) / 2;
+    }
+
+    private static void DrawBenchmarkViewport(BitmapSource bitmap, Document document)
+    {
+        const int width = 800, height = 600;
+        var size = new Size(width, height);
+        var canvas = new EditorCanvas
+        {
+            Frame = bitmap, ImageWidth = document.Width, ImageHeight = document.Height,
+            Zoom = Math.Min(width / (double)document.Width, height / (double)document.Height)
+        };
+        canvas.Measure(size);
+        canvas.Arrange(new Rect(size));
+        canvas.UpdateLayout();
+        var surface = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        surface.Render(canvas);
+    }
+}
