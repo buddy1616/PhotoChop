@@ -109,6 +109,67 @@ public sealed partial class SkiaRenderer
             } else if (operation == 0) {
             """, StringComparison.Ordinal)));
 
+    private static readonly Lazy<SKRuntimeEffect?> PatternShader = new(() => Compile(PointwiseSource
+        .Replace("uniform float4 paramsB;", """
+            uniform float4 paramsB;
+            uniform shader patternTile;
+
+            // Only bits 6–13 of the CPU hash are visible. Split the modular product so
+            // each integer intermediate is exactly representable in a SkSL float.
+            float hashByte(float coordinate, float factor) {
+                float x = mod(coordinate, 16384);
+                float product = mod(x, 128)*factor + floor(x/128)*mod(factor,128)*128;
+                return floor(mod(product,16384)/64);
+            }
+            float grain(float2 cell) {
+                float a = hashByte(cell.x, 13405);
+                float b = hashByte(cell.y, 159);
+                float value = 0;
+                float bit = 1;
+                for (int i = 0; i < 8; ++i) {
+                    value += abs(mod(a,2)-mod(b,2))*bit;
+                    a = floor(a/2);
+                    b = floor(b/2);
+                    bit *= 2;
+                }
+                return value/255;
+            }
+            """, StringComparison.Ordinal)
+        .Replace("if (operation == 0) {", """
+            if (operation == 6) {
+                // Correct reciprocal rounding at exact tile boundaries on GPU drivers.
+                float2 coordinate = floor(p)*256;
+                float2 cell = floor(coordinate/paramsA.x);
+                cell += step((cell+1)*paramsA.x, coordinate);
+                float4 ink;
+                if (paramsA.z == 2) {
+                    ink = patternTile.eval(cell + .5);
+                } else {
+                    float gray;
+                    if (paramsA.z == 1) {
+                        float2 band = mod(cell, 8);
+                        gray = .15 + (band.x < 3 ? .35 : 0) + (band.y < 3 ? .35 : 0);
+                    } else if (paramsA.z == 3) {
+                        gray = grain(cell);
+                    } else {
+                        gray = mod(floor(cell.x/8) + floor(cell.y/8), 2) == 0 ? .22 : .8;
+                    }
+                    ink = float4(gray, gray, gray, 1);
+                }
+                x.rgb = mix(x.rgb, overlay(x.rgb, ink.rgb), ink.a * paramsA.y);
+            } else if (operation == 0) {
+            """, StringComparison.Ordinal)));
+
+    private readonly ConditionalWeakTable<byte[], Pixels> patternTiles = new();
+
+    private Pixels ReadPatternTile(byte[] png) => patternTiles.GetValue(png, DecodePng);
+
+    private static SKShader? PatternTileShader(SKImage image) =>
+        image.Width <= 1024 && image.Height <= 1024 &&
+        image.AlphaType is SKAlphaType.Unpremul or SKAlphaType.Opaque
+            ? image.ToRawShader(SKShaderTileMode.Repeat, SKShaderTileMode.Repeat, new SKSamplingOptions(SKFilterMode.Nearest))
+            : null;
+
     private static readonly Lazy<SKRuntimeEffect?> PremultiplyShader = new(() => Compile("""
         uniform shader inputImage;
         float4 main(float2 p) {
@@ -118,7 +179,7 @@ public sealed partial class SkiaRenderer
         """));
 
     public static string GpuRuntimeEffectStatus =>
-        $"Pointwise: {Status(PointwiseShader)}; gradient: {Status(GradientShader)}.";
+        $"Pointwise: {Status(PointwiseShader)}; gradient: {Status(GradientShader)}; pattern: {Status(PatternShader)}.";
 
     private static string Status(Lazy<SKRuntimeEffect?> effect) =>
         !effect.IsValueCreated ? "cold" : effect.Value is null ? "unavailable" : "initialized";
@@ -133,12 +194,15 @@ public sealed partial class SkiaRenderer
     private static bool CanRunPointwise(Effect effect) => effect.Kind switch
     {
         EffectKind.ColorOverlay => effect.CmykInk is null,
+        EffectKind.PatternOverlay => !effect.ProfiledCmykStyle &&
+            effect.Texture is { Scale: > 0 } texture && texture.Scale * 256 == Math.Truncate(texture.Scale * 256) &&
+            (texture.Png is not null || texture.Preset is TexturePreset.Checker or TexturePreset.Weave or TexturePreset.Grain),
         EffectKind.GradientOverlay => !effect.ProfiledCmykStyle && effect.Stops is { Length: >= 2 and <= 8 },
         EffectKind.BrightnessContrast or EffectKind.HueSaturation or EffectKind.Grayscale or EffectKind.Opacity => true,
         _ => false
     };
 
-    private static SKShader? BuildPointwiseShader(SKImage source, Effect[] effects)
+    private static SKShader? BuildPointwiseShader(SKImage source, Effect[] effects, Func<byte[], SKShader?>? tileShader = null)
     {
         if (PointwiseShader.Value is not { } pointwise || PremultiplyShader.Value is not { } premultiply ||
             source.AlphaType is not (SKAlphaType.Unpremul or SKAlphaType.Opaque)) return null;
@@ -149,7 +213,12 @@ public sealed partial class SkiaRenderer
         {
             foreach (var effect in effects)
             {
-                var effectShader = effect.Kind == EffectKind.GradientOverlay ? GradientShader.Value : pointwise;
+                var effectShader = effect.Kind switch
+                {
+                    EffectKind.PatternOverlay => PatternShader.Value,
+                    EffectKind.GradientOverlay => GradientShader.Value,
+                    _ => pointwise
+                };
                 if (effectShader is null) return null;
                 var uniforms = new SKRuntimeEffectUniforms(effectShader);
                 float[] a = new float[4], b = new float[4];
@@ -162,6 +231,16 @@ public sealed partial class SkiaRenderer
                         bool replaces = ReducesOverlayCoverage(effect);
                         a = [(float)ink.R, (float)ink.G, (float)ink.B, (float)((replaces ? 1 : ink.A) * effect.Opacity)];
                         b[0] = (float)(replaces ? 1 - effect.Opacity * (1 - ink.A) : 1);
+                        break;
+                    case EffectKind.PatternOverlay:
+                        operation = 6;
+                        var texture = effect.Texture!;
+                        a[0] = (float)(texture.Scale * 256);
+                        a[1] = (float)effect.Opacity;
+                        a[2] = texture.Png is not null ? 2 : texture.Preset switch
+                        {
+                            TexturePreset.Weave => 1, TexturePreset.Grain => 3, _ => 0
+                        };
                         break;
                     case EffectKind.GradientOverlay:
                         operation = 5;
@@ -213,7 +292,12 @@ public sealed partial class SkiaRenderer
                 uniforms["blendMode"] = (int)effect.Mode;
                 uniforms["paramsA"] = a;
                 uniforms["paramsB"] = b;
-                var stage = effectShader.ToShader(uniforms, new SKRuntimeEffectChildren(effectShader) { ["inputImage"] = shader });
+                var children = new SKRuntimeEffectChildren(effectShader) { ["inputImage"] = shader };
+                var png = effect.Kind == EffectKind.PatternOverlay ? effect.Texture!.Png : null;
+                using var tile = png is null ? null : tileShader?.Invoke(png);
+                if (png is not null && tile is null) return null;
+                if (effect.Kind == EffectKind.PatternOverlay) children["patternTile"] = tile ?? shader;
+                var stage = effectShader.ToShader(uniforms, children);
                 if (stage is null) return null;
                 shader.Dispose();
                 shader = stage;
@@ -224,10 +308,17 @@ public sealed partial class SkiaRenderer
         finally { shader.Dispose(); }
     }
 
-    internal static Pixels? EvaluatePointwiseShader(Pixels source, Effect[] effects)
+    internal Pixels? EvaluatePatternShader(Pixels source, Effect[] effects) =>
+        EvaluatePointwiseShader(source, effects, png =>
+        {
+            using var image = CreateFrameImage(ReadPatternTile(png));
+            return PatternTileShader(image);
+        });
+
+    internal static Pixels? EvaluatePointwiseShader(Pixels source, Effect[] effects, Func<byte[], SKShader?>? tileShader = null)
     {
         using var image = CreateFrameImage(source);
-        using var shader = BuildPointwiseShader(image, effects);
+        using var shader = BuildPointwiseShader(image, effects, tileShader);
         if (shader is null) return null;
         using var bitmap = Surface(source.Width, source.Height);
         using var canvas = new SKCanvas(bitmap);

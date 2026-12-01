@@ -12,7 +12,8 @@ namespace PhotoChop;
 public partial class MainWindow
 {
     private sealed record BenchmarkRow(string Route, string Size, string Scenario, string Backend,
-        string ShaderState, int Samples, double MedianCommand, double MedianRender, double P95Render, double MaxRender, double MedianBitmap, double MedianViewport);
+        string ShaderState, int Samples, double MedianCommand, double MedianRender, double P95Render, double MaxRender, double MedianBitmap, double MedianViewport,
+        EffectBenchmarkExecution[] Effects, EffectBenchmarkFidelity? Fidelity);
 
     private sealed record BenchmarkResult(BenchmarkRow[] Rows, RenderDiagnosticSnapshot Cpu, RenderDiagnosticSnapshot Gpu, string Configuration);
 
@@ -28,7 +29,7 @@ public partial class MainWindow
         }
 
         var settings = Form("Benchmark settings", ("Warm-up iterations per scenario (0–10)", "1"),
-            ("Independent runs (1–5)", "1"), ("Sample multiplier (1–10)", "1"));
+            ("Independent runs (1–5)", "3"), ("Sample multiplier (1–10)", "2"));
         if (settings is null) return;
         if (!int.TryParse(settings[0], out int warmups) || warmups is < 0 or > 10 ||
             !int.TryParse(settings[1], out int runs) || runs is < 1 or > 5 ||
@@ -38,11 +39,16 @@ public partial class MainWindow
             return;
         }
 
+        var scenarios = RenderBenchmarkWorkload.Scenarios.Concat(RenderBenchmarkWorkload.Phase4Scenarios).ToArray();
+        int WarmupCount(RenderBenchmarkScenario item) => item.Cold || item.Name == "Cold render" ? 0 :
+            item.Name.EndsWith(" / cached render", StringComparison.Ordinal) ? Math.Max(1, warmups) : warmups;
+        int SampleCount(RenderBenchmarkScenario item) => item.Cold || item.Name == "Cold render" ? 1 : multiplier * item.Samples;
+
         var label = new TextBlock { Text = "Preparing benchmark…", Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap };
         var progress = new ProgressBar
         {
             Height = 14, Maximum = 2 * runs * RenderBenchmarkWorkload.Sizes.Count *
-                RenderBenchmarkWorkload.Scenarios.Sum(item => item.Name == "Cold render" ? 1 : warmups + multiplier * item.Samples)
+                scenarios.Sum(item => WarmupCount(item) + SampleCount(item))
         };
         var panel = new StackPanel { Margin = new Thickness(16) };
         panel.Children.Add(label);
@@ -100,14 +106,16 @@ public partial class MainWindow
                     var engine = new CommandEngine(benchmarkRenderer);
                     using var gpuBenchmark = tryGpu ? new WindowsGpuCompositor(textureBudget, resourceBudget) : null;
                     var gpuResources = new WindowsGpuCompositor.DocumentResources();
-                    foreach (var scenario in RenderBenchmarkWorkload.Scenarios)
+                    var reference = tryGpu ? new SkiaRenderer() : null;
+                    foreach (var scenario in scenarios)
                     {
                         var samples = new List<(double Command, double Render, double Bitmap, double Viewport)>();
                         var backends = new HashSet<string>();
                         string shaderBefore = tryGpu ? SkiaRenderer.GpuRuntimeEffectStatus : "—";
-                        bool cold = scenario.Name == "Cold render";
-                        int unmeasured = cold ? 0 : warmups;
-                        int measured = cold ? 1 : multiplier * scenario.Samples;
+                        int unmeasured = WarmupCount(scenario);
+                        int measured = SampleCount(scenario);
+                        RenderDiagnosticSnapshot? before = null;
+                        EffectBenchmarkFidelity? fidelity = null;
                         for (int sample = -unmeasured; sample < measured; sample++)
                         {
                             token.ThrowIfCancellationRequested();
@@ -115,8 +123,11 @@ public partial class MainWindow
                                 $"{route} · {size} · {scenario.Name} ({sample + 1}/{measured})";
                             await dispatcher.InvokeAsync(() => label.Text = status, DispatcherPriority.Background, token);
 
+                            if (sample == 0 && scenario.ExpectedEffects is not null)
+                                before = diagnostics.Snapshot();
                             long start = Stopwatch.GetTimestamp();
-                            var target = scenario.Prepare(engine, document, Math.Max(sample, 0) % scenario.Samples);
+                            int index = scenario.ExpectedEffects is null ? Math.Max(sample, 0) % scenario.Samples : sample + 1;
+                            var target = scenario.Prepare(engine, document, Math.Max(index, 0));
                             double command = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                             start = Stopwatch.GetTimestamp();
                             var (accelerated, backend) = tryGpu
@@ -148,12 +159,17 @@ public partial class MainWindow
                                 return elapsed;
                             }, DispatcherPriority.Background, token);
                             samples.Add((command, render, conversion, viewport));
+                            if (fidelity is null && accelerated is not null && scenario.ExpectedEffects is not null)
+                                fidelity = EffectBenchmarkReport.Compare(reference!.Composite(target), pixels);
                         }
-                        rows.Add(new(route, size, scenario.Name, string.Join(", ", backends), shaderBefore, samples.Count,
+                        string backendSummary = string.Join(", ", backends);
+                        var effects = before is null ? [] :
+                            EffectBenchmarkReport.Execution(scenario, before, diagnostics.Snapshot(), tryGpu, backendSummary);
+                        rows.Add(new(route, size, scenario.Name, backendSummary, shaderBefore, samples.Count,
                             Median(samples.Select(sample => sample.Command)), Median(samples.Select(sample => sample.Render)),
                             samples.Select(sample => sample.Render).Order().ElementAt((int)Math.Ceiling(.95 * samples.Count) - 1),
                             samples.Max(sample => sample.Render),
-                            Median(samples.Select(sample => sample.Bitmap)), Median(samples.Select(sample => sample.Viewport))));
+                            Median(samples.Select(sample => sample.Bitmap)), Median(samples.Select(sample => sample.Viewport)), effects, fidelity));
                     }
                     if (gpuBenchmark is not null) await gpuBenchmark.ReleaseDocument(gpuResources);
                 }

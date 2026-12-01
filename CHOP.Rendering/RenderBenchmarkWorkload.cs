@@ -3,12 +3,15 @@ using Chop.Core;
 namespace Chop.Rendering;
 
 public sealed record RenderBenchmarkScenario(string Name, int Samples,
-    Func<CommandEngine, Document, int, Document> Prepare);
+    Func<CommandEngine, Document, int, Document> Prepare, bool Cold = false, EffectKind[]? ExpectedEffects = null);
 
-public static class RenderBenchmarkWorkload
+public static partial class RenderBenchmarkWorkload
 {
     public static IReadOnlyList<(int Width, int Height)> Sizes { get; } =
         Array.AsReadOnly(new[] { (512, 384), (1536, 1024), (3072, 2048) });
+
+    private static readonly Lazy<byte[]> PatternFixture = new(() => new SkiaRenderer().EncodePng(new Pixels(3, 2,
+        [90, 50, 20, 180, 255, 40, 210, 255, 0, 0, 0, 0, 75, 201, 60, 64, 255, 255, 255, 255, 5, 5, 5, 200])));
 
     public static IReadOnlyList<RenderBenchmarkScenario> Scenarios { get; } = Array.AsReadOnly(new RenderBenchmarkScenario[]
     {
@@ -47,7 +50,13 @@ public static class RenderBenchmarkWorkload
             doc.Layers[1].Effects[1], new Effect("chain-hue", EffectKind.HueSaturation, A: 25, B: .2))),
         new("Isolated Gradient Overlay", 5, (_, doc, sample) => IsolateEffect(doc,
             new Effect("gradient", EffectKind.GradientOverlay, A: 15 + sample * 29, Mode: Blend.Multiply, Opacity: .75,
-                Stops: [new(0, "#FF449AEF"), new(.35, "#6033AA55"), new(1, "#FFFF7722")])))
+                Stops: [new(0, "#FF449AEF"), new(.35, "#6033AA55"), new(1, "#FFFF7722")]))),
+        new("Isolated Pattern Overlay", 5, (_, doc, sample) => IsolateEffect(doc,
+            new Effect("pattern", EffectKind.PatternOverlay, Mode: Blend.Overlay, Opacity: .35 + sample * .1,
+                Texture: new LayerTexture((TexturePreset)(sample % 3), Scale: 1.5)))),
+        new("Bitmap Pattern Overlay edits", 5, (_, doc, sample) => IsolateEffect(doc,
+            new Effect("bitmap-pattern", EffectKind.PatternOverlay, Mode: Blend.SoftLight, Opacity: .4 + sample * .1,
+                Texture: new LayerTexture(Png: PatternFixture.Value, Scale: 2))))
     });
 
     private static Document IsolateEffect(Document document, params Effect[] effects) =>
