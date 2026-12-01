@@ -81,12 +81,12 @@ public partial class MainWindow : Window
         public bool CenterHorizontal { get; set; }
         public bool CenterVertical { get; set; }
         public double UiScale { get; set; } = 1;
-        public bool ExperimentalGpu { get; set; }
+        public bool ExperimentalGpu { get; set; } = true;
         public int GpuTextureCacheMiB { get; set; }
         public int GpuResourceCacheMiB { get; set; }
         public EffectKind[] CpuOnlyGpuEffects { get; set; } = [];
         public bool CpuOnlyOuterGlow { get; set; }
-        public GpuApproximateEffect[] ApproximateGpuEffects { get; set; } = [];
+        public GpuApproximateEffect[] ApproximateGpuEffects { get; set; } = Enum.GetValues<GpuApproximateEffect>();
         public bool ShowPixelGrid { get; set; } = true;
         public double FillSamplingDiameter { get; set; } = 48;
         public int CheckerSize { get; set; } = 8;
