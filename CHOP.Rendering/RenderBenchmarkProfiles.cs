@@ -1,0 +1,25 @@
+namespace Chop.Rendering;
+
+public enum RenderBenchmarkProfile { Quick, Targeted, Full }
+
+public sealed record RenderBenchmarkPlan(RenderBenchmarkScenario[] Scenarios, (int Width, int Height)[] Sizes,
+    int Runs, int SampleMultiplier);
+
+public static partial class RenderBenchmarkWorkload
+{
+    public static RenderBenchmarkPlan Plan(RenderBenchmarkProfile profile, bool desktop) => profile switch
+    {
+        RenderBenchmarkProfile.Quick => new(
+            Scenarios.Where(item => item.Name is "Cold render" or "Cached renders" or "Move layer")
+                .Concat(Phase4Scenarios.Where(item => item.Name == "Gaussian Blur / parameter edits")).ToArray(),
+            [desktop ? Sizes[1] : Sizes[0]], 1, 1),
+        RenderBenchmarkProfile.Targeted => new(
+            Phase4Scenarios.Concat(HardShadowScenarios).Where(item => item.Name.StartsWith("Gaussian Blur /", StringComparison.Ordinal) ||
+                item.Name.StartsWith("Drop Shadow /", StringComparison.Ordinal) ||
+                item.Name.StartsWith("Hard Drop Shadow /", StringComparison.Ordinal) ||
+                item.Name.StartsWith("Stroke /", StringComparison.Ordinal)).ToArray(),
+            [desktop ? Sizes[1] : Sizes[0]], 3, 2),
+        RenderBenchmarkProfile.Full => new(Scenarios.Concat(Phase4Scenarios).Concat(HardShadowScenarios).ToArray(), Sizes.ToArray(), 3, 2),
+        _ => throw new ArgumentOutOfRangeException(nameof(profile))
+    };
+}
