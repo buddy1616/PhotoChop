@@ -93,3 +93,17 @@ The command log records changes made from mouse, keyboard, and menu commands. Cl
 A `.chop` file is a ZIP container with a version 8 `manifest.json`, embedded `pixels/<layer-id>.rgba`, and optional mask and pixel edit resources. CHOP also opens versions 1 through 7 and merges enabled legacy spatial edits into one transform. The manifest records guides in whole-pixel document coordinates. The manifest specifies sRGB canvas dimensions, document ID and metadata, layer order and hierarchy, content and parameters, and resource dimensions and relative entry paths. Pixel resources use row-major straight-alpha RGBA8. Saving writes a sibling temporary file and replaces the destination after the ZIP is complete.
 
 Phase 1 uses CPU compositing, binary pixel selections, and raster snapshots for undo. History retains up to 250 states with a 384 MiB shared raster budget, plus the latest state. Complex transformed effects must fit the renderer's image size limits. Editable text uses the bundled Liberation Sans by default. Click existing text with the Text tool or double-click its layer to edit the text, font, size, and color. Other fonts depend on what is installed on the rendering machine.
+
+## Rendering diagnostics and baseline
+
+Open **Help → Rendering Diagnostics** to collect samples. Closing it disables collection. The report covers document and layer timings, CPU effect work, cache activity, GPU texture transfers and memory estimates, backend selection, bitmap conversion, and viewport redraws. Layer times are inclusive and can overlap their child or effect timings. OpenGL 3.3 timer queries are polled on subsequent renders and the report separately shows CPU submission and readback (including wait and transfer). With diagnostics closed the renderer does not issue the extra profiling flush. The viewport rates and latencies measure WPF drawing callbacks, before screen presentation. Texture and Skia memory estimates can overlap and do not describe free VRAM.
+
+Run `dotnet run --project CHOP.CLI -c Release -- benchmark-render` for the deterministic, headless CPU workload. It emits JSON with dimensions, render times and diagnostic breakdowns. Each fixture has five layers and uses color overlay, brightness and contrast, Gaussian blur, drop shadow, and hue and saturation. It reports the first render after a separate warm-up, the median of five consecutive renders with reused renderer caches, and the median of five renders with varying brightness.
+
+| Canvas | First render | Warm median | Effect-edit median |
+| --- | ---: | ---: | ---: |
+| 512 × 384 | 57.7 ms | 10.8 ms | 18.4 ms |
+| 1536 × 1024 | 279.8 ms | 80.8 ms | 109.1 ms |
+| 3072 × 2048 | 1002.4 ms | 316.9 ms | 420.0 ms |
+
+Baseline captured on Linux with an Intel Xeon Platinum 8573C in the managed workspace. It excludes WPF, GPU transfers, and hardware GPU execution. This phase leaves the rendering algorithms and GPU eligibility unchanged. Image processing and styles remain on the CPU. Run the diagnostics window on Windows to baseline the existing GPU path before comparing optimizations.

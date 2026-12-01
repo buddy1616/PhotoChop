@@ -131,8 +131,12 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return output;
     }
 
+    private volatile RenderDiagnostics? diagnostics;
+    public RenderDiagnostics? Diagnostics { get => diagnostics; set => diagnostics = value; }
+
     public Pixels Composite(Document document)
     {
+        using var timing = Diagnostics?.Measure("CPU document composite");
         document = ResolveFloating(document);
         if (document.IccProfile is { } profile && CompositeCmyk(document) is { Native: { } native } ink)
         {
@@ -184,6 +188,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
             }
             if (layer.Kind != LayerKind.Effect) { Draw(canvas, layer, region, parent, precision: precision); continue; }
             if (!layer.TransformsEnabled) continue;
+            using var timing = MeasureLayer(layer);
             var mode = CommandEngine.EffectiveBlend(layer);
             if (mode == Blend.Normal && !layer.Effects.Any(ProcessesPixels)) continue;
             canvas.Flush();
@@ -258,10 +263,17 @@ public sealed partial class SkiaRenderer : IRasterBackend
         }
     }
 
+    private RenderDiagnostics.Measurement? MeasureLayer(Layer layer)
+    {
+        var collector = Diagnostics;
+        return collector?.Measure($"Layer {layer.Name} [{layer.Id}] (inclusive CPU wall time)");
+    }
+
     private void Draw(SKCanvas canvas, Layer layer, Area region, SKMatrix parent,
         Action<SKCanvas, Frame, SKPaint?>? drawLeaf = null, ColorSettings? precision = null)
     {
         if (!layer.Visible || layer.Opacity == 0 || layer.Kind == LayerKind.Effect) return;
+        using var timing = MeasureLayer(layer);
         bool bypass = !layer.TransformsEnabled;
         var world = SKMatrix.Concat(parent, LayerMatrix(layer, bypass));
         if (layer.RasterGrid is { } grid) world = SKMatrix.Concat(world, ToSkia(grid));
@@ -482,7 +494,8 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     private void DrawFrame(SKCanvas canvas, Frame frame, SKPaint? paint = null) =>
         frameImages.Use(frame.Pixels, CreateFrameImage, image =>
-            canvas.DrawImage(image, frame.X, frame.Y, new SKSamplingOptions(SKFilterMode.Linear), paint));
+            canvas.DrawImage(image, frame.X, frame.Y, new SKSamplingOptions(SKFilterMode.Linear), paint),
+            Diagnostics, "CPU frame image cache");
 
     public RasterEdit RasterizeLayer(Document document, Layer layer)
     {
@@ -754,6 +767,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 if (!ProcessesPixels(effect)) continue;
                 if (ReducesOverlayCoverage(effect)) strokeSilhouette ??= input?.Frame ?? silhouette;
                 var node = cache.Nodes.Find(item => item.Effect == effect && ReferenceEquals(item.Input, input) && item.X == x && item.Y == y);
+                Diagnostics?.Count(node is null ? "Rendered effect cache miss" : "Rendered effect cache hit");
                 if (node is null)
                 {
                     node = new Evaluation(ApplyEffect(input?.Frame ?? silhouette, effect,
@@ -775,6 +789,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 for (var node = input; node is not null; node = node.Input) size += node.Frame.Pixels.StorageBytes;
                 if (size <= budget)
                     for (var node = input; node is not null; node = node.Input) cache.Nodes.Add(node);
+                Diagnostics?.Count("Rendered effect cache trim");
             }
             return input?.Frame ?? new Frame(source, x, y);
         }
@@ -786,6 +801,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     private Frame ApplyEffect(Frame frame, Effect effect, Frame? silhouette = null)
     {
+        using var timing = Diagnostics?.Measure($"Effect {effect.Kind} (CPU)");
         var source = frame.Pixels;
         if (effect.Kind == EffectKind.Transform)
         {

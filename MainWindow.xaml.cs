@@ -556,6 +556,7 @@ public partial class MainWindow : Window
         Item(help, "Report an issue on GitHub…", () => OpenSupportLink("https://github.com/buddy1616/PhotoChop/issues/new"))
             .ToolTip = "Requires a GitHub account. You can also send feedback by email.";
         Item(help, "Email feedback…", () => OpenSupportLink("mailto:buddy.wagner@hotmail.com?subject=PhotoChop%20feedback"));
+        Item(help, "Rendering Diagnostics…", ShowRenderingDiagnostics);
         Item(help, "Editing controls", () => MessageBox.Show(this,
             "Use the wheel to zoom. Pan with the middle mouse button or Space + drag.\nDrag layers to reorder. Drop onto the center of a group to move into it.\nDrag inside a selection to move its outline with the Selection tool. Use Ctrl or Shift to select multiple layers or log entries.", "CHOP"));
         help.Items.Add(new Separator());
@@ -1094,9 +1095,16 @@ public partial class MainWindow : Window
                     ? target.AllLayers().FirstOrDefault(layer => layer.Id == vectorId && layer.VectorMask is not null) : null;
                 bool cached = !isPreview && maskLayer is null && vectorLayer is null && channel is null && session.Rendered is { } prior &&
                     SameComposite(target, prior);
+                var diagnostics = renderer.Diagnostics;
+                long requestedAt = diagnostics is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
+                diagnostics?.Count(cached ? "Document frame cache hit" : "Document frame cache miss");
                 bool gpuRequested = preferences.ExperimentalGpu;
-                var accelerator = !cached && paintCommand is null && gpuRequested && channel is null && maskLayer is null && vectorLayer is null &&
-                    SkiaRenderer.CanCompositeOnGpu(target) ? gpu ??= new WindowsGpuCompositor() : null;
+                string? fallback = !gpuRequested ? "GPU disabled" :
+                    paintCommand is not null ? "paint preview" :
+                    channel is not null ? "channel view" :
+                    maskLayer is not null || vectorLayer is not null ? "mask view" :
+                    cached ? null : SkiaRenderer.GpuIneligibilityReason(target);
+                var accelerator = !cached && fallback is null ? gpu ??= new WindowsGpuCompositor() : null;
                 var frame = cached ? (Pixels: session.Composite!, Frame: session.Frame!, Backend: session.RenderBackend) : await Task.Run(() =>
                 {
                     if (shift is { } offset && snapshot.Selection is { } area && targetId is not null &&
@@ -1111,9 +1119,10 @@ public partial class MainWindow : Window
                             maskLayer = target.AllLayers().FirstOrDefault(layer => layer.Id == editMask && layer.Mask is not null);
                     }
                     var (accelerated, backend) = accelerator?.TryComposite(renderer, target) ??
-                        (null, gpuRequested ? "CPU · preview not eligible for GPU" : "CPU");
+                        (null, gpuRequested ? $"CPU · {fallback}" : "CPU");
                     var pixels = accelerated ?? (vectorLayer is not null ? renderer.VectorMaskView(target, vectorLayer) :
                         maskLayer is not null ? renderer.MaskView(target, maskLayer) : RenderChannel(target, channel, selectedLayer));
+                    using var conversion = diagnostics?.Measure("Viewport bitmap conversion (CPU)");
                     return (Pixels: pixels, Frame: EditorCanvas.Bitmap(pixels), Backend: (string?)backend);
                 });
                 bool currentStroke = paintId is not null && ReferenceEquals(paintId, paintGesture);
@@ -1122,7 +1131,16 @@ public partial class MainWindow : Window
                 bool currentText = textDraft is not null && textEdit?.Draft is not null && preview is null;
                 if (version != renderVersion && !currentStroke && !currentMove && !currentText ||
                     gpuRequested != preferences.ExperimentalGpu || !ReferenceEquals(active, session) ||
-                    !ReferenceEquals(snapshot, session.Engine.Current) || !ReferenceEquals(textEdit, editingText)) continue;
+                    !ReferenceEquals(snapshot, session.Engine.Current) || !ReferenceEquals(textEdit, editingText))
+                {
+                    diagnostics?.Count("Obsolete render result");
+                    continue;
+                }
+                if (frame.Backend is { } measuredBackend)
+                {
+                    diagnostics?.Backend(measuredBackend);
+                    diagnostics?.Count($"Backend · {measuredBackend}");
+                }
                 if (!isPreview && maskLayer is null && vectorLayer is null && channel is null)
                 {
                     session.Rendered = snapshot;
@@ -1147,6 +1165,7 @@ public partial class MainWindow : Window
                     }
                     if (gesture != "Move" && session.View.MovingText is not null) ClearTextMovePreview(session);
                 }
+                session.View.MarkRenderedFrame(diagnostics, requestedAt);
                 session.View.InvalidateVisual();
                 if (paintCommand is null && !currentMove) RefreshNavigation();
                 if (version == renderVersion) break;
