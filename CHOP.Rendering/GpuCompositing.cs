@@ -44,7 +44,7 @@ public sealed partial class SkiaRenderer
     public GpuCompositor CreateGpuCompositor(GRContext context, GpuCacheBudget? budget = null) =>
         new(this, context, budget ?? GpuCacheBudget.Choose());
 
-    public sealed class GpuCompositor : IDisposable
+    public sealed partial class GpuCompositor : IDisposable
     {
         private readonly SkiaRenderer renderer;
         private readonly GRContext context;
@@ -161,6 +161,18 @@ public sealed partial class SkiaRenderer
             {
                 if (layer.Kind == LayerKind.Path) return false;
                 var ordered = OrderedEffects(effects).Where(ProcessesPixels).ToArray();
+                if (layer.FillOpacity == 1 && ordered is [{ Kind: EffectKind.Stroke } stroke])
+                {
+                    if (TryDrawStroke(target, layer, fillArea, paint, owner, stroke)) return true;
+                    diagnostics?.Count("GPU effect fallback · Stroke · unsupported stroke settings, source, or GPU surface");
+                    return false;
+                }
+                if (layer.FillOpacity == 1 && ordered is [{ Kind: EffectKind.DropShadow } shadow])
+                {
+                    if (TryDrawHardShadow(target, layer, fillArea, paint, owner, shadow)) return true;
+                    diagnostics?.Count("GPU effect fallback · DropShadow · softened shadow or unsupported source, radius, or GPU surface");
+                    return false;
+                }
                 int start = ordered.Length;
                 while (start > 0 && CanRunPointwise(ordered[start - 1])) start--;
                 void Fallback(IEnumerable<Effect> items, string reason)
@@ -329,9 +341,9 @@ public sealed partial class SkiaRenderer
         public long Bytes => bytes;
 
         public void Use(Pixels pixels, Func<Pixels, SKImage> make, Action<SKImage> draw,
-            RenderDiagnostics? diagnostics, string metric, object? owner = null)
+            RenderDiagnostics? diagnostics, string metric, object? owner = null, long? imageBytes = null)
         {
-            long size = pixels.Rgba.LongLength;
+            long size = imageBytes ?? pixels.Rgba.LongLength;
             if (size > capacity)
             {
                 diagnostics?.Count(metric + " miss (over budget)");

@@ -14,28 +14,42 @@ internal static class RenderBenchmark
         Console.WriteLine(JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
     }
 
-    private static object MeasurePhase4(int run)
+    public static void RunProfile(RenderBenchmarkProfile profile)
     {
-        const int width = 512, height = 384;
+        var plan = RenderBenchmarkWorkload.Plan(profile, desktop: false);
+        _ = new SkiaRenderer().Composite(RenderBenchmarkWorkload.CreateDocument(64, 64));
+        var results = Enumerable.Range(1, plan.Runs).SelectMany(run => plan.Sizes.Select(size =>
+            MeasureProfile(run, size.Width, size.Height, plan.Scenarios, plan.SampleMultiplier)));
+        Console.WriteLine(JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    private static object MeasurePhase4(int run) =>
+        MeasureProfile(run, 512, 384, RenderBenchmarkWorkload.Phase4Scenarios, 2);
+
+    private static object MeasureProfile(int run, int width, int height,
+        IReadOnlyList<RenderBenchmarkScenario> workload, int multiplier)
+    {
         var document = RenderBenchmarkWorkload.CreateDocument(width, height);
         var diagnostics = new RenderDiagnostics();
         var renderer = new SkiaRenderer { Diagnostics = diagnostics };
         var engine = new CommandEngine(renderer);
-        var scenarios = RenderBenchmarkWorkload.Phase4Scenarios.Select(scenario =>
+        var scenarios = workload.Select(scenario =>
         {
-            int count = scenario.Cold ? 1 : scenario.Samples * 2;
-            if (!scenario.Cold) _ = renderer.Composite(scenario.Prepare(engine, document, 0));
+            bool cold = scenario.Cold || scenario.Name == "Cold render";
+            int count = cold ? 1 : scenario.Samples * multiplier;
+            if (!cold) _ = renderer.Composite(scenario.Prepare(engine, document, 0));
             var before = diagnostics.Snapshot();
             var times = new double[count];
             for (int sample = 0; sample < count; sample++)
             {
-                var stage = scenario.Prepare(engine, document, sample + 1);
+                var stage = scenario.Prepare(engine, document,
+                    scenario.ExpectedEffects is null ? sample % scenario.Samples : sample + 1);
                 long start = Stopwatch.GetTimestamp();
                 _ = renderer.Composite(stage);
                 times[sample] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             }
             Array.Sort(times);
-            return new { scenario.Name, samples = count, cold = scenario.Cold,
+            return new { scenario.Name, samples = count, cold,
                 medianMs = (times[(count - 1) / 2] + times[count / 2]) / 2,
                 p95Ms = times[(int)Math.Ceiling(.95 * count) - 1], maxMs = times[^1],
                 effects = EffectBenchmarkReport.Execution(scenario, before, diagnostics.Snapshot(), false, "CPU") };

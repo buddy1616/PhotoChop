@@ -1,15 +1,22 @@
 using Chop.Core;
 using Chop.Rendering;
 
-if (args is ["benchmark-render"] or ["benchmark-render", "--phase4"])
+if (args.Length is 1 or 2 && args[0] == "benchmark-render")
 {
-    RenderBenchmark.Run(args.Length == 2);
-    return 0;
+    string option = args.Length == 2 ? args[1] : "";
+    switch (option)
+    {
+        case "": RenderBenchmark.Run(false); return 0;
+        case "--phase4": RenderBenchmark.Run(true); return 0;
+        case "--quick": RenderBenchmark.RunProfile(RenderBenchmarkProfile.Quick); return 0;
+        case "--targeted": RenderBenchmark.RunProfile(RenderBenchmarkProfile.Targeted); return 0;
+        case "--full": RenderBenchmark.RunProfile(RenderBenchmarkProfile.Full); return 0;
+    }
 }
 
 if (args.Length < 2 || args[0] != "run")
 {
-    Console.Error.WriteLine("Usage: chop run script.json [name=JSON ...] or chop benchmark-render [--phase4]");
+    Console.Error.WriteLine("Usage: chop run script.json [name=JSON ...] or chop benchmark-render [--quick|--targeted|--full|--phase4]");
     return 2;
 }
 

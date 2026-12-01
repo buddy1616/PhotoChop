@@ -20,7 +20,7 @@ public partial class MainWindow
     private Window? renderingBenchmarkWindow;
     private BenchmarkResult? lastRenderingBenchmark;
 
-    private async void RunRenderingBenchmark()
+    private async void RunRenderingBenchmark(RenderBenchmarkProfile profile)
     {
         if (renderingBenchmarkWindow is { } existing)
         {
@@ -28,8 +28,9 @@ public partial class MainWindow
             return;
         }
 
-        var settings = Form("Benchmark settings", ("Warm-up iterations per scenario (0–10)", "1"),
-            ("Independent runs (1–5)", "3"), ("Sample multiplier (1–10)", "2"));
+        var plan = RenderBenchmarkWorkload.Plan(profile, desktop: true);
+        var settings = Form($"{profile} benchmark settings", ("Warm-up iterations per scenario (0–10)", "1"),
+            ("Independent runs (1–5)", plan.Runs.ToString()), ("Sample multiplier (1–10)", plan.SampleMultiplier.ToString()));
         if (settings is null) return;
         if (!int.TryParse(settings[0], out int warmups) || warmups is < 0 or > 10 ||
             !int.TryParse(settings[1], out int runs) || runs is < 1 or > 5 ||
@@ -39,7 +40,7 @@ public partial class MainWindow
             return;
         }
 
-        var scenarios = RenderBenchmarkWorkload.Scenarios.Concat(RenderBenchmarkWorkload.Phase4Scenarios).ToArray();
+        var scenarios = plan.Scenarios;
         int WarmupCount(RenderBenchmarkScenario item) => item.Cold || item.Name == "Cold render" ? 0 :
             item.Name.EndsWith(" / cached render", StringComparison.Ordinal) ? Math.Max(1, warmups) : warmups;
         int SampleCount(RenderBenchmarkScenario item) => item.Cold || item.Name == "Cold render" ? 1 : multiplier * item.Samples;
@@ -47,7 +48,7 @@ public partial class MainWindow
         var label = new TextBlock { Text = "Preparing benchmark…", Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap };
         var progress = new ProgressBar
         {
-            Height = 14, Maximum = 2 * runs * RenderBenchmarkWorkload.Sizes.Count *
+            Height = 14, Maximum = 2 * runs * plan.Sizes.Length *
                 scenarios.Sum(item => WarmupCount(item) + SampleCount(item))
         };
         var panel = new StackPanel { Margin = new Thickness(16) };
@@ -97,7 +98,7 @@ public partial class MainWindow
                 if (runs > 1) route += $" #{run}";
                 var diagnostics = tryGpu ? gpuMetrics : cpu;
                 _ = new SkiaRenderer().Composite(RenderBenchmarkWorkload.CreateDocument(64, 64));
-                foreach (var (width, height) in RenderBenchmarkWorkload.Sizes)
+                foreach (var (width, height) in plan.Sizes)
                 {
                     token.ThrowIfCancellationRequested();
                     string size = $"{width} × {height}";
@@ -176,7 +177,7 @@ public partial class MainWindow
             }
 
             return new(rows.ToArray(), cpu.Snapshot(), gpuMetrics.Snapshot(),
-                $"Warm-ups: {warmups} · Runs: {runs} · Sample multiplier: {multiplier} · Requested cache MiB: textures {textureBudget}, Skia {resourceBudget} (0 = automatic).");
+                $"Profile: {profile} · Warm-ups: {warmups} · Runs: {runs} · Sample multiplier: {multiplier} · Requested cache MiB: textures {textureBudget}, Skia {resourceBudget} (0 = automatic).");
         }
     }
 

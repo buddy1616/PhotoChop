@@ -40,4 +40,18 @@ public sealed class RenderBenchmarkWorkloadTests
         var pattern = Assert.Single(executed, effect => effect.Effect == EffectKind.PatternOverlay);
         Assert.Equal((0L, 1L), (pattern.CpuEvaluations, pattern.GpuEvaluations));
     }
+    [Fact]
+    public void BenchmarkProfilesKeepTheComprehensiveWorkloadOptIn()
+    {
+        var quick = RenderBenchmarkWorkload.Plan(RenderBenchmarkProfile.Quick, desktop: true);
+        var targeted = RenderBenchmarkWorkload.Plan(RenderBenchmarkProfile.Targeted, desktop: true);
+        var full = RenderBenchmarkWorkload.Plan(RenderBenchmarkProfile.Full, desktop: true);
+        Assert.Equal(1, quick.Runs);
+        Assert.Equal(3, targeted.Runs);
+        Assert.Contains(targeted.Scenarios, scenario => scenario.Name == "Stroke / parameter edits");
+        Assert.True(quick.Scenarios.Length < targeted.Scenarios.Length);
+        Assert.All(RenderBenchmarkWorkload.Scenarios.Concat(RenderBenchmarkWorkload.Phase4Scenarios),
+            scenario => Assert.Contains(scenario, full.Scenarios));
+        Assert.Contains(full.Scenarios, scenario => scenario.Name == "Hard Drop Shadow / parameter edits");
+    }
 }

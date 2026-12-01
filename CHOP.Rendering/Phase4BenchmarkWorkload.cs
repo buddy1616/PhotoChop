@@ -26,6 +26,11 @@ public static partial class RenderBenchmarkWorkload
                 Stops: [new(0, "#80F8A022"), new(.45, "#FF355890"), new(1, "#FF658833")])])
         }.SelectMany(CreateCases).ToArray()));
 
+    private static IReadOnlyList<RenderBenchmarkScenario> HardShadowScenarios => hardShadowScenarios.Value;
+    private static readonly Lazy<IReadOnlyList<RenderBenchmarkScenario>> hardShadowScenarios = new(() =>
+        CreateCases(new("Hard Drop Shadow", n => [Shadow(n) with { Id = "hard-shadow", Spread = 100,
+            Contour = n % 2 == 0 ? StyleContour.Linear : StyleContour.Rounded }])).ToArray());
+
     private static IEnumerable<RenderBenchmarkScenario> CreateCases(StyleCase style)
     {
         var initial = style.Effects(0);
