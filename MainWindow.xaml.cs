@@ -56,6 +56,7 @@ public partial class MainWindow : Window
         public Point Offset { get; set; }
         public Pixels? Composite { get; set; }
         public string? RenderBackend { get; set; }
+        public WindowsGpuCompositor.DocumentResources GpuResources { get; } = new();
         public System.Windows.Media.Imaging.BitmapSource? Frame { get; set; }
         public Document? Rendered { get; set; }
         public bool NeedsFit { get; set; } = true;
@@ -80,6 +81,8 @@ public partial class MainWindow : Window
         public bool CenterVertical { get; set; }
         public double UiScale { get; set; } = 1;
         public bool ExperimentalGpu { get; set; }
+        public int GpuTextureCacheMiB { get; set; }
+        public int GpuResourceCacheMiB { get; set; }
         public bool ShowPixelGrid { get; set; } = true;
         public double FillSamplingDiameter { get; set; } = 48;
         public int CheckerSize { get; set; } = 8;
@@ -936,6 +939,12 @@ public partial class MainWindow : Window
     private void RemoveSession(Session session)
     {
         if (!sessions.Remove(session)) return;
+        _ = gpu?.ReleaseDocument(session.GpuResources);
+        if (sessions.Count == 0)
+        {
+            gpu?.Dispose();
+            gpu = null;
+        }
         if (ReferenceEquals(colorRangeSession, session)) colorRangeWindow?.Close();
         if (sessions.Count == 0 && workspace?.Parent is null)
         {
@@ -1105,7 +1114,7 @@ public partial class MainWindow : Window
                     channel is not null ? "channel view" :
                     maskLayer is not null || vectorLayer is not null ? "mask view" :
                     cached ? null : SkiaRenderer.GpuIneligibilityReason(target);
-                var accelerator = !cached && fallback is null ? gpu ??= new WindowsGpuCompositor() : null;
+                var accelerator = !cached && fallback is null ? gpu ??= new WindowsGpuCompositor(preferences.GpuTextureCacheMiB, preferences.GpuResourceCacheMiB) : null;
                 var frame = cached ? (Pixels: session.Composite!, Frame: session.Frame!, Backend: session.RenderBackend) : await Task.Run(() =>
                 {
                     if (shift is { } offset && snapshot.Selection is { } area && targetId is not null &&
@@ -1119,7 +1128,7 @@ public partial class MainWindow : Window
                         if (session.MaskOnly is { } editMask)
                             maskLayer = target.AllLayers().FirstOrDefault(layer => layer.Id == editMask && layer.Mask is not null);
                     }
-                    var (accelerated, backend) = accelerator?.TryComposite(renderer, target) ??
+                    var (accelerated, backend) = accelerator?.TryComposite(renderer, target, session.GpuResources) ??
                         (null, gpuRequested ? $"CPU · {fallback}" : "CPU");
                     var pixels = accelerated ?? (vectorLayer is not null ? renderer.VectorMaskView(target, vectorLayer) :
                         maskLayer is not null ? renderer.MaskView(target, maskLayer) : RenderChannel(target, channel, selectedLayer));
@@ -1131,7 +1140,8 @@ public partial class MainWindow : Window
                     ReferenceEquals(move, moveOriginal) && targetId == moveId;
                 bool currentText = textDraft is not null && textEdit?.Draft is not null && preview is null;
                 if (version != renderVersion && !currentStroke && !currentMove && !currentText ||
-                    gpuRequested != preferences.ExperimentalGpu || !ReferenceEquals(active, session) ||
+                    gpuRequested != preferences.ExperimentalGpu ||
+                    (accelerator is not null && !ReferenceEquals(accelerator, gpu)) || !ReferenceEquals(active, session) ||
                     !ReferenceEquals(snapshot, session.Engine.Current) || !ReferenceEquals(textEdit, editingText))
                 {
                     diagnostics?.Count("Obsolete render result");

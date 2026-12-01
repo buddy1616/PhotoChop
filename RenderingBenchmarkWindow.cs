@@ -47,6 +47,7 @@ public partial class MainWindow
         renderingBenchmarkWindow = dialog;
         dialog.Show();
         var dispatcher = Dispatcher;
+        int textureBudget = preferences.GpuTextureCacheMiB, resourceBudget = preferences.GpuResourceCacheMiB;
 
         try
         {
@@ -83,7 +84,8 @@ public partial class MainWindow
                     var document = RenderBenchmarkWorkload.CreateDocument(width, height);
                     var benchmarkRenderer = new SkiaRenderer { Diagnostics = diagnostics };
                     var engine = new CommandEngine(benchmarkRenderer);
-                    using var gpuBenchmark = tryGpu ? new WindowsGpuCompositor() : null;
+                    using var gpuBenchmark = tryGpu ? new WindowsGpuCompositor(textureBudget, resourceBudget) : null;
+                    var gpuResources = new WindowsGpuCompositor.DocumentResources();
                     foreach (var scenario in RenderBenchmarkWorkload.Scenarios)
                     {
                         var samples = new List<(double Command, double Render, double Bitmap, double Viewport)>();
@@ -100,7 +102,7 @@ public partial class MainWindow
                             start = Stopwatch.GetTimestamp();
                             var (accelerated, backend) = tryGpu
                                 ? SkiaRenderer.GpuIneligibilityReason(target) is { } reason
-                                    ? ((Pixels?)null, $"CPU · {reason}") : gpuBenchmark!.TryComposite(benchmarkRenderer, target)
+                                    ? ((Pixels?)null, $"CPU · {reason}") : gpuBenchmark!.TryComposite(benchmarkRenderer, target, gpuResources)
                                 : ((Pixels?)null, "CPU");
                             var pixels = accelerated ?? benchmarkRenderer.Composite(target);
                             double render = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
@@ -127,6 +129,7 @@ public partial class MainWindow
                             Median(samples.Select(sample => sample.Command)), Median(samples.Select(sample => sample.Render)),
                             Median(samples.Select(sample => sample.Bitmap)), Median(samples.Select(sample => sample.Viewport))));
                     }
+                    if (gpuBenchmark is not null) await gpuBenchmark.ReleaseDocument(gpuResources);
                 }
             }
 

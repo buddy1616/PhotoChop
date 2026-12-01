@@ -109,3 +109,11 @@ Run `dotnet run --project CHOP.CLI -c Release -- benchmark-render` for the deter
 | 3072 × 2048 | 1002.4 ms | 316.9 ms | 420.0 ms |
 
 Baseline captured on Linux with an Intel Xeon Platinum 8573C in the managed workspace. It excludes WPF, GPU transfers, and hardware GPU execution. This phase leaves the rendering algorithms and GPU eligibility unchanged. Image processing and styles remain on the CPU. Run the diagnostics window on Windows to baseline the existing GPU path before comparing optimizations.
+
+### GPU cache and resource budgets
+
+**Edit → Preferences → Performance** sets the texture cache and Skia resource cache limits in MiB. A value of 0 chooses a conservative automatic limit using driver-reported available memory when supported by the active OpenGL adapter. Drivers without such a query use a 64 MiB texture-cache budget and a 128 MiB Skia-cache budget. Reported available memory is an estimate, and the two cache estimates can overlap. These limits cover caches. Temporary surfaces, active textures, and driver allocations can require additional memory.
+
+The compositor reuses an appropriately sized render target and caches textures by immutable rendered pixels. Moving a layer, changing opacity, and changing blend mode can reuse a texture when the rendered pixels are unchanged. CPU effects can produce new pixel buffers and still need uploads. Closing a document releases textures unique to that document. Closing the last document releases the GPU context. Low available-memory reports trigger a trim, and a failed GPU context falls back to CPU with a cooldown before retrying.
+
+The desktop benchmark uses the selected budgets, exercises transform, opacity, and blend edits, and releases each fixture's GPU resources after the run. Its results include cache and render-target counters, adapter and budget information, and a **Copy contents** button.

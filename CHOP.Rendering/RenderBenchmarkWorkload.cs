@@ -16,6 +16,11 @@ public static class RenderBenchmarkWorkload
         new("Cached renders", 5, (_, doc, _) => doc),
         new("Move layer", 3, (engine, doc, sample) => engine.Preview(doc,
             Command.Of("layer.move", new PointD(18 + sample * 14, 25), "layer-1"))),
+        new("Opacity and blend edits", 3, (engine, doc, sample) =>
+        {
+            var faded = engine.Preview(doc, Command.Of("layer.opacity", .8 - sample * .1, "layer-1"));
+            return engine.Preview(faded, Command.Of("layer.blend", sample == 1 ? Blend.Screen : Blend.Multiply, "layer-1"));
+        }),
         new("Scale and rotate layer", 3, (engine, doc, sample) => engine.Preview(doc,
             Command.Of("layer.transform", new Transform(12, 8, 1.1, .9, 10 + sample * 5), "layer-2"))),
         new("Adjust layer effect", 5, (engine, doc, sample) => engine.Preview(doc,

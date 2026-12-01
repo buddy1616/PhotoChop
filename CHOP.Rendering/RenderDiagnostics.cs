@@ -9,7 +9,7 @@ public sealed record RenderMetric(string Name, long Count, double TotalMilliseco
 
 public sealed record RenderDiagnosticSnapshot(RenderMetric[] Metrics, double ViewportFramesPerSecond,
     string? Backend, long TextureCacheBytes, long SkiaResourceBytes,
-    long PeakTextureCacheBytes, long PeakSkiaResourceBytes);
+    long PeakTextureCacheBytes, long PeakSkiaResourceBytes, string? GpuAdapter, int? GpuAvailableMiB, GpuCacheBudget? GpuBudget);
 
 /// <summary>Optional, thread-safe aggregation shared by the renderer and desktop presentation.</summary>
 public sealed class RenderDiagnostics
@@ -22,7 +22,9 @@ public sealed class RenderDiagnostics
     private readonly object gate = new();
     private readonly Dictionary<string, Metric> metrics = new();
     private readonly Queue<long> viewportFrames = new();
-    private string? backend;
+    private string? backend, gpuAdapter;
+    private int? gpuAvailableMiB;
+    private GpuCacheBudget? gpuBudget;
     private long textureBytes, skiaBytes, peakTextureBytes, peakSkiaBytes;
     private const int MaxMetrics = 256;
 
@@ -57,6 +59,11 @@ public sealed class RenderDiagnostics
     public void Backend(string value)
     {
         lock (gate) backend = value;
+    }
+
+    public void GpuConfiguration(string adapter, int? availableMiB, GpuCacheBudget budget)
+    {
+        lock (gate) (gpuAdapter, gpuAvailableMiB, gpuBudget) = (adapter, availableMiB, budget);
     }
 
     internal void GpuMemory(long textures, long skiaResources)
@@ -94,7 +101,7 @@ public sealed class RenderDiagnostics
             return new(metrics.OrderBy(pair => pair.Key, StringComparer.Ordinal)
                 .Select(pair => new RenderMetric(pair.Key, pair.Value.Count, pair.Value.Ticks * milliseconds,
                     pair.Value.Peak * milliseconds, pair.Value.Bytes)).ToArray(),
-                viewportFrames.Count, backend, textureBytes, skiaBytes, peakTextureBytes, peakSkiaBytes);
+                viewportFrames.Count, backend, textureBytes, skiaBytes, peakTextureBytes, peakSkiaBytes, gpuAdapter, gpuAvailableMiB, gpuBudget);
         }
     }
 
