@@ -270,7 +270,8 @@ public sealed partial class SkiaRenderer : IRasterBackend
     }
 
     private void Draw(SKCanvas canvas, Layer layer, Area region, SKMatrix parent,
-        Action<SKCanvas, Frame, SKPaint?>? drawLeaf = null, ColorSettings? precision = null)
+        Action<SKCanvas, Frame, SKPaint?>? drawLeaf = null, ColorSettings? precision = null,
+        Func<SKCanvas, Layer, Effect[], Area?, SKPaint, bool>? drawEffects = null)
     {
         if (!layer.Visible || layer.Opacity == 0 || layer.Kind == LayerKind.Effect) return;
         using var timing = MeasureLayer(layer);
@@ -370,11 +371,17 @@ public sealed partial class SkiaRenderer : IRasterBackend
         }
 
         var fillArea = layer.Kind == LayerKind.Fill ? FillBounds(region, world) : (Area?)null;
-        if (PrepareLayer(layer, effects, precision, fillArea) is not { } evaluated) return;
         canvas.Save();
-        canvas.Concat(world);
-        DrawStyled(evaluated);
-        canvas.Restore();
+        try
+        {
+            canvas.Concat(world);
+            // Preserve the CPU pipeline's resampling semantics for transformed effect results.
+            if (glow is null && drawEffects is not null && world == SKMatrix.CreateTranslation(world.TransX, world.TransY) &&
+                world.TransX == MathF.Truncate(world.TransX) && world.TransY == MathF.Truncate(world.TransY) &&
+                drawEffects(canvas, layer, effects, fillArea, paint)) return;
+            if (PrepareLayer(layer, effects, precision, fillArea) is { } evaluated) DrawStyled(evaluated);
+        }
+        finally { canvas.Restore(); }
     }
 
     private Frame RenderGroup(Layer layer, Effect[] effects, Area region, SKMatrix world, ColorSettings? precision)
@@ -748,6 +755,14 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     private static bool ProcessesPixels(Effect effect) => effect.Enabled && effect.Kind != EffectKind.BlendMode;
 
+    private static IEnumerable<Effect> OrderedEffects(Effect[] effects)
+    {
+        if (effects.All(effect => effect.PhotoshopStyle) &&
+            effects.Select(effect => effect.PhotoshopOrder()).SequenceEqual(effects.Select(effect => effect.PhotoshopOrder()).Order()))
+            return effects.OrderBy(effect => effect.Kind is EffectKind.ColorOverlay or EffectKind.GradientOverlay or EffectKind.PatternOverlay ? -1 : effect.PhotoshopOrder());
+        return effects;
+    }
+
     private Frame Evaluate(Pixels source, Effect[] effects, int x = 0, int y = 0)
     {
         if (!effects.Any(ProcessesPixels)) return new(source, x, y);
@@ -758,11 +773,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
             var silhouette = new Frame(source, x, y);
             bool trackSilhouette = effects.Any(effect => effect.Enabled && effect.Kind == EffectKind.BevelEmboss);
             Frame? strokeSilhouette = null;
-            IEnumerable<Effect> sequence = effects;
-            if (effects.All(effect => effect.PhotoshopStyle) &&
-                effects.Select(effect => effect.PhotoshopOrder()).SequenceEqual(effects.Select(effect => effect.PhotoshopOrder()).Order()))
-                sequence = effects.OrderBy(effect => effect.Kind is EffectKind.ColorOverlay or EffectKind.GradientOverlay or EffectKind.PatternOverlay ? -1 : effect.PhotoshopOrder());
-            foreach (var effect in sequence)
+            foreach (var effect in OrderedEffects(effects))
             {
                 if (!ProcessesPixels(effect)) continue;
                 if (ReducesOverlayCoverage(effect)) strokeSilhouette ??= input?.Frame ?? silhouette;

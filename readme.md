@@ -117,3 +117,9 @@ Baseline captured on Linux with an Intel Xeon Platinum 8573C in the managed work
 The compositor reuses an appropriately sized render target and caches textures by immutable rendered pixels. Moving a layer, changing opacity, and changing blend mode can reuse a texture when the rendered pixels are unchanged. CPU effects can produce new pixel buffers and still need uploads. Closing a document releases textures unique to that document. Closing the last document releases the GPU context. Low available-memory reports trigger a trim, and a failed GPU context falls back to CPU with a cooldown before retrying.
 
 The desktop benchmark uses the selected budgets, exercises transform, opacity, and blend edits, and releases each fixture's GPU resources after the run. Its results include cache and render-target counters, adapter and budget information, and a **Copy contents** button.
+
+### GPU pointwise effects
+
+On eligible 8-bit RGB OpenGL previews, Color Overlay, Brightness/Contrast, Hue/Saturation, Grayscale and opacity can run as a fused layer-local Skia shader. The shader uses the existing source texture, rounds each operation to its 8-bit boundary, and composites the result without a layer-level readback. Rendered chains share the document-owned texture cache. Changes to translation, layer opacity or blend mode can reuse the result. Changes to an effect rerun the fused pass with new uniforms. An unchanged CPU prefix can be reused for stacks whose last effects are supported.
+
+The CPU path still handles profiled or high-precision color, resampled and perspective-transformed layers, complex effects such as Gaussian blur, and unsupported stack combinations. Masks and paint edits still run on the CPU. The desktop compositor still reads back the final image for WPF. The benchmark includes a no-effects baseline, both priority effects in isolation, and a chained case, along with render median, p95 and maximum.
