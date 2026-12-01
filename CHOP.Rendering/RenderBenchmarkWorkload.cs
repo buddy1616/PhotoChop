@@ -3,9 +3,9 @@ using Chop.Core;
 namespace Chop.Rendering;
 
 public sealed record RenderBenchmarkScenario(string Name, int Samples,
-    Func<CommandEngine, Document, int, Document> Prepare);
+    Func<CommandEngine, Document, int, Document> Prepare, bool Cold = false, EffectKind[]? ExpectedEffects = null);
 
-public static class RenderBenchmarkWorkload
+public static partial class RenderBenchmarkWorkload
 {
     public static IReadOnlyList<(int Width, int Height)> Sizes { get; } =
         Array.AsReadOnly(new[] { (512, 384), (1536, 1024), (3072, 2048) });

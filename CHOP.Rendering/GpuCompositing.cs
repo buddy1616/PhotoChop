@@ -163,10 +163,28 @@ public sealed partial class SkiaRenderer
                 var ordered = OrderedEffects(effects).Where(ProcessesPixels).ToArray();
                 int start = ordered.Length;
                 while (start > 0 && CanRunPointwise(ordered[start - 1])) start--;
+                void Fallback(IEnumerable<Effect> items, string reason)
+                {
+                    if (diagnostics is null) return;
+                    foreach (var item in items)
+                        diagnostics.Count($"GPU effect fallback · {item.Kind} · {reason}");
+                }
+
+                for (int i = 0; i < start; i++)
+                {
+                    var effect = ordered[i];
+                    Fallback([effect], CanRunPointwise(effect) ? "later effect needs its CPU output" :
+                        effect.Kind is EffectKind.PatternOverlay or EffectKind.GradientOverlay
+                            ? "style parameters unsupported by the shader" : "no GPU implementation");
+                }
                 if (start == ordered.Length) return false;
 
                 // Imported styles can reorder operations globally. Leave mixed imported stacks on the CPU.
-                if (start > 0 && effects.Any(effect => effect.PhotoshopStyle)) return false;
+                if (start > 0 && effects.Any(effect => effect.PhotoshopStyle))
+                {
+                    Fallback(ordered[start..], "imported style ordering requires CPU");
+                    return false;
+                }
                 var source = renderer.PrepareLayer(layer with { FillOpacity = 1 }, ordered[..start], fillArea: fillArea);
                 if (source is null) return true;
                 var pixels = source.Pixels;
@@ -214,6 +232,7 @@ public sealed partial class SkiaRenderer
                 catch (PointwiseUnavailableException)
                 {
                     diagnostics?.Count("GPU pointwise fallback (shader or surface unavailable)");
+                    Fallback(chain, "shader or surface unavailable");
                     return false;
                 }
             }

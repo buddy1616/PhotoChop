@@ -79,9 +79,17 @@ public partial class MainWindow
                 text.AppendLine(benchmark.Configuration);
                 text.AppendLine("Scenario timings exclude warm-up renders. Pipeline counters include warm-ups.");
                 text.AppendLine("Generated documents. The offscreen WPF measurement excludes display presentation.");
-                text.AppendLine($"{"Route",-14} {"Canvas",-13} {"Scenario",-32} {"N",2} {"Edit",9} {"Render",9} {"P95",9} {"Max",9} {"Bitmap",9} {"Viewport",9}  Backend / runtime shader state before case");
+                text.AppendLine($"{"Route",-14} {"Canvas",-13} {"Scenario",-43} {"N",2} {"Edit",9} {"Render",9} {"P95",9} {"Max",9} {"Bitmap",9} {"Viewport",9}  Backend / runtime shader state before case");
                 foreach (var row in benchmark.Rows)
-                    text.AppendLine($"{row.Route,-14} {row.Size,-13} {row.Scenario,-32} {row.Samples,2} {row.MedianCommand,9:F2} {row.MedianRender,9:F2} {row.P95Render,9:F2} {row.MaxRender,9:F2} {row.MedianBitmap,9:F2} {row.MedianViewport,9:F2}  {row.Backend} / {row.ShaderState}");
+                {
+                    text.AppendLine($"{row.Route,-14} {row.Size,-13} {row.Scenario,-43} {row.Samples,2} {row.MedianCommand,9:F2} {row.MedianRender,9:F2} {row.P95Render,9:F2} {row.MaxRender,9:F2} {row.MedianBitmap,9:F2} {row.MedianViewport,9:F2}  {row.Backend} / {row.ShaderState}");
+                    foreach (var effect in row.Effects)
+                        text.AppendLine($"  {effect.Effect}: CPU evaluations {effect.CpuEvaluations}, GPU evaluations {effect.GpuEvaluations} · {effect.Detail}");
+                    if (row.Fidelity is { } fidelity)
+                        text.AppendLine($"  CPU comparison (first GPU-composited sample): max alpha Δ {fidelity.MaxAlphaDelta}, max premultiplied color Δ {fidelity.MaxPremultipliedColorDelta:F2} / 255");
+                    else if (row.Effects.Length > 0 && row.Route.StartsWith("GPU", StringComparison.Ordinal))
+                        text.AppendLine("  CPU comparison unavailable for this case (no GPU-composited sample).");
+                }
                 AppendBenchmarkMetrics("Benchmark CPU breakdown", benchmark.Cpu);
                 AppendBenchmarkMetrics("Benchmark GPU-requested breakdown (includes CPU fallback)", benchmark.Gpu);
                 UpdateDiagnosticsReport(benchmarkReport, text.ToString());
