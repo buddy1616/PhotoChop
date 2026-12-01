@@ -12,7 +12,7 @@ namespace PhotoChop;
 public partial class MainWindow
 {
     private sealed record BenchmarkRow(string Route, string Size, string Scenario, string Backend,
-        int Samples, double MedianCommand, double MedianRender, double MedianBitmap, double MedianViewport);
+        int Samples, double MedianCommand, double MedianRender, double P95Render, double MaxRender, double MedianBitmap, double MedianViewport);
 
     private sealed record BenchmarkResult(BenchmarkRow[] Rows, RenderDiagnosticSnapshot Cpu, RenderDiagnosticSnapshot Gpu);
 
@@ -127,6 +127,8 @@ public partial class MainWindow
                         }
                         rows.Add(new(route, size, scenario.Name, string.Join(", ", backends), samples.Count,
                             Median(samples.Select(sample => sample.Command)), Median(samples.Select(sample => sample.Render)),
+                            samples.Select(sample => sample.Render).Order().ElementAt((int)Math.Ceiling(.95 * samples.Count) - 1),
+                            samples.Max(sample => sample.Render),
                             Median(samples.Select(sample => sample.Bitmap)), Median(samples.Select(sample => sample.Viewport))));
                     }
                     if (gpuBenchmark is not null) await gpuBenchmark.ReleaseDocument(gpuResources);

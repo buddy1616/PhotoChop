@@ -75,11 +75,11 @@ public partial class MainWindow
             {
                 displayedBenchmark = benchmark;
                 text.Clear();
-                text.AppendLine("Last rendering benchmark · median milliseconds per sample");
+                text.AppendLine("Last rendering benchmark · milliseconds per sample (median unless noted)");
                 text.AppendLine("Generated documents. The offscreen WPF measurement excludes display presentation.");
-                text.AppendLine($"{"Route",-14} {"Canvas",-13} {"Scenario",-32} {"N",2} {"Edit",9} {"Render",9} {"Bitmap",9} {"Viewport",9}  Backend");
+                text.AppendLine($"{"Route",-14} {"Canvas",-13} {"Scenario",-32} {"N",2} {"Edit",9} {"Render",9} {"P95",9} {"Max",9} {"Bitmap",9} {"Viewport",9}  Backend");
                 foreach (var row in benchmark.Rows)
-                    text.AppendLine($"{row.Route,-14} {row.Size,-13} {row.Scenario,-32} {row.Samples,2} {row.MedianCommand,9:F2} {row.MedianRender,9:F2} {row.MedianBitmap,9:F2} {row.MedianViewport,9:F2}  {row.Backend}");
+                    text.AppendLine($"{row.Route,-14} {row.Size,-13} {row.Scenario,-32} {row.Samples,2} {row.MedianCommand,9:F2} {row.MedianRender,9:F2} {row.P95Render,9:F2} {row.MaxRender,9:F2} {row.MedianBitmap,9:F2} {row.MedianViewport,9:F2}  {row.Backend}");
                 AppendBenchmarkMetrics("Benchmark CPU breakdown", benchmark.Cpu);
                 AppendBenchmarkMetrics("Benchmark GPU-requested breakdown (includes CPU fallback)", benchmark.Gpu);
                 UpdateDiagnosticsReport(benchmarkReport, text.ToString());

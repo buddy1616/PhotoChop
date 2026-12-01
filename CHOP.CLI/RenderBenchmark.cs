@@ -30,7 +30,8 @@ internal static class RenderBenchmark
             }
             times.Sort();
             double medianMs = (times[(times.Count - 1) / 2] + times[times.Count / 2]) / 2;
-            return new { scenario.Name, scenario.Samples, medianMs };
+            return new { scenario.Name, scenario.Samples, medianMs,
+                p95Ms = times[(int)Math.Ceiling(.95 * times.Count) - 1], maxMs = times[^1] };
         }).ToArray();
         return new { width, height, layers = document.Layers.Length, scenarios,
             coldMs = scenarios.Single(row => row.Name == "Cold render").medianMs, medianWarmMs = scenarios.Single(row => row.Name == "Cached renders").medianMs, medianEffectEditMs = scenarios.Single(row => row.Name == "Adjust layer effect").medianMs,

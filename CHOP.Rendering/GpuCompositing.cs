@@ -52,6 +52,7 @@ public sealed partial class SkiaRenderer
         private readonly GpuCacheBudget budget;
         private SKSurface? retainedSurface;
         private SKImageInfo retainedInfo;
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pixels, EffectTextureKeys> effectKeys = new();
 
         internal GpuCompositor(SkiaRenderer renderer, GRContext context, GpuCacheBudget budget)
         {
@@ -114,7 +115,8 @@ public sealed partial class SkiaRenderer
                 if (!layer.Visible || layer.Opacity == 0) return;
                 if (layer.Kind != LayerKind.Group || !CanDrawGroupDirectly(layer))
                 {
-                    renderer.Draw(canvas, layer, region, parent, DrawGpuFrame);
+                    renderer.Draw(canvas, layer, region, parent, DrawGpuFrame,
+                        drawEffects: document.Color == PixelBuffer.Rgba8 && document.IccProfile is null ? DrawGpuEffects : null);
                     return;
                 }
                 using var timing = renderer.MeasureLayer(layer);
@@ -124,6 +126,56 @@ public sealed partial class SkiaRenderer
                 var world = SKMatrix.Concat(parent, LayerMatrix(layer, !layer.TransformsEnabled));
                 foreach (var child in layer.Children) DrawLayer(child, world);
                 if (isolate) canvas.Restore();
+            }
+
+            bool DrawGpuEffects(SKCanvas target, Layer layer, Effect[] effects, Area? fillArea, SKPaint paint)
+            {
+                if (layer.Kind == LayerKind.Path) return false;
+                var ordered = OrderedEffects(effects).Where(ProcessesPixels).ToArray();
+                int start = ordered.Length;
+                while (start > 0 && CanRunPointwise(ordered[start - 1])) start--;
+                if (start == ordered.Length) return false;
+
+                // Imported styles can reorder operations globally. Leave mixed imported stacks on the CPU.
+                if (start > 0 && effects.Any(effect => effect.PhotoshopStyle)) return false;
+                var source = renderer.PrepareLayer(layer with { FillOpacity = 1 }, ordered[..start], fillArea: fillArea);
+                if (source is null) return true;
+                var pixels = source.Pixels;
+                if (pixels.Native is not null || Math.Max(pixels.Width, pixels.Height) > context.MaxRenderTargetSize)
+                    return false;
+
+                Effect[] chain = ordered[start..];
+                if (layer.FillOpacity != 1)
+                    chain = [.. chain, new Effect("fill-opacity", EffectKind.Opacity, A: layer.FillOpacity)];
+                if (chain.Length > 12 || PointwiseShader.Value is null || PremultiplyShader.Value is null) return false;
+                var key = effectKeys.GetOrCreateValue(pixels).Get(pixels, chain);
+                try
+                {
+                    textures.Use(key, _ =>
+                    {
+                        SKImage? result = null;
+                        textures.Use(pixels, Upload, image =>
+                        {
+                            using var shader = BuildPointwiseShader(image, chain);
+                            if (shader is null) return;
+                            var info = new SKImageInfo(pixels.Width, pixels.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
+                            using var effectSurface = SKSurface.Create(context, true, info);
+                            if (effectSurface is null) return;
+                            using var submit = diagnostics?.Measure("GPU effect pass submission (CPU)");
+                            DrawPointwiseShader(effectSurface.Canvas, shader);
+                            result = effectSurface.Snapshot();
+                            foreach (var effect in chain) diagnostics?.Count($"GPU effect · {effect.Kind}");
+                        }, diagnostics, "GPU texture cache", cacheOwner);
+                        return result ?? throw new PointwiseUnavailableException();
+                    }, image => target.DrawImage(image, source.X, source.Y, new SKSamplingOptions(SKFilterMode.Linear), paint),
+                        diagnostics, "GPU effect result cache", cacheOwner);
+                    return true;
+                }
+                catch (PointwiseUnavailableException)
+                {
+                    diagnostics?.Count("GPU pointwise fallback (shader or surface unavailable)");
+                    return false;
+                }
             }
 
             void DrawGpuFrame(SKCanvas target, Frame frame, SKPaint? paint) =>
@@ -182,6 +234,8 @@ public sealed partial class SkiaRenderer
         }
     }
 
+    private sealed class PointwiseUnavailableException : Exception;
+
     private static Pixels ReadIntoArray(int width, int height, Func<SKImageInfo, IntPtr, bool> read)
     {
         var info = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
@@ -229,12 +283,13 @@ public sealed partial class SkiaRenderer
                 if (!lookup.TryGetValue(pixels, out var node))
                 {
                     diagnostics?.Count(metric + " miss");
+                    var image = make(pixels);
                     while (bytes + size > capacity)
                     {
                         diagnostics?.Count(metric + " eviction", order.Last!.Value.Bytes);
                         Remove(order.Last!);
                     }
-                    node = order.AddFirst(new Entry(pixels, make(pixels), size, owner is null ? null : new(ReferenceEqualityComparer.Instance)));
+                    node = order.AddFirst(new Entry(pixels, image, size, owner is null ? null : new(ReferenceEqualityComparer.Instance)));
                     lookup.Add(pixels, node);
                     bytes += size;
                 }

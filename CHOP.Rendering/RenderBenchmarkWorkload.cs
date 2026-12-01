@@ -34,8 +34,20 @@ public static class RenderBenchmarkWorkload
             return engine.Preview(masked, Command.Of("mask.paintStroke", Stroke(doc, 0, TonalStroke.None) with { Erase = true }, "layer-1"));
         }),
         new("Clipping stack and CPU fallback", 1, (engine, doc, _) => engine.Preview(doc,
-            Command.Of("layer.clipping", true, "layer-2")))
+            Command.Of("layer.clipping", true, "layer-2"))),
+        new("Render without effects", 3, (_, doc, _) => IsolateEffect(doc)),
+        new("Isolated Color Overlay", 5, (_, doc, sample) => IsolateEffect(doc,
+            doc.Layers[1].Effects[1] with { Opacity = .3 + sample * .08 })),
+        new("Isolated Brightness/Contrast", 5, (_, doc, sample) => IsolateEffect(doc,
+            doc.Layers[1].Effects[0] with { A = .14 + sample * .025 })),
+        new("Chained pointwise adjustments", 5, (_, doc, sample) => IsolateEffect(doc,
+            doc.Layers[1].Effects[0] with { A = .21 + sample * .03 },
+            doc.Layers[1].Effects[1], new Effect("chain-hue", EffectKind.HueSaturation, A: 25, B: .2)))
     });
+
+    private static Document IsolateEffect(Document document, params Effect[] effects) =>
+        document with { Layers = document.Layers.Select((layer, index) =>
+            layer with { Effects = index == 1 ? effects : [] }).ToArray() };
 
     private static Document Paint(CommandEngine engine, Document doc, int sample, TonalStroke tone) =>
         engine.Preview(doc, Command.Of("layer.paintStroke", Stroke(doc, sample, tone), "layer-1"));
