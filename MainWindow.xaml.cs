@@ -56,6 +56,7 @@ public partial class MainWindow : Window
         public Point Offset { get; set; }
         public Pixels? Composite { get; set; }
         public string? RenderBackend { get; set; }
+        public bool CpuPreview { get; set; }
         public WindowsGpuCompositor.DocumentResources GpuResources { get; } = new();
         public System.Windows.Media.Imaging.BitmapSource? Frame { get; set; }
         public Document? Rendered { get; set; }
@@ -83,6 +84,8 @@ public partial class MainWindow : Window
         public bool ExperimentalGpu { get; set; }
         public int GpuTextureCacheMiB { get; set; }
         public int GpuResourceCacheMiB { get; set; }
+        public EffectKind[] CpuOnlyGpuEffects { get; set; } = [];
+        public bool CpuOnlyOuterGlow { get; set; }
         public bool ShowPixelGrid { get; set; } = true;
         public double FillSamplingDiameter { get; set; } = 48;
         public int CheckerSize { get; set; } = 8;
@@ -534,6 +537,20 @@ public partial class MainWindow : Window
         var view = Menu("View");
         UpdateGpuPreference();
         BuildGuideMenus(view);
+        var cpuPreview = new MenuItem { Header = "Use CPU preview for this document", IsCheckable = true };
+        view.Items.Add(cpuPreview);
+        view.SubmenuOpened += (_, _) =>
+        {
+            cpuPreview.IsEnabled = active is not null && preferences.ExperimentalGpu;
+            cpuPreview.IsChecked = active?.CpuPreview == true;
+        };
+        cpuPreview.Click += (_, _) =>
+        {
+            if (active is not { } session) return;
+            session.CpuPreview = cpuPreview.IsChecked;
+            session.Rendered = null;
+            UpdateCanvas();
+        };
         Item(view, "Zoom in", () => ZoomBy(1.25), "Ctrl++");
         Item(view, "Zoom out", () => ZoomBy(.8), "Ctrl+-");
         Item(view, "Fit canvas", Fit, "Ctrl+0");
@@ -1111,13 +1128,14 @@ public partial class MainWindow : Window
                 var diagnostics = renderer.Diagnostics;
                 long requestedAt = diagnostics is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
                 diagnostics?.Count(cached ? "Document frame cache hit" : "Document frame cache miss");
-                bool gpuRequested = preferences.ExperimentalGpu;
+                bool gpuRequested = preferences.ExperimentalGpu && !session.CpuPreview;
                 string? fallback = !gpuRequested ? "GPU disabled" :
                     paintCommand is not null ? "paint preview" :
                     channel is not null ? "channel view" :
                     maskLayer is not null || vectorLayer is not null ? "mask view" :
                     cached ? null : SkiaRenderer.GpuIneligibilityReason(target);
-                var accelerator = !cached && fallback is null ? gpu ??= new WindowsGpuCompositor(preferences.GpuTextureCacheMiB, preferences.GpuResourceCacheMiB) : null;
+                var accelerator = !cached && fallback is null ? gpu ??= new WindowsGpuCompositor(preferences.GpuTextureCacheMiB, preferences.GpuResourceCacheMiB,
+                    new GpuEffectOptions(preferences.CpuOnlyGpuEffects, preferences.CpuOnlyOuterGlow)) : null;
                 var frame = cached ? (Pixels: session.Composite!, Frame: session.Frame!, Backend: session.RenderBackend) : await Task.Run(() =>
                 {
                     if (shift is { } offset && snapshot.Selection is { } area && targetId is not null &&
@@ -1132,7 +1150,7 @@ public partial class MainWindow : Window
                             maskLayer = target.AllLayers().FirstOrDefault(layer => layer.Id == editMask && layer.Mask is not null);
                     }
                     var (accelerated, backend) = accelerator?.TryComposite(renderer, target, session.GpuResources) ??
-                        (null, gpuRequested ? $"CPU · {fallback}" : "CPU");
+                        (null, gpuRequested ? $"CPU · {fallback}" : session.CpuPreview ? "CPU · document preview override" : "CPU");
                     var pixels = accelerated ?? (vectorLayer is not null ? renderer.VectorMaskView(target, vectorLayer) :
                         maskLayer is not null ? renderer.MaskView(target, maskLayer) : RenderChannel(target, channel, selectedLayer));
                     using var conversion = diagnostics?.Measure("Viewport bitmap conversion (CPU)");
@@ -1143,7 +1161,7 @@ public partial class MainWindow : Window
                     ReferenceEquals(move, moveOriginal) && targetId == moveId;
                 bool currentText = textDraft is not null && textEdit?.Draft is not null && preview is null;
                 if (version != renderVersion && !currentStroke && !currentMove && !currentText ||
-                    gpuRequested != preferences.ExperimentalGpu ||
+                    gpuRequested != (preferences.ExperimentalGpu && !session.CpuPreview) ||
                     (accelerator is not null && !ReferenceEquals(accelerator, gpu)) || !ReferenceEquals(active, session) ||
                     !ReferenceEquals(snapshot, session.Engine.Current) || !ReferenceEquals(textEdit, editingText))
                 {

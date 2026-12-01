@@ -67,6 +67,8 @@ public partial class MainWindow
         dialog.Show();
         var dispatcher = Dispatcher;
         int textureBudget = preferences.GpuTextureCacheMiB, resourceBudget = preferences.GpuResourceCacheMiB;
+        var disabledEffects = preferences.CpuOnlyGpuEffects ?? [];
+        var effectOptions = new GpuEffectOptions(disabledEffects, preferences.CpuOnlyOuterGlow);
 
         try
         {
@@ -105,7 +107,7 @@ public partial class MainWindow
                     var document = RenderBenchmarkWorkload.CreateDocument(width, height);
                     var benchmarkRenderer = new SkiaRenderer { Diagnostics = diagnostics };
                     var engine = new CommandEngine(benchmarkRenderer);
-                    using var gpuBenchmark = tryGpu ? new WindowsGpuCompositor(textureBudget, resourceBudget) : null;
+                    using var gpuBenchmark = tryGpu ? new WindowsGpuCompositor(textureBudget, resourceBudget, effectOptions) : null;
                     var gpuResources = new WindowsGpuCompositor.DocumentResources();
                     var reference = tryGpu ? new SkiaRenderer() : null;
                     foreach (var scenario in scenarios)
@@ -177,7 +179,7 @@ public partial class MainWindow
             }
 
             return new(rows.ToArray(), cpu.Snapshot(), gpuMetrics.Snapshot(),
-                $"Profile: {profile} · Warm-ups: {warmups} · Runs: {runs} · Sample multiplier: {multiplier} · Requested cache MiB: textures {textureBudget}, Skia {resourceBudget} (0 = automatic).");
+                $"Profile: {profile} · Warm-ups: {warmups} · Runs: {runs} · Sample multiplier: {multiplier} · Requested cache MiB: textures {textureBudget}, Skia {resourceBudget} (0 = automatic). CPU-only effect preferences: {(disabledEffects.Length == 0 ? "none" : string.Join(", ", disabledEffects))}. Outer Glow GPU enabled: {effectOptions.AllowsOuterGlow}.");
         }
     }
 

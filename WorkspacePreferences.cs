@@ -72,6 +72,31 @@ public partial class MainWindow
         var textures = CacheBudget("GPU texture cache (MiB)", preferences.GpuTextureCacheMiB);
         var resources = CacheBudget("Skia GPU resource cache (MiB)", preferences.GpuResourceCacheMiB);
         performance.Children.Add(new TextBlock { Text = "Use 0 for an automatic budget.", Margin = new Thickness(0, 8, 0, 0) });
+        var gpuEffects = Page("GPU Effects");
+        gpuEffects.Children.Add(new TextBlock { Text = "Uncheck an effect to evaluate it on the CPU while keeping eligible GPU compositing.",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
+        var effectChecks = new Dictionary<EffectKind, CheckBox>();
+        (EffectKind Kind, string Label)[] supported =
+        [
+            (EffectKind.BrightnessContrast, "Brightness / Contrast"),
+            (EffectKind.HueSaturation, "Hue / Saturation"),
+            (EffectKind.Grayscale, "Grayscale"),
+            (EffectKind.Opacity, "Opacity"),
+            (EffectKind.ColorOverlay, "Color Overlay"),
+            (EffectKind.GradientOverlay, "Gradient Overlay"),
+            (EffectKind.PatternOverlay, "Pattern Overlay"),
+            (EffectKind.Stroke, "Solid Stroke"),
+            (EffectKind.DropShadow, "Drop Shadow"),
+            (EffectKind.GaussianBlur, "Gaussian Blur"),
+            (EffectKind.InnerShadow, "Inner Shadow"),
+            (EffectKind.Glow, "Inner Glow")
+        ];
+        var switches = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
+        gpuEffects.Children.Add(switches);
+        var policy = new GpuEffectOptions(preferences.CpuOnlyGpuEffects);
+        foreach (var (kind, label) in supported)
+            effectChecks.Add(kind, Check(switches, label, policy.Allows(kind)));
+        var outerGlow = Check(switches, "Outer Glow (Normal blend)", !preferences.CpuOnlyOuterGlow);
         var rulers = Page("Units and Rulers");
         rulers.Children.Add(new Label { Content = "Ruler units" });
         var units = new ComboBox { ItemsSource = Enum.GetValues<RulerUnit>(), SelectedItem = preferences.RulerUnit };
@@ -95,8 +120,12 @@ public partial class MainWindow
             if (!int.TryParse(size.Text, out int tile) || tile is < 2 or > 64) return;
             if (!int.TryParse(textures.Text, out int textureBudget) || textureBudget is < 0 or > GpuCacheBudget.MaximumOverrideMiB ||
                 !int.TryParse(resources.Text, out int resourceBudget) || resourceBudget is < 0 or > GpuCacheBudget.MaximumOverrideMiB) return;
-            bool gpuChanged = preferences.ExperimentalGpu != (useGpu.IsChecked == true) ||
+            var disabled = effectChecks.Where(entry => entry.Value.IsChecked != true).Select(entry => entry.Key).ToArray();
+            bool disableOuter = outerGlow.IsChecked != true;
+            bool gpuChanged = preferences.CpuOnlyOuterGlow != disableOuter || !disabled.ToHashSet().SetEquals(preferences.CpuOnlyGpuEffects ?? []) || preferences.ExperimentalGpu != (useGpu.IsChecked == true) ||
                 preferences.GpuTextureCacheMiB != textureBudget || preferences.GpuResourceCacheMiB != resourceBudget;
+            preferences.CpuOnlyGpuEffects = disabled;
+            preferences.CpuOnlyOuterGlow = disableOuter;
             preferences.GpuTextureCacheMiB = textureBudget;
             preferences.GpuResourceCacheMiB = resourceBudget;
             preferences.ExperimentalGpu = useGpu.IsChecked == true;

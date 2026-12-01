@@ -23,8 +23,12 @@ internal sealed class WindowsGpuCompositor : IDisposable
         public volatile bool Closed;
     }
 
-    public WindowsGpuCompositor(int textureOverrideMiB = 0, int resourceOverrideMiB = 0)
+    private readonly GpuEffectOptions effectOptions;
+
+    public WindowsGpuCompositor(int textureOverrideMiB = 0, int resourceOverrideMiB = 0,
+        GpuEffectOptions? effectOptions = null)
     {
+        this.effectOptions = effectOptions ?? new();
         this.textureOverrideMiB = textureOverrideMiB;
         this.resourceOverrideMiB = resourceOverrideMiB;
         var thread = new Thread(() =>
@@ -54,7 +58,7 @@ internal sealed class WindowsGpuCompositor : IDisposable
                 try
                 {
                     window ??= new GlWindow(textureOverrideMiB, resourceOverrideMiB);
-                    compositor ??= renderer.CreateGpuCompositor(window.Context, window.Budget);
+                    compositor ??= renderer.CreateGpuCompositor(window.Context, window.Budget, effectOptions);
                     if (Math.Max(document.Width, document.Height) > window.Context.MaxRenderTargetSize)
                         return ((Pixels?)null, "CPU · document exceeds GPU render target limits");
 

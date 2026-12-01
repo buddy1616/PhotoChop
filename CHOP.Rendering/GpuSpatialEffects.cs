@@ -89,6 +89,41 @@ public sealed partial class SkiaRenderer
                 });
         }
 
+        private bool TryDrawSoftShadow(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect)
+        {
+            double sigma = effect.Size * (1 - effect.Spread / 100);
+            int spread = (int)Math.Round(effect.Size * effect.Spread / 100);
+            if (sigma is < 2 or > 16 || spread > MaxMorphologyRadius || effect.Contour != StyleContour.Linear ||
+                GaussianShader.Value is null || ShadowCoverageShader.Value is null) return false;
+            var (weights, radius) = GaussianWeights(sigma);
+            int padding = (int)Math.Ceiling(3 * sigma);
+            double angle = effect.A * Math.PI / 180;
+            int dx = (int)Math.Round(Math.Cos(angle) * effect.B), dy = (int)Math.Round(Math.Sin(angle) * effect.B);
+            int left = dx - spread - padding, top = dy - spread - padding;
+            int x = Math.Min(0, left), y = Math.Min(0, top);
+            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect,
+                pixels => new(x, y, pixels.Width + Math.Max(0, dx + spread + padding) - x,
+                    pixels.Height + Math.Max(0, dy + spread + padding) - y),
+                (image, region) =>
+                {
+                    int width = image.Width + 2 * spread, height = image.Height + 2 * spread;
+                    int bw = width + 2 * padding, bh = height + 2 * padding;
+                    if (bw > 16384 || bh > 16384 || (long)bw * bh > 32_000_000) return null;
+                    using var tint = CreateSpatialSurface(width, height);
+                    if (tint is null || !DrawShadowCoverage(tint.Canvas, image, width, height,
+                        spread, spread, spread, effect, CreateSpatialSurface)) return null;
+                    using var tinted = tint.Snapshot();
+                    using var blurred = RenderGaussian(tinted, new(-padding, -padding, bw, bh),
+                        weights, radius, CreateSpatialSurface, straightSource: false);
+                    if (blurred is null) return null;
+                    using var result = CreateSpatialSurface(region.Width, region.Height);
+                    if (result is null) return null;
+                    result.Canvas.DrawImage(blurred, left - region.X, top - region.Y);
+                    result.Canvas.DrawImage(image, -region.X, -region.Y);
+                    return result.Snapshot();
+                });
+        }
+
         private bool DrawCachedSpatial(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner,
             Effect effect, Func<Pixels, Area> bounds, Func<SKImage, Area, SKImage?> render)
         {
@@ -142,26 +177,34 @@ public sealed partial class SkiaRenderer
     private static SKImage? RenderHardShadow(SKImage source, Area region, int dx, int dy, int radius, Effect effect,
         Func<int, int, SKSurface?> createSurface)
     {
-        if (ShadowCoverageShader.Value is not { } shader) return null;
+        using var surface = createSurface(region.Width, region.Height);
+        if (surface is null || !DrawShadowCoverage(surface.Canvas, source, region.Width, region.Height,
+            dx - region.X, dy - region.Y, radius, effect, createSurface)) return null;
+        surface.Canvas.DrawImage(source, -region.X, -region.Y);
+        return surface.Snapshot();
+    }
+
+    private static bool DrawShadowCoverage(SKCanvas canvas, SKImage source, int width, int height,
+        int x, int y, int radius, Effect effect, Func<int, int, SKSurface?> createSurface)
+    {
+        if (ShadowCoverageShader.Value is not { } shader) return false;
         using var initial = source.ToRawShader(SKShaderTileMode.Decal, SKShaderTileMode.Decal,
-            new SKSamplingOptions(SKFilterMode.Nearest), SKMatrix.CreateTranslation(dx - region.X, dy - region.Y));
-        if (initial is null) return null;
-        using var expanded = Morphology(initial, region.Width, region.Height, radius, grow: true, createSurface);
-        using var coverage = expanded?.ToShader(SKShaderTileMode.Decal, SKShaderTileMode.Decal);
-        if (coverage is null) return null;
+            new SKSamplingOptions(SKFilterMode.Nearest), SKMatrix.CreateTranslation(x, y));
+        if (initial is null) return false;
+        using var expanded = radius == 0 ? null : Morphology(initial, width, height, radius, grow: true, createSurface);
+        using var filtered = expanded?.ToShader(SKShaderTileMode.Decal, SKShaderTileMode.Decal);
+        if (radius != 0 && filtered is null) return false;
         var color = PixelValue.FromArgb(Format.Color(effect.Ink));
         var uniforms = new SKRuntimeEffectUniforms(shader)
         {
             ["ink"] = new[] { (float)color.R, (float)color.G, (float)color.B, (float)(color.A * effect.Opacity) },
             ["contour"] = (int)effect.Contour
         };
-        using var shadow = shader.ToShader(uniforms, new SKRuntimeEffectChildren(shader) { ["coverage"] = coverage });
-        if (shadow is null) return null;
-        using var surface = createSurface(region.Width, region.Height);
-        if (surface is null) return null;
-        DrawPointwiseShader(surface.Canvas, shadow);
-        surface.Canvas.DrawImage(source, -region.X, -region.Y);
-        return surface.Snapshot();
+        using var shadow = shader.ToShader(uniforms,
+            new SKRuntimeEffectChildren(shader) { ["coverage"] = filtered ?? initial });
+        if (shadow is null) return false;
+        DrawPointwiseShader(canvas, shadow);
+        return true;
     }
 
     private static SKImage? RenderStroke(SKImage source, int width, int height, int outside, int inside, Effect effect,
