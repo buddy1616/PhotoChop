@@ -34,20 +34,48 @@ public partial class MainWindow
 
     private void EditPreferences()
     {
-        var dialog = new Window { Owner = this, Title = "Preferences", Width = 500, SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var dialog = new Window
+        {
+            Owner = this, Title = "Preferences", Width = 750, Height = 590, MinWidth = 630, MinHeight = 350,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false
+        };
         var root = new DockPanel { Margin = new Thickness(14) };
-        var pages = new TabControl { MinHeight = 210 };
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 10, 0, 0) };
         DockPanel.SetDock(actions, System.Windows.Controls.Dock.Bottom);
         root.Children.Add(actions);
-        root.Children.Add(pages);
+
+        var categories = new TreeView { Width = 155, Margin = new Thickness(0, 0, 12, 0) };
+        System.Windows.Automation.AutomationProperties.SetName(categories, "Preference categories");
+        DockPanel.SetDock(categories, System.Windows.Controls.Dock.Left);
+        root.Children.Add(categories);
+        var settings = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        root.Children.Add(settings);
+        categories.SelectedItemChanged += (_, e) =>
+        {
+            if (e.NewValue is not TreeViewItem { Tag: Panel page }) return;
+            settings.Content = page;
+            settings.ScrollToHome();
+        };
+
         StackPanel Page(string name)
         {
-            var content = new StackPanel { Margin = new Thickness(12) };
-            pages.Items.Add(new TabItem { Header = name, Content = content });
+            var content = new StackPanel { Margin = new Thickness(3, 3, 12, 10) };
+            content.Children.Add(new TextBlock { Text = name, FontSize = 20, FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 12) });
+            categories.Items.Add(new TreeViewItem { Header = name, Tag = content, Padding = new Thickness(2, 4, 2, 4) });
             return content;
         }
+
+        static StackPanel Section(Panel page, string name)
+        {
+            var content = new StackPanel { Margin = new Thickness(0, 4, 0, 8) };
+            page.Children.Add(new GroupBox { Header = name, Content = content, Padding = new Thickness(9, 2, 9, 2),
+                Margin = new Thickness(0, 0, 0, 10) });
+            return content;
+        }
+
         static CheckBox Check(Panel page, string name, bool value)
         {
             var field = new CheckBox { Content = name, IsChecked = value, Margin = new Thickness(0, 6, 0, 6) };
@@ -59,20 +87,21 @@ public partial class MainWindow
         appearance.Children.Add(new Label { Content = "UI control scale (%)", Target = uiScale.Input });
         appearance.Children.Add(uiScale.Row);
         var performance = Page("Performance");
-        var useGpu = Check(performance, "Use experimental GPU compositing", preferences.ExperimentalGpu);
+        var gpuSettings = Section(performance, "Graphics processor");
+        var useGpu = Check(gpuSettings, "Use experimental GPU compositing", preferences.ExperimentalGpu);
         TextBox CacheBudget(string title, int value)
         {
             var field = new TextBox { Text = Math.Clamp(value, 0, GpuCacheBudget.MaximumOverrideMiB).ToString(),
                 Width = 90, HorizontalAlignment = HorizontalAlignment.Left };
             NumericWheel.Enable(field, 0, GpuCacheBudget.MaximumOverrideMiB);
-            performance.Children.Add(new Label { Content = title, Target = field });
-            performance.Children.Add(field);
+            gpuSettings.Children.Add(new Label { Content = title, Target = field });
+            gpuSettings.Children.Add(field);
             return field;
         }
         var textures = CacheBudget("GPU texture cache (MiB)", preferences.GpuTextureCacheMiB);
         var resources = CacheBudget("Skia GPU resource cache (MiB)", preferences.GpuResourceCacheMiB);
-        performance.Children.Add(new TextBlock { Text = "Use 0 for an automatic budget.", Margin = new Thickness(0, 8, 0, 0) });
-        var gpuEffects = Page("GPU Effects");
+        gpuSettings.Children.Add(new TextBlock { Text = "Use 0 for an automatic budget.", Margin = new Thickness(0, 8, 0, 0) });
+        var gpuEffects = Section(performance, "GPU Effects");
         gpuEffects.Children.Add(new TextBlock { Text = "Uncheck an effect to evaluate it on the CPU while keeping eligible GPU compositing.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
         var effectChecks = new Dictionary<EffectKind, CheckBox>();
@@ -97,7 +126,7 @@ public partial class MainWindow
         foreach (var (kind, label) in supported)
             effectChecks.Add(kind, Check(switches, label, policy.Allows(kind)));
         var outerGlow = Check(switches, "Outer Glow (Normal blend)", !preferences.CpuOnlyOuterGlow);
-        var approximatePage = Page("GPU Alternatives");
+        var approximatePage = Section(performance, "GPU Alternatives");
         approximatePage.Children.Add(new TextBlock { Text = "Allow additional GPU settings for these effects. The preview may differ from CPU rendering.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
         var alternatives = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
@@ -163,6 +192,7 @@ public partial class MainWindow
         actions.Children.Add(apply);
         actions.Children.Add(new Button { Content = "Cancel", IsCancel = true, Margin = new Thickness(3) });
         dialog.Content = root;
+        ((TreeViewItem)categories.Items[0]).IsSelected = true;
         if (dialog.ShowDialog() == true)
         {
             UpdateRulers();
