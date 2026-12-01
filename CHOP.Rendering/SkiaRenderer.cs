@@ -304,6 +304,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 using var glowPaint = new SKPaint { Color = SKColors.White.WithAlpha(Byte(opacity)), BlendMode = ToSkiaBlend(glow.Mode) };
                 if (precision is not null) glowPaint.ColorF = new SKColorF(1, 1, 1, (float)opacity);
                 if (glowBlender is not null) glowPaint.Blender = glowBlender;
+                using var timing = Diagnostics?.Measure("Effect Glow (CPU)");
                 drawLeaf(canvas, OuterGlowFrame(frame, glow), glowPaint);
             }
             drawLeaf(canvas, frame, paint);

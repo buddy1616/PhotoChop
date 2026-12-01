@@ -18,6 +18,9 @@ public static class EffectBenchmarkReport
             string prefix = $"GPU effect fallback · {effect} · ";
             var reasons = after.Metrics.Where(item => item.Name.StartsWith(prefix, StringComparison.Ordinal) && Delta(item.Name) > 0)
                 .Select(item => item.Name[prefix.Length..]).ToArray();
+            long approximate = effect == EffectKind.Glow
+                ? Delta("GPU approximate effect · InnerGlow") + Delta("GPU approximate effect · OuterGlow")
+                : Delta($"GPU approximate effect · {effect}");
             string detail = (cpu, gpu) switch
             {
                 (0, 0) => "No effect evaluation observed (warm reuse when cached)",
@@ -26,10 +29,12 @@ public static class EffectBenchmarkReport
                 _ when !gpuRequested => "CPU reference",
                 _ when !backend.Contains("GPU ·", StringComparison.Ordinal) => backend,
                 _ when reasons.Length > 0 => $"CPU · {string.Join("; ", reasons)}",
-                _ when effect is not (EffectKind.PatternOverlay or EffectKind.GradientOverlay) =>
+                _ when effect is not (EffectKind.PatternOverlay or EffectKind.GradientOverlay or EffectKind.Stroke or
+                    EffectKind.DropShadow or EffectKind.InnerShadow or EffectKind.Glow or EffectKind.GaussianBlur) =>
                     "CPU · no GPU implementation for this style",
                 _ => "CPU · style eligibility, effect order, or shader resource fallback"
             };
+            if (gpu > 0 && approximate > 0) detail += $" · {approximate} approximate GPU evaluations";
             return new EffectBenchmarkExecution(effect, cpu, gpu, detail);
         }).ToArray();
     }

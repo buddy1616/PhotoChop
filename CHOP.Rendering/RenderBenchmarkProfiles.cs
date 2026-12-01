@@ -17,9 +17,12 @@ public static partial class RenderBenchmarkWorkload
             Phase4Scenarios.Concat(HardShadowScenarios).Where(item => item.Name.StartsWith("Gaussian Blur /", StringComparison.Ordinal) ||
                 item.Name.StartsWith("Drop Shadow /", StringComparison.Ordinal) ||
                 item.Name.StartsWith("Hard Drop Shadow /", StringComparison.Ordinal) ||
-                item.Name.StartsWith("Stroke /", StringComparison.Ordinal)).ToArray(),
+                item.Name.StartsWith("Stroke /", StringComparison.Ordinal) ||
+                item.Name.StartsWith("Inner Shadow /", StringComparison.Ordinal) ||
+                item.Name.StartsWith("Inner Glow /", StringComparison.Ordinal) ||
+                item.Name.StartsWith("Outer Glow /", StringComparison.Ordinal)).Concat(AlternativeScenarios).ToArray(),
             [desktop ? Sizes[1] : Sizes[0]], 3, 2),
-        RenderBenchmarkProfile.Full => new(Scenarios.Concat(Phase4Scenarios).Concat(HardShadowScenarios).ToArray(), Sizes.ToArray(), 3, 2),
+        RenderBenchmarkProfile.Full => new(Scenarios.Concat(Phase4Scenarios).Concat(HardShadowScenarios).Concat(AlternativeScenarios).ToArray(), Sizes.ToArray(), 3, 2),
         _ => throw new ArgumentOutOfRangeException(nameof(profile))
     };
 }

@@ -41,8 +41,8 @@ public sealed partial class SkiaRenderer
         (layer.TransformsEnabled ? CommandEngine.EffectiveBlend(layer) : layer.Blend) == Blend.Normal;
 
     /// <summary>Uses the caller's current, thread-affine OpenGL context. The caller owns that context.</summary>
-    public GpuCompositor CreateGpuCompositor(GRContext context, GpuCacheBudget? budget = null) =>
-        new(this, context, budget ?? GpuCacheBudget.Choose());
+    public GpuCompositor CreateGpuCompositor(GRContext context, GpuCacheBudget? budget = null, GpuEffectOptions? effects = null) =>
+        new(this, context, budget ?? GpuCacheBudget.Choose(), effects ?? new());
 
     public sealed partial class GpuCompositor : IDisposable
     {
@@ -50,6 +50,7 @@ public sealed partial class SkiaRenderer
         private readonly GRContext context;
         private readonly FrameImageCache textures;
         private readonly GpuCacheBudget budget;
+        private readonly GpuEffectOptions effectOptions;
         private SKSurface? retainedSurface;
         private SKImageInfo retainedInfo;
         private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pixels, EffectTextureKeys> effectKeys = new();
@@ -72,11 +73,12 @@ public sealed partial class SkiaRenderer
             return owner;
         }
 
-        internal GpuCompositor(SkiaRenderer renderer, GRContext context, GpuCacheBudget budget)
+        internal GpuCompositor(SkiaRenderer renderer, GRContext context, GpuCacheBudget budget, GpuEffectOptions effectOptions)
         {
             this.renderer = renderer;
             this.context = context;
             this.budget = budget;
+            this.effectOptions = effectOptions;
             textures = new FrameImageCache(budget.TextureBytes);
             context.SetResourceCacheLimit(budget.ResourceBytes);
         }
@@ -159,22 +161,52 @@ public sealed partial class SkiaRenderer
 
             bool DrawGpuEffects(SKCanvas target, Layer layer, Effect[] effects, Area? fillArea, SKPaint paint, object? owner)
             {
-                if (layer.Kind == LayerKind.Path) return false;
+                if (layer.Kind == LayerKind.Path ||
+                    layer.FillOpacity != 1 && !effectOptions.Allows(EffectKind.Opacity)) return false;
                 var ordered = OrderedEffects(effects).Where(ProcessesPixels).ToArray();
-                if (layer.FillOpacity == 1 && ordered is [{ Kind: EffectKind.Stroke } stroke])
+                if (layer.FillOpacity == 1 && ordered is [{ Kind: EffectKind.Stroke } stroke] &&
+                    effectOptions.Allows(stroke.Kind))
                 {
                     if (TryDrawStroke(target, layer, fillArea, paint, owner, stroke)) return true;
                     diagnostics?.Count("GPU effect fallback · Stroke · unsupported stroke settings, source, or GPU surface");
                     return false;
                 }
-                if (layer.FillOpacity == 1 && ordered is [{ Kind: EffectKind.DropShadow } shadow])
+                if (layer.FillOpacity == 1 && ordered is [{ Kind: EffectKind.DropShadow } shadow] &&
+                    effectOptions.Allows(shadow.Kind))
                 {
-                    if (TryDrawHardShadow(target, layer, fillArea, paint, owner, shadow)) return true;
-                    diagnostics?.Count("GPU effect fallback · DropShadow · softened shadow or unsupported source, radius, or GPU surface");
+                    if (shadow.Spread == 100 ? TryDrawHardShadow(target, layer, fillArea, paint, owner, shadow) :
+                        TryDrawSoftShadow(target, layer, fillArea, paint, owner, shadow)) return true;
+                    diagnostics?.Count("GPU effect fallback · DropShadow · unsupported shadow contour, source, kernel, or GPU surface");
+                    return false;
+                }
+                if (layer.FillOpacity == 1 && ordered is [{ Kind: EffectKind.GaussianBlur } blur] &&
+                    effectOptions.Allows(blur.Kind))
+                {
+                    if (TryDrawGaussian(target, layer, fillArea, paint, owner, blur)) return true;
+                    diagnostics?.Count("GPU effect fallback · GaussianBlur · unsupported blur settings, source, or GPU surface");
+                    return false;
+                }
+                if (layer.FillOpacity == 1 && ordered is [var style] &&
+                    (style.Kind == EffectKind.InnerShadow || style.Kind == EffectKind.Glow && style.Alignment == StrokeAlignment.Inside) &&
+                    effectOptions.Allows(style.Kind))
+                {
+                    if (TryDrawInnerStyle(target, layer, fillArea, paint, owner, style)) return true;
+                    diagnostics?.Count($"GPU effect fallback · {style.Kind} · unsupported inner style kernel, profile, or GPU surface");
+                    return false;
+                }
+                if (layer.FillOpacity == 1 && ordered is [{ Kind: EffectKind.Glow, Alignment: StrokeAlignment.Outside } glow])
+                {
+                    if (!effectOptions.AllowsOuterGlow)
+                    {
+                        diagnostics?.Count("GPU effect fallback · Glow · outer glow disabled in Preferences");
+                        return false;
+                    }
+                    if (TryDrawOuterGlow(target, layer, fillArea, paint, owner, glow)) return true;
+                    diagnostics?.Count("GPU effect fallback · Glow · unsupported outer style kernel, profile, or GPU surface");
                     return false;
                 }
                 int start = ordered.Length;
-                while (start > 0 && CanRunPointwise(ordered[start - 1])) start--;
+                while (start > 0 && effectOptions.Allows(ordered[start - 1].Kind) && CanRunPointwise(ordered[start - 1])) start--;
                 void Fallback(IEnumerable<Effect> items, string reason)
                 {
                     if (diagnostics is null) return;
@@ -185,7 +217,8 @@ public sealed partial class SkiaRenderer
                 for (int i = 0; i < start; i++)
                 {
                     var effect = ordered[i];
-                    Fallback([effect], CanRunPointwise(effect) ? "later effect needs its CPU output" :
+                    Fallback([effect], !effectOptions.Allows(effect.Kind) ? "disabled in Preferences" :
+                        CanRunPointwise(effect) ? "later effect needs its CPU output" :
                         effect.Kind is EffectKind.PatternOverlay or EffectKind.GradientOverlay
                             ? "style parameters unsupported by the shader" : "no GPU implementation");
                 }
