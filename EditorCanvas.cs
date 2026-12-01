@@ -2,6 +2,8 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Chop.Core;
+using Chop.Rendering;
+using System.Diagnostics;
 
 namespace PhotoChop;
 
@@ -105,8 +107,38 @@ internal sealed class EditorCanvas : FrameworkElement
     public Point FromView(Point view) => new((view.X - Offset.X) / Zoom, (view.Y - Offset.Y) / Zoom);
     private Point ToView(PointD p) => new(Offset.X + p.X * Zoom, Offset.Y + p.Y * Zoom);
 
+    public SkiaRenderer? Renderer { get; set; }
+    private RenderDiagnostics? inputCollector;
+    private long inputAt;
+    private RenderDiagnostics? frameCollector;
+    private long frameRequestedAt;
+
+    public void MarkInteractiveInput()
+    {
+        if (Renderer?.Diagnostics is not { } collector) return;
+        inputCollector = collector;
+        inputAt = Stopwatch.GetTimestamp();
+    }
+
+    public void MarkRenderedFrame(RenderDiagnostics? collector, long requestedAt)
+    {
+        frameCollector = collector;
+        frameRequestedAt = requestedAt;
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
+        var collector = Renderer?.Diagnostics;
+        using var timing = collector?.Measure("Viewport drawing submission (WPF CPU)");
+        if (collector is not null && ImageWidth > 0 && ImageHeight > 0)
+        {
+            collector.ViewportFrame();
+            if (ReferenceEquals(collector, inputCollector))
+                collector.RecordElapsed("Interactive input to viewport draw", inputAt);
+            if (ReferenceEquals(collector, frameCollector))
+                collector.RecordElapsed("Render request to viewport draw", frameRequestedAt);
+        }
+        inputCollector = frameCollector = null;
         dc.DrawRectangle(workspace, null, new Rect(RenderSize));
         if (ImageWidth == 0 || ImageHeight == 0) return;
         var imageArea = new Rect(Offset.X, Offset.Y, ImageWidth * Zoom, ImageHeight * Zoom);

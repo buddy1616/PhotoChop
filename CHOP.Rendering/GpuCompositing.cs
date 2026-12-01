@@ -6,29 +6,31 @@ namespace Chop.Rendering;
 
 public sealed partial class SkiaRenderer
 {
-    public static bool CanCompositeOnGpu(Document document)
+    public static bool CanCompositeOnGpu(Document document) => GpuIneligibilityReason(document) is null;
+
+    public static string? GpuIneligibilityReason(Document document)
     {
-        if ((long)document.Width * document.Height < 1_000_000 || document.Floating is not null ||
-            document.Color.Mode == ChannelColorMode.Grayscale ||
-            (document.Color.Mode == ChannelColorMode.Cmyk && document.IccProfile is not null)) return false;
+        if ((long)document.Width * document.Height < 1_000_000) return "document below GPU size threshold";
+        if (document.Floating is not null) return "floating selection";
+        if (document.Color.Mode == ChannelColorMode.Grayscale) return "grayscale document";
+        if (document.Color.Mode == ChannelColorMode.Cmyk && document.IccProfile is not null)
+            return "ICC-profiled CMYK document";
         int leaves = 0;
-        bool Supported(Layer layer)
+        string? reason = Check(document.Layers);
+        return reason ?? (leaves < 2 ? "fewer than two eligible render layers" : null);
+
+        string? Check(Layer[] layers)
         {
-            if (!layer.Visible || layer.Opacity == 0) return true;
-            if (layer.Clipped || layer.Kind == LayerKind.Effect) return false;
-            if (layer.Kind != LayerKind.Group)
+            foreach (var layer in layers)
             {
-                leaves++;
-                return true;
+                if (!layer.Visible || layer.Opacity == 0) continue;
+                if (layer.Clipped) return "clipping stack";
+                if (layer.Kind == LayerKind.Effect) return "adjustment layer";
+                if (layer.Kind != LayerKind.Group || !CanDrawGroupDirectly(layer)) leaves++;
+                else if (Check(layer.Children) is { } childReason) return childReason;
             }
-            if (!CanDrawGroupDirectly(layer))
-            {
-                leaves++;
-                return true;
-            }
-            return layer.Children.All(Supported);
+            return null;
         }
-        return document.Layers.All(Supported) && leaves >= 2;
     }
 
     // An isolated group can be prepared on the CPU without reading the GPU backdrop.
@@ -54,8 +56,10 @@ public sealed partial class SkiaRenderer
             context.SetResourceCacheLimit(160L * 1024 * 1024);
         }
 
-        public Pixels? Composite(Document document)
+        public Pixels? Composite(Document document, Action<SKSurface, RenderDiagnostics>? measureExecution = null)
         {
+            var diagnostics = renderer.Diagnostics;
+            using var timing = diagnostics?.Measure("GPU document composite (CPU wall time)");
             if (!CanCompositeOnGpu(document)) return null;
             if (context.IsAbandoned) throw new InvalidOperationException("Skia lost the OpenGL context.");
             if (Math.Max(document.Width, document.Height) > context.MaxRenderTargetSize) return null;
@@ -66,8 +70,21 @@ public sealed partial class SkiaRenderer
             var canvas = surface.Canvas;
             canvas.Clear(SKColors.Transparent);
             foreach (var layer in document.Layers) DrawLayer(layer, SKMatrix.Identity);
-            return ReadIntoArray(region.Width, region.Height, (target, address) =>
-                surface.ReadPixels(target, address, target.RowBytes, 0, 0));
+            if (diagnostics is not null) measureExecution?.Invoke(surface, diagnostics);
+            var pixels = ReadIntoArray(region.Width, region.Height, (target, address) =>
+            {
+                long start = diagnostics is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
+                bool read = surface.ReadPixels(target, address, target.RowBytes, 0, 0);
+                diagnostics?.RecordElapsed("GPU readback (includes flush and GPU wait)", start,
+                    read ? (long)target.RowBytes * target.Height : 0);
+                return read;
+            });
+            if (diagnostics is not null)
+            {
+                context.GetResourceCacheUsage(out _, out long skiaBytes);
+                diagnostics.GpuMemory(textures.Bytes, skiaBytes);
+            }
+            return pixels;
 
             void DrawLayer(Layer layer, SKMatrix parent)
             {
@@ -77,6 +94,7 @@ public sealed partial class SkiaRenderer
                     renderer.Draw(canvas, layer, region, parent, DrawGpuFrame);
                     return;
                 }
+                using var timing = renderer.MeasureLayer(layer);
                 using var paint = new SKPaint { Color = SKColors.White.WithAlpha(Byte(layer.Opacity * layer.FillOpacity)) };
                 bool isolate = !IsPassThroughGroup(layer);
                 if (isolate) canvas.SaveLayer(paint);
@@ -87,17 +105,28 @@ public sealed partial class SkiaRenderer
 
             void DrawGpuFrame(SKCanvas target, Frame frame, SKPaint? paint) =>
                 textures.Use(frame.Pixels, Upload, image =>
-                    target.DrawImage(image, frame.X, frame.Y, new SKSamplingOptions(SKFilterMode.Linear), paint));
+                {
+                    using var timing = diagnostics?.Measure("GPU DrawImage submission (CPU)");
+                    target.DrawImage(image, frame.X, frame.Y, new SKSamplingOptions(SKFilterMode.Linear), paint);
+                }, diagnostics, "GPU texture cache");
         }
 
         private SKImage Upload(Pixels pixels)
         {
+            var diagnostics = renderer.Diagnostics;
             using var image = CreateFrameImage(pixels);
-            return image.ToTextureImage(context) ??
+            long start = diagnostics is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
+            var texture = image.ToTextureImage(context) ??
                 throw new InvalidOperationException("Skia could not upload a layer texture.");
+            diagnostics?.RecordElapsed("GPU texture upload call (CPU)", start, pixels.Rgba.LongLength);
+            return texture;
         }
 
-        public void Dispose() => textures.Dispose();
+        public void Dispose()
+        {
+            textures.Dispose();
+            renderer.Diagnostics?.GpuMemory(0, 0);
+        }
     }
 
     private static Pixels ReadIntoArray(int width, int height, Func<SKImageInfo, IntPtr, bool> read)
@@ -129,11 +158,15 @@ public sealed partial class SkiaRenderer
         private readonly Dictionary<Pixels, LinkedListNode<Entry>> lookup = new(ReferenceEqualityComparer.Instance);
         private long bytes;
 
-        public void Use(Pixels pixels, Func<Pixels, SKImage> make, Action<SKImage> draw)
+        public long Bytes => bytes;
+
+        public void Use(Pixels pixels, Func<Pixels, SKImage> make, Action<SKImage> draw,
+            RenderDiagnostics? diagnostics, string metric)
         {
             long size = pixels.Rgba.LongLength;
             if (size > capacity)
             {
+                diagnostics?.Count(metric + " miss (over budget)");
                 using var image = make(pixels);
                 draw(image);
                 return;
@@ -142,13 +175,19 @@ public sealed partial class SkiaRenderer
             {
                 if (!lookup.TryGetValue(pixels, out var node))
                 {
-                    while (bytes + size > capacity) RemoveOldest();
+                    diagnostics?.Count(metric + " miss");
+                    while (bytes + size > capacity)
+                    {
+                        diagnostics?.Count(metric + " eviction", order.Last!.Value.Bytes);
+                        RemoveOldest();
+                    }
                     node = order.AddFirst(new Entry(pixels, make(pixels), size));
                     lookup.Add(pixels, node);
                     bytes += size;
                 }
                 else
                 {
+                    diagnostics?.Count(metric + " hit");
                     order.Remove(node);
                     order.AddFirst(node);
                 }

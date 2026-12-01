@@ -1,9 +1,15 @@
 using Chop.Core;
 using Chop.Rendering;
 
+if (args is ["benchmark-render"])
+{
+    RenderBenchmark.Run();
+    return 0;
+}
+
 if (args.Length < 2 || args[0] != "run")
 {
-    Console.Error.WriteLine("Usage: chop run script.json [name=JSON ...]");
+    Console.Error.WriteLine("Usage: chop run script.json [name=JSON ...] or chop benchmark-render");
     return 2;
 }
 

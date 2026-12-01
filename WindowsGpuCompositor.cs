@@ -43,7 +43,7 @@ internal sealed class WindowsGpuCompositor : IDisposable
                 {
                     window ??= new GlWindow();
                     compositor ??= renderer.CreateGpuCompositor(window.Context);
-                    return compositor.Composite(document) is { } pixels
+                    return compositor.Composite(document, renderer.Diagnostics is null ? null : window.MeasureExecution) is { } pixels
                         ? (pixels, "GPU · Skia OpenGL") : ((Pixels?)null, "CPU · GPU surface unavailable");
                 }
                 catch (Exception error) when (error is InvalidOperationException or ExternalException or
@@ -81,6 +81,8 @@ internal sealed class WindowsGpuCompositor : IDisposable
         private IntPtr window, dc, gl, library;
         private GRGlInterface? api;
         private GRContext? context;
+        private GlRenderTimer? renderTimer;
+        private bool triedRenderTimer;
         public GRContext Context => context!;
 
         public GlWindow()
@@ -110,6 +112,18 @@ internal sealed class WindowsGpuCompositor : IDisposable
             catch { Dispose(); throw; }
         }
 
+        public void MeasureExecution(SKSurface surface, RenderDiagnostics collector)
+        {
+            if (!triedRenderTimer)
+            {
+                triedRenderTimer = true;
+                string? version = Marshal.PtrToStringAnsi(glGetString(0x1F02)); // GL_VERSION
+                if (Version.TryParse(version?.Split(' ')[0], out var glVersion) && glVersion >= new Version(3, 3))
+                    renderTimer = GlRenderTimer.TryCreate(Resolve);
+            }
+            renderTimer?.Sample(surface, collector);
+        }
+
         private IntPtr Resolve(string name)
         {
             IntPtr address = wglGetProcAddress(name);
@@ -122,6 +136,7 @@ internal sealed class WindowsGpuCompositor : IDisposable
 
         public void Dispose()
         {
+            renderTimer?.Dispose();
             context?.Dispose();
             api?.Dispose();
             if (gl != IntPtr.Zero)

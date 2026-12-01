@@ -51,6 +51,7 @@ public partial class MainWindow
             if (gesture is not null || guideDrag is not null) return;
             if (sessions.FirstOrDefault(session => ReferenceEquals(session.View, view)) is { } hovered) Activate(hovered);
             if (active is null) return;
+            view.MarkInteractiveInput();
             var modifiers = Keyboard.Modifiers;
             double scroll = e.Delta / 120.0 * 64;
             if (modifiers.HasFlag(ModifierKeys.Control))
@@ -67,10 +68,13 @@ public partial class MainWindow
             e.Handled = true;
         };
         view.MouseDown += CanvasDown;
+        view.Renderer = renderer;
         view.MouseMove += CanvasMove;
         view.PreviewMouseMove += (_, e) =>
         {
             if (sessions.FirstOrDefault(item => ReferenceEquals(item.View, view)) is not { } session) return;
+            if (e.LeftButton == MouseButtonState.Pressed || e.MiddleButton == MouseButtonState.Pressed)
+                view.MarkInteractiveInput();
             view.BrushPointer = IsSamplingCanvas(session) || tool is not ("Brush" or "Eraser" or "Masker" or "Burn" or "Dodge") ? null : e.GetPosition(view);
             view.BrushDiameter = brushSize;
             ShowPixelInfo(session, view.FromView(e.GetPosition(view)));
