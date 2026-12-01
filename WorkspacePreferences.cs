@@ -15,11 +15,8 @@ public partial class MainWindow
 
     private void UpdateGpuPreference()
     {
-        if (!preferences.ExperimentalGpu)
-        {
-            gpu?.Dispose();
-            gpu = null;
-        }
+        gpu?.Dispose();
+        gpu = null;
         foreach (var session in sessions) session.Rendered = null;
         GpuStatus.Visibility = preferences.ExperimentalGpu ? Visibility.Visible : Visibility.Collapsed;
         GpuStatus.Content = "CPU";
@@ -63,6 +60,18 @@ public partial class MainWindow
         appearance.Children.Add(uiScale.Row);
         var performance = Page("Performance");
         var useGpu = Check(performance, "Use experimental GPU compositing", preferences.ExperimentalGpu);
+        TextBox CacheBudget(string title, int value)
+        {
+            var field = new TextBox { Text = Math.Clamp(value, 0, GpuCacheBudget.MaximumOverrideMiB).ToString(),
+                Width = 90, HorizontalAlignment = HorizontalAlignment.Left };
+            NumericWheel.Enable(field, 0, GpuCacheBudget.MaximumOverrideMiB);
+            performance.Children.Add(new Label { Content = title, Target = field });
+            performance.Children.Add(field);
+            return field;
+        }
+        var textures = CacheBudget("GPU texture cache (MiB)", preferences.GpuTextureCacheMiB);
+        var resources = CacheBudget("Skia GPU resource cache (MiB)", preferences.GpuResourceCacheMiB);
+        performance.Children.Add(new TextBlock { Text = "Use 0 for an automatic budget.", Margin = new Thickness(0, 8, 0, 0) });
         var rulers = Page("Units and Rulers");
         rulers.Children.Add(new Label { Content = "Ruler units" });
         var units = new ComboBox { ItemsSource = Enum.GetValues<RulerUnit>(), SelectedItem = preferences.RulerUnit };
@@ -84,7 +93,12 @@ public partial class MainWindow
         var apply = Button("OK", () =>
         {
             if (!int.TryParse(size.Text, out int tile) || tile is < 2 or > 64) return;
-            bool gpuChanged = preferences.ExperimentalGpu != (useGpu.IsChecked == true);
+            if (!int.TryParse(textures.Text, out int textureBudget) || textureBudget is < 0 or > GpuCacheBudget.MaximumOverrideMiB ||
+                !int.TryParse(resources.Text, out int resourceBudget) || resourceBudget is < 0 or > GpuCacheBudget.MaximumOverrideMiB) return;
+            bool gpuChanged = preferences.ExperimentalGpu != (useGpu.IsChecked == true) ||
+                preferences.GpuTextureCacheMiB != textureBudget || preferences.GpuResourceCacheMiB != resourceBudget;
+            preferences.GpuTextureCacheMiB = textureBudget;
+            preferences.GpuResourceCacheMiB = resourceBudget;
             preferences.ExperimentalGpu = useGpu.IsChecked == true;
             preferences.RulerUnit = (RulerUnit)units.SelectedItem;
             preferences.ShowRulers = showRulers.IsChecked == true;

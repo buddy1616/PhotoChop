@@ -24,7 +24,14 @@ public partial class MainWindow
         var report = CreateDiagnosticsReport();
         var benchmarkReport = CreateDiagnosticsReport();
         var charts = new RenderDiagnosticsCharts();
-        var benchmarkTab = new TabItem { Header = "Benchmark", Content = benchmarkReport };
+        var copy = new Button { Content = "Copy contents", IsEnabled = false,
+            HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(6), Padding = new Thickness(8, 4, 8, 4) };
+        copy.Click += (_, _) => Guard(() => Clipboard.SetText(benchmarkReport.Text));
+        var benchmarkLayout = new DockPanel();
+        DockPanel.SetDock(copy, System.Windows.Controls.Dock.Top);
+        benchmarkLayout.Children.Add(copy);
+        benchmarkLayout.Children.Add(benchmarkReport);
+        var benchmarkTab = new TabItem { Header = "Benchmark", Content = benchmarkLayout };
         var tabs = new TabControl();
         tabs.Items.Add(new TabItem { Header = "Live charts", Content = charts });
         tabs.Items.Add(new TabItem { Header = "Totals", Content = report });
@@ -55,6 +62,7 @@ public partial class MainWindow
             text.AppendLine($"Backend: {snapshot.Backend ?? "Waiting for a canvas render"}");
             text.AppendLine($"Viewport redraws in the last second: {snapshot.ViewportFramesPerSecond:F0}");
             text.AppendLine($"GPU memory estimates: textures {snapshot.TextureCacheBytes / 1048576d:F1} MiB, Skia {snapshot.SkiaResourceBytes / 1048576d:F1} MiB");
+            AppendGpuConfiguration(snapshot);
             text.AppendLine("Memory figures may overlap. GPU readback includes queued work and transfer.");
             text.AppendLine("GPU timer samples require OpenGL timer queries. Viewport timings end at WPF drawing.");
             text.AppendLine();
@@ -75,13 +83,26 @@ public partial class MainWindow
                 AppendBenchmarkMetrics("Benchmark CPU breakdown", benchmark.Cpu);
                 AppendBenchmarkMetrics("Benchmark GPU-requested breakdown (includes CPU fallback)", benchmark.Gpu);
                 UpdateDiagnosticsReport(benchmarkReport, text.ToString());
+                copy.IsEnabled = true;
                 tabs.SelectedItem = benchmarkTab;
+            }
+
+            void AppendGpuConfiguration(RenderDiagnosticSnapshot snapshot)
+            {
+                if (snapshot.GpuAdapter is { } adapter && snapshot.GpuBudget is { } budget)
+                {
+                    text.AppendLine($"GPU adapter: {adapter}");
+                    text.AppendLine($"GPU cache budgets: textures {budget.TextureMiB} MiB, Skia {budget.ResourceMiB} MiB");
+                    text.AppendLine(snapshot.GpuAvailableMiB is { } available
+                        ? $"Driver-reported available memory estimate: {available} MiB" : "Driver memory estimate unavailable");
+                }
             }
 
             void AppendBenchmarkMetrics(string title, RenderDiagnosticSnapshot snapshot)
             {
                 text.AppendLine();
                 text.AppendLine(title);
+                AppendGpuConfiguration(snapshot);
                 if (snapshot.PeakTextureCacheBytes > 0 || snapshot.PeakSkiaResourceBytes > 0)
                     text.AppendLine($"Peak sampled GPU memory: textures {snapshot.PeakTextureCacheBytes / 1048576d:F1} MiB, Skia {snapshot.PeakSkiaResourceBytes / 1048576d:F1} MiB");
                 text.AppendLine($"{"Count",8} {"Mean ms",10} {"Max ms",10} {"Total ms",12} {"Bytes",14}  Metric");

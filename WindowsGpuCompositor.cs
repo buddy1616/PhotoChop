@@ -14,9 +14,19 @@ internal sealed class WindowsGpuCompositor : IDisposable
     private SkiaRenderer.GpuCompositor? compositor;
     private string? failure;
     private int disposed;
+    private long retryAfter;
+    private long pressureCheckAfter;
+    private readonly int textureOverrideMiB, resourceOverrideMiB;
 
-    public WindowsGpuCompositor()
+    public sealed class DocumentResources
     {
+        public volatile bool Closed;
+    }
+
+    public WindowsGpuCompositor(int textureOverrideMiB = 0, int resourceOverrideMiB = 0)
+    {
+        this.textureOverrideMiB = textureOverrideMiB;
+        this.resourceOverrideMiB = resourceOverrideMiB;
         var thread = new Thread(() =>
         {
             var dispatcher = Dispatcher.CurrentDispatcher;
@@ -30,33 +40,65 @@ internal sealed class WindowsGpuCompositor : IDisposable
         thread.Start();
     }
 
-    public (Pixels? Pixels, string Backend) TryComposite(SkiaRenderer renderer, Document document)
+    public (Pixels? Pixels, string Backend) TryComposite(SkiaRenderer renderer, Document document, DocumentResources? resources = null)
     {
-        if (!SkiaRenderer.CanCompositeOnGpu(document)) return (null, "CPU · document requires CPU");
-        if (Volatile.Read(ref failure) is { } reason) return (null, reason);
-        if (Volatile.Read(ref disposed) != 0) return (null, "CPU");
+        if (SkiaRenderer.GpuIneligibilityReason(document) is { } reason) return (null, $"CPU · {reason}");
+        if (Volatile.Read(ref disposed) != 0 || resources?.Closed == true) return (null, "CPU");
         try
         {
             return owner.Task.GetAwaiter().GetResult().Invoke(() =>
             {
+                if (resources?.Closed == true) return ((Pixels?)null, "CPU · document closed");
+                long now = Environment.TickCount64;
+                if (failure is not null && now < retryAfter) return ((Pixels?)null, failure);
                 try
                 {
-                    window ??= new GlWindow();
-                    compositor ??= renderer.CreateGpuCompositor(window.Context);
-                    return compositor.Composite(document, renderer.Diagnostics is null ? null : window.MeasureExecution) is { } pixels
-                        ? (pixels, "GPU · Skia OpenGL") : ((Pixels?)null, "CPU · GPU surface unavailable");
+                    window ??= new GlWindow(textureOverrideMiB, resourceOverrideMiB);
+                    compositor ??= renderer.CreateGpuCompositor(window.Context, window.Budget);
+                    if (Math.Max(document.Width, document.Height) > window.Context.MaxRenderTargetSize)
+                        return ((Pixels?)null, "CPU · document exceeds GPU render target limits");
+
+                    if (now >= pressureCheckAfter)
+                    {
+                        pressureCheckAfter = now + 5000;
+                        if (window.CheckAvailableMemory() is < 128)
+                        {
+                            renderer.Diagnostics?.Count("GPU memory pressure trim");
+                            compositor.TrimResources();
+                        }
+                    }
+                    renderer.Diagnostics?.GpuConfiguration(window.Adapter, window.AvailableMiB, window.Budget);
+                    if (compositor.Composite(document, renderer.Diagnostics is null ? null : window.MeasureExecution, resources) is { } pixels)
+                        return (pixels, "GPU · Skia OpenGL");
+
+                    compositor.TrimResources();
+                    return ((Pixels?)null, "CPU · GPU surface unavailable");
                 }
                 catch (Exception error) when (error is InvalidOperationException or ExternalException or
                     DllNotFoundException or EntryPointNotFoundException or NotSupportedException)
                 {
-                    Volatile.Write(ref failure, "CPU · OpenGL unavailable");
+                    failure = window is null ? "CPU · OpenGL unavailable" : "CPU · GPU context or resource failure";
+                    retryAfter = Environment.TickCount64 + 10_000;
                     System.Diagnostics.Debug.WriteLine($"CHOP GPU fallback: {error.Message}");
+                    renderer.Diagnostics?.Count("GPU context reset");
                     ReleaseGraphics();
-                    return (null, failure!);
+                    return ((Pixels?)null, failure);
                 }
             });
         }
         catch (OperationCanceledException) { return (null, "CPU"); }
+    }
+
+    public async Task ReleaseDocument(DocumentResources resources)
+    {
+        resources.Closed = true;
+        if (Volatile.Read(ref disposed) != 0) return;
+        var dispatcher = await owner.Task.ConfigureAwait(false);
+        try
+        {
+            await dispatcher.InvokeAsync(() => compositor?.ReleaseDocument(resources)).Task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
     }
 
     private void ReleaseGraphics()
@@ -85,7 +127,12 @@ internal sealed class WindowsGpuCompositor : IDisposable
         private bool triedRenderTimer;
         public GRContext Context => context!;
 
-        public GlWindow()
+        private readonly int memoryQuery;
+        public string Adapter { get; }
+        public int? AvailableMiB { get; private set; }
+        public GpuCacheBudget Budget { get; }
+
+        public GlWindow(int textureOverrideMiB, int resourceOverrideMiB)
         {
             try
             {
@@ -105,11 +152,25 @@ internal sealed class WindowsGpuCompositor : IDisposable
                     throw Unavailable();
                 gl = wglCreateContext(dc);
                 if (gl == IntPtr.Zero || !wglMakeCurrent(dc, gl)) throw Unavailable();
-                System.Diagnostics.Debug.WriteLine($"CHOP OpenGL renderer: {Marshal.PtrToStringAnsi(glGetString(0x1F01))}");
+                Adapter = Marshal.PtrToStringAnsi(glGetString(0x1F01)) ?? "Unknown OpenGL renderer";
+                string[] extensions = (Marshal.PtrToStringAnsi(glGetString(0x1F03)) ?? "").Split(' ');
+                memoryQuery = extensions.Contains("GL_NVX_gpu_memory_info") ? 0x9049 :
+                    extensions.Contains("GL_ATI_meminfo") ? 0x87FC : 0;
+                Budget = GpuCacheBudget.Choose(CheckAvailableMemory(), textureOverrideMiB, resourceOverrideMiB);
+                System.Diagnostics.Debug.WriteLine($"CHOP OpenGL renderer: {Adapter}");
                 api = GRGlInterface.CreateOpenGl(Resolve) ?? throw Unavailable();
                 context = GRContext.CreateGl(api) ?? throw Unavailable();
             }
             catch { Dispose(); throw; }
+        }
+
+        public int? CheckAvailableMemory()
+        {
+            if (memoryQuery == 0) return null;
+            // ATI reports four values; the first is total free texture memory, in KiB.
+            var values = new int[4];
+            glGetIntegerv((uint)memoryQuery, values);
+            return AvailableMiB = values[0] > 0 ? values[0] / 1024 : null;
         }
 
         public void MeasureExecution(SKSurface surface, RenderDiagnostics collector)
@@ -170,6 +231,7 @@ internal sealed class WindowsGpuCompositor : IDisposable
         [DllImport("gdi32.dll")] private static extern int DescribePixelFormat(IntPtr dc, int index, uint size, ref PixelFormat format);
         [DllImport("gdi32.dll")] private static extern bool SetPixelFormat(IntPtr dc, int index, ref PixelFormat format);
         [DllImport("opengl32.dll")] private static extern IntPtr glGetString(uint name);
+        [DllImport("opengl32.dll")] private static extern void glGetIntegerv(uint name, [Out] int[] values);
         [DllImport("opengl32.dll")] private static extern IntPtr wglCreateContext(IntPtr dc);
         [DllImport("opengl32.dll")] private static extern bool wglMakeCurrent(IntPtr dc, IntPtr context);
         [DllImport("opengl32.dll")] private static extern bool wglDeleteContext(IntPtr context);

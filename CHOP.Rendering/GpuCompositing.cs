@@ -41,22 +41,28 @@ public sealed partial class SkiaRenderer
         (layer.TransformsEnabled ? CommandEngine.EffectiveBlend(layer) : layer.Blend) == Blend.Normal;
 
     /// <summary>Uses the caller's current, thread-affine OpenGL context. The caller owns that context.</summary>
-    public GpuCompositor CreateGpuCompositor(GRContext context) => new(this, context);
+    public GpuCompositor CreateGpuCompositor(GRContext context, GpuCacheBudget? budget = null) =>
+        new(this, context, budget ?? GpuCacheBudget.Choose());
 
     public sealed class GpuCompositor : IDisposable
     {
         private readonly SkiaRenderer renderer;
         private readonly GRContext context;
-        private readonly FrameImageCache textures = new(96L * 1024 * 1024);
+        private readonly FrameImageCache textures;
+        private readonly GpuCacheBudget budget;
+        private SKSurface? retainedSurface;
+        private SKImageInfo retainedInfo;
 
-        internal GpuCompositor(SkiaRenderer renderer, GRContext context)
+        internal GpuCompositor(SkiaRenderer renderer, GRContext context, GpuCacheBudget budget)
         {
             this.renderer = renderer;
             this.context = context;
-            context.SetResourceCacheLimit(160L * 1024 * 1024);
+            this.budget = budget;
+            textures = new FrameImageCache(budget.TextureBytes);
+            context.SetResourceCacheLimit(budget.ResourceBytes);
         }
 
-        public Pixels? Composite(Document document, Action<SKSurface, RenderDiagnostics>? measureExecution = null)
+        public Pixels? Composite(Document document, Action<SKSurface, RenderDiagnostics>? measureExecution = null, object? cacheOwner = null)
         {
             var diagnostics = renderer.Diagnostics;
             using var timing = diagnostics?.Measure("GPU document composite (CPU wall time)");
@@ -65,8 +71,29 @@ public sealed partial class SkiaRenderer
             if (Math.Max(document.Width, document.Height) > context.MaxRenderTargetSize) return null;
             var region = new Area(0, 0, document.Width, document.Height);
             var info = new SKImageInfo(region.Width, region.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
-            using var surface = SKSurface.Create(context, true, info);
+            bool retain = (long)info.RowBytes * info.Height <= budget.ResourceBytes / 2;
+            SKSurface? surface = null;
+            if (retain && retainedSurface is not null && retainedInfo == info)
+            {
+                surface = retainedSurface;
+                diagnostics?.Count("GPU render target reuse");
+            }
+            else
+            {
+                ReleaseSurface();
+                surface = SKSurface.Create(context, true, info);
+                if (surface is not null)
+                {
+                    diagnostics?.Count("GPU render target allocation", (long)info.RowBytes * info.Height);
+                    if (retain)
+                    {
+                        retainedSurface = surface;
+                        retainedInfo = info;
+                    }
+                }
+            }
             if (surface is null) return null;
+            using var temporary = retain ? null : surface;
             var canvas = surface.Canvas;
             canvas.Clear(SKColors.Transparent);
             foreach (var layer in document.Layers) DrawLayer(layer, SKMatrix.Identity);
@@ -79,11 +106,7 @@ public sealed partial class SkiaRenderer
                     read ? (long)target.RowBytes * target.Height : 0);
                 return read;
             });
-            if (diagnostics is not null)
-            {
-                context.GetResourceCacheUsage(out _, out long skiaBytes);
-                diagnostics.GpuMemory(textures.Bytes, skiaBytes);
-            }
+            RecordMemory();
             return pixels;
 
             void DrawLayer(Layer layer, SKMatrix parent)
@@ -108,7 +131,7 @@ public sealed partial class SkiaRenderer
                 {
                     using var timing = diagnostics?.Measure("GPU DrawImage submission (CPU)");
                     target.DrawImage(image, frame.X, frame.Y, new SKSamplingOptions(SKFilterMode.Linear), paint);
-                }, diagnostics, "GPU texture cache");
+                }, diagnostics, "GPU texture cache", cacheOwner);
         }
 
         private SKImage Upload(Pixels pixels)
@@ -122,8 +145,38 @@ public sealed partial class SkiaRenderer
             return texture;
         }
 
+        public void ReleaseDocument(object owner)
+        {
+            textures.ReleaseOwner(owner, renderer.Diagnostics);
+            ReleaseSurface();
+            if (!context.IsAbandoned) context.PurgeUnlockedResources(false);
+            RecordMemory();
+        }
+
+        public void TrimResources()
+        {
+            textures.Clear(renderer.Diagnostics, "GPU texture cache pressure eviction");
+            ReleaseSurface();
+            if (!context.IsAbandoned) context.PurgeUnlockedResources(false);
+            RecordMemory();
+        }
+
+        private void RecordMemory()
+        {
+            if (renderer.Diagnostics is not { } diagnostics || context.IsAbandoned) return;
+            context.GetResourceCacheUsage(out _, out long skiaBytes);
+            diagnostics.GpuMemory(textures.Bytes, skiaBytes);
+        }
+
+        private void ReleaseSurface()
+        {
+            retainedSurface?.Dispose();
+            retainedSurface = null;
+        }
+
         public void Dispose()
         {
+            ReleaseSurface();
             textures.Dispose();
             renderer.Diagnostics?.GpuMemory(0, 0);
         }
@@ -153,7 +206,7 @@ public sealed partial class SkiaRenderer
 
     private sealed class FrameImageCache(long capacity) : IDisposable
     {
-        private sealed record Entry(Pixels Source, SKImage Image, long Bytes);
+        private sealed record Entry(Pixels Source, SKImage Image, long Bytes, HashSet<object>? Owners);
         private readonly LinkedList<Entry> order = new();
         private readonly Dictionary<Pixels, LinkedListNode<Entry>> lookup = new(ReferenceEqualityComparer.Instance);
         private long bytes;
@@ -161,7 +214,7 @@ public sealed partial class SkiaRenderer
         public long Bytes => bytes;
 
         public void Use(Pixels pixels, Func<Pixels, SKImage> make, Action<SKImage> draw,
-            RenderDiagnostics? diagnostics, string metric)
+            RenderDiagnostics? diagnostics, string metric, object? owner = null)
         {
             long size = pixels.Rgba.LongLength;
             if (size > capacity)
@@ -179,9 +232,9 @@ public sealed partial class SkiaRenderer
                     while (bytes + size > capacity)
                     {
                         diagnostics?.Count(metric + " eviction", order.Last!.Value.Bytes);
-                        RemoveOldest();
+                        Remove(order.Last!);
                     }
-                    node = order.AddFirst(new Entry(pixels, make(pixels), size));
+                    node = order.AddFirst(new Entry(pixels, make(pixels), size, owner is null ? null : new(ReferenceEqualityComparer.Instance)));
                     lookup.Add(pixels, node);
                     bytes += size;
                 }
@@ -191,23 +244,48 @@ public sealed partial class SkiaRenderer
                     order.Remove(node);
                     order.AddFirst(node);
                 }
+                if (owner is not null) node.Value.Owners?.Add(owner);
                 draw(node.Value.Image);
             }
         }
 
-        private void RemoveOldest()
+        private void Remove(LinkedListNode<Entry> node)
         {
-            var item = order.Last!.Value;
-            order.RemoveLast();
+            var item = node.Value;
+            order.Remove(node);
             lookup.Remove(item.Source);
             bytes -= item.Bytes;
             item.Image.Dispose();
         }
 
-        public void Dispose()
+        public void ReleaseOwner(object owner, RenderDiagnostics? diagnostics)
         {
             lock (order)
-                while (order.Count > 0) RemoveOldest();
+            {
+                var node = order.First;
+                while (node is not null)
+                {
+                    var next = node.Next;
+                    if (node.Value.Owners is { } owners && owners.Remove(owner) && owners.Count == 0)
+                    {
+                        diagnostics?.Count("GPU texture cache document release", node.Value.Bytes);
+                        Remove(node);
+                    }
+                    node = next;
+                }
+            }
         }
+
+        public void Clear(RenderDiagnostics? diagnostics, string metric)
+        {
+            lock (order)
+                while (order.Last is { } node)
+                {
+                    diagnostics?.Count(metric, node.Value.Bytes);
+                    Remove(node);
+                }
+        }
+
+        public void Dispose() => Clear(null, "");
     }
 }
