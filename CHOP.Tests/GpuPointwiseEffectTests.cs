@@ -36,14 +36,33 @@ public sealed class GpuPointwiseEffectTests
         AssertShaderParity(pixels, [gradient, new("gray", EffectKind.Grayscale)]);
     }
 
-    private static void AssertShaderParity(Pixels pixels, Effect[] effects)
+    [Theory]
+    [InlineData(false, TexturePreset.Checker, .5)]
+    [InlineData(false, TexturePreset.Weave, 1.5)]
+    [InlineData(false, TexturePreset.Grain, .125)]
+    [InlineData(true, TexturePreset.Checker, 2)]
+    public void PatternOverlayMatchesCpuForProceduralAndTransparentBitmapTiles(bool useBitmap, TexturePreset preset, double scale)
+    {
+        var renderer = new SkiaRenderer();
+        var pixels = new Pixels(39, 29, Enumerable.Range(0, 39 * 29 * 4)
+            .Select(index => (byte)(45 + index * 19 % 211)).ToArray());
+        byte[]? png = useBitmap ? renderer.EncodePng(new Pixels(3, 2,
+            [90, 50, 20, 180, 255, 40, 210, 255, 0, 0, 0, 0, 75, 201, 60, 64, 255, 255, 255, 255, 5, 5, 5, 200])) : null;
+        Effect[] effects = [new("pattern", EffectKind.PatternOverlay, Mode: Blend.SoftLight, Opacity: .73,
+            Texture: new LayerTexture(preset, png, Scale: scale)), new("brightness", EffectKind.BrightnessContrast, A: .08)];
+        var shader = renderer.EvaluatePatternShader(pixels, effects);
+        Assert.NotNull(shader);
+        AssertShaderParity(pixels, effects, shader);
+    }
+
+    private static void AssertShaderParity(Pixels pixels, Effect[] effects, Pixels? evaluated = null)
     {
         var document = new Document("test", pixels.Width, pixels.Height)
         {
             Layers = [new Layer("source", "Source", LayerKind.Raster) { Pixels = pixels, Effects = effects }]
         };
         var cpu = new SkiaRenderer().Composite(document);
-        var shader = SkiaRenderer.EvaluatePointwiseShader(pixels, effects);
+        var shader = evaluated ?? SkiaRenderer.EvaluatePointwiseShader(pixels, effects);
         Assert.NotNull(shader);
         for (int i = 0; i < cpu.Rgba.Length; i += 4)
         {

@@ -189,7 +189,14 @@ public sealed partial class SkiaRenderer
                         SKImage? result = null;
                         textures.Use(pixels, Upload, image =>
                         {
-                            using var shader = BuildPointwiseShader(image, chain);
+                            using var shader = BuildPointwiseShader(image, chain, png =>
+                            {
+                                SKShader? tileShader = null;
+                                var tile = renderer.ReadPatternTile(png);
+                                textures.Use(tile, Upload, texture => tileShader = PatternTileShader(texture),
+                                    diagnostics, "GPU pattern tile cache", cacheOwner);
+                                return tileShader;
+                            });
                             if (shader is null) return;
                             var info = new SKImageInfo(pixels.Width, pixels.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
                             using var effectSurface = SKSurface.Create(context, true, info);
