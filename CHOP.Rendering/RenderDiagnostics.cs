@@ -8,7 +8,8 @@ public sealed record RenderMetric(string Name, long Count, double TotalMilliseco
 }
 
 public sealed record RenderDiagnosticSnapshot(RenderMetric[] Metrics, double ViewportFramesPerSecond,
-    string? Backend, long TextureCacheBytes, long SkiaResourceBytes);
+    string? Backend, long TextureCacheBytes, long SkiaResourceBytes,
+    long PeakTextureCacheBytes, long PeakSkiaResourceBytes);
 
 /// <summary>Optional, thread-safe aggregation shared by the renderer and desktop presentation.</summary>
 public sealed class RenderDiagnostics
@@ -22,7 +23,7 @@ public sealed class RenderDiagnostics
     private readonly Dictionary<string, Metric> metrics = new();
     private readonly Queue<long> viewportFrames = new();
     private string? backend;
-    private long textureBytes, skiaBytes;
+    private long textureBytes, skiaBytes, peakTextureBytes, peakSkiaBytes;
     private const int MaxMetrics = 256;
 
     public Measurement Measure(string name) => new(this, name, Stopwatch.GetTimestamp());
@@ -60,7 +61,12 @@ public sealed class RenderDiagnostics
 
     internal void GpuMemory(long textures, long skiaResources)
     {
-        lock (gate) (textureBytes, skiaBytes) = (textures, skiaResources);
+        lock (gate)
+        {
+            (textureBytes, skiaBytes) = (textures, skiaResources);
+            peakTextureBytes = Math.Max(peakTextureBytes, textures);
+            peakSkiaBytes = Math.Max(peakSkiaBytes, skiaResources);
+        }
     }
 
     public void ViewportFrame()
@@ -88,7 +94,7 @@ public sealed class RenderDiagnostics
             return new(metrics.OrderBy(pair => pair.Key, StringComparer.Ordinal)
                 .Select(pair => new RenderMetric(pair.Key, pair.Value.Count, pair.Value.Ticks * milliseconds,
                     pair.Value.Peak * milliseconds, pair.Value.Bytes)).ToArray(),
-                viewportFrames.Count, backend, textureBytes, skiaBytes);
+                viewportFrames.Count, backend, textureBytes, skiaBytes, peakTextureBytes, peakSkiaBytes);
         }
     }
 

@@ -1,0 +1,78 @@
+using Chop.Core;
+
+namespace Chop.Rendering;
+
+public sealed record RenderBenchmarkScenario(string Name, int Samples,
+    Func<CommandEngine, Document, int, Document> Prepare);
+
+public static class RenderBenchmarkWorkload
+{
+    public static IReadOnlyList<(int Width, int Height)> Sizes { get; } =
+        Array.AsReadOnly(new[] { (512, 384), (1536, 1024), (3072, 2048) });
+
+    public static IReadOnlyList<RenderBenchmarkScenario> Scenarios { get; } = Array.AsReadOnly(new RenderBenchmarkScenario[]
+    {
+        new("Cold render", 1, (_, doc, _) => doc),
+        new("Cached renders", 5, (_, doc, _) => doc),
+        new("Move layer", 3, (engine, doc, sample) => engine.Preview(doc,
+            Command.Of("layer.move", new PointD(18 + sample * 14, 25), "layer-1"))),
+        new("Scale and rotate layer", 3, (engine, doc, sample) => engine.Preview(doc,
+            Command.Of("layer.transform", new Transform(12, 8, 1.1, .9, 10 + sample * 5), "layer-2"))),
+        new("Adjust layer effect", 5, (engine, doc, sample) => engine.Preview(doc,
+            Command.Of("effect.update", doc.Layers[1].Effects[0] with { A = .08 + sample * .04 }, "layer-1"))),
+        new("Brush stroke", 3, (engine, doc, sample) => Paint(engine, doc, sample, TonalStroke.None)),
+        new("Burn stroke", 3, (engine, doc, sample) => Paint(engine, doc, sample, TonalStroke.Burn)),
+        new("Dodge stroke", 3, (engine, doc, sample) => Paint(engine, doc, sample, TonalStroke.Dodge)),
+        new("Paint layer mask", 1, (engine, doc, _) =>
+        {
+            var masked = engine.Preview(doc, Command.Of("mask.add", 0, "layer-1"));
+            return engine.Preview(masked, Command.Of("mask.paintStroke", Stroke(doc, 0, TonalStroke.None) with { Erase = true }, "layer-1"));
+        }),
+        new("Clipping stack and CPU fallback", 1, (engine, doc, _) => engine.Preview(doc,
+            Command.Of("layer.clipping", true, "layer-2")))
+    });
+
+    private static Document Paint(CommandEngine engine, Document doc, int sample, TonalStroke tone) =>
+        engine.Preview(doc, Command.Of("layer.paintStroke", Stroke(doc, sample, tone), "layer-1"));
+
+    private static StrokeArgs Stroke(Document doc, int sample, TonalStroke tone)
+    {
+        var layer = doc.Layers[1];
+        int x = layer.RasterX, y = layer.RasterY + sample * 4;
+        return new([new(x + 30, y + 36), new(x + 50, y + 46), new(x + 70, y + 41)], 20, .8, .7,
+            "#FF4678BA", false, Tone: tone);
+    }
+
+    public static Document CreateDocument(int width, int height)
+    {
+        var layers = new Layer[5];
+        layers[0] = new("background", "Background", LayerKind.Fill) { Color = "#FF25304A" };
+        for (int index = 1; index < layers.Length; index++)
+        {
+            int w = width / 2, h = height / 2;
+            var bytes = new byte[w * h * 4];
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int pixel = (y * w + x) * 4;
+                bytes[pixel] = (byte)(x + index * 31);
+                bytes[pixel + 1] = (byte)(y + index * 47);
+                bytes[pixel + 2] = (byte)((x ^ y) + index * 17);
+                bytes[pixel + 3] = (byte)(128 + (x + y) % 128);
+            }
+            layers[index] = new($"layer-{index}", $"Texture {index}", LayerKind.Raster)
+            {
+                Pixels = new(w, h, bytes), Width = w, Height = h, RasterX = width * index / 10, RasterY = height * index / 11,
+                Effects = index switch
+                {
+                    1 => [new("brightness", EffectKind.BrightnessContrast, A: .12, B: .08),
+                          new("overlay", EffectKind.ColorOverlay, Mode: Blend.Multiply, Ink: "#FFE6A070", Opacity: .35)],
+                    2 => [new("blur", EffectKind.GaussianBlur, A: 5)],
+                    3 => [new("shadow", EffectKind.DropShadow, A: 45, B: 4, Size: 3, Opacity: .6)],
+                    _ => [new("hue", EffectKind.HueSaturation, A: 15, B: .1)]
+                }
+            };
+        }
+        return new("render-benchmark", width, height) { Layers = layers };
+    }
+}
