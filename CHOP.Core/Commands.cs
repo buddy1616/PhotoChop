@@ -93,7 +93,14 @@ public sealed class CommandEngine(IRasterBackend backend)
     }
 
     public Task ExecutePixelTransformAsync(WarpArgs args, string target) =>
-        ExecuteEditAsync(Command.Of("layer.warpPixels", args, target));
+        ExecuteTransformAsync(Command.Of("layer.warpPixels", args, target));
+
+    public Task ExecuteTransformAsync(Command command)
+    {
+        if (command.Name is not ("layer.warp" or "layer.warpPixels"))
+            throw new ArgumentException("Expected a layer transform.", nameof(command));
+        return ExecuteEditAsync(command);
+    }
 
     public Task ExecuteImageImportAsync(ImageImportArgs args) => ExecuteEditAsync(Command.Of("layer.importImage", args));
 
@@ -1261,7 +1268,7 @@ public sealed class CommandEngine(IRasterBackend backend)
             }
             case "layer.warp":
                 var warp = command.Read<WarpArgs>();
-                if (warp.Kind is not (SpatialKind.FreeTransform or SpatialKind.Rotate or SpatialKind.Skew))
+                if (warp.Kind is not (SpatialKind.FreeTransform or SpatialKind.Scale or SpatialKind.Rotate or SpatialKind.Skew))
                     throw new InvalidDataException("Unknown transform.");
                 return ApplySpatial(Projective.FromQuad(warp.Source, warp.Corners));
             case "layer.resetTransform":

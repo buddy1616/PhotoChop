@@ -56,7 +56,7 @@ internal sealed class EditorCanvas : FrameworkElement
 
     public TextOverlay? MovingText { get; set; }
     public TextOverlay? FloatingMoveImage { get; set; }
-    internal sealed record TransformImage(BitmapSource Image, Matrix Placement, BitmapSource? Underlay);
+    internal sealed record TransformImage(BitmapSource Image, Matrix Placement, BitmapSource Underlay);
     public TransformImage? TransformedPreview { get; set; }
     public BitmapSource? TonalFrame { get; set; }
     public double Zoom { get; set; } = 1;
@@ -185,9 +185,7 @@ internal sealed class EditorCanvas : FrameworkElement
             matrix.Scale(Zoom, Zoom);
             matrix.Translate(Offset.X, Offset.Y);
             dc.PushTransform(new MatrixTransform(matrix));
-            if (transformed.Underlay is null) dc.PushOpacity(.72);
             dc.DrawImage(transformed.Image, new Rect(0, 0, transformed.Image.PixelWidth, transformed.Image.PixelHeight));
-            if (transformed.Underlay is null) dc.Pop();
             dc.Pop();
         }
         if (FloatingMoveImage is { } floating)
