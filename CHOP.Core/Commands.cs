@@ -92,6 +92,9 @@ public sealed class CommandEngine(IRasterBackend backend)
         await ExecuteEditAsync(command);
     }
 
+    public Task ExecutePixelTransformAsync(WarpArgs args, string target) =>
+        ExecuteEditAsync(Command.Of("layer.warpPixels", args, target));
+
     public Task ExecuteImageImportAsync(ImageImportArgs args) => ExecuteEditAsync(Command.Of("layer.importImage", args));
 
     public Task ExecuteContentAwareFillAsync(ContentAwareFillArgs args, string target) =>
@@ -1150,6 +1153,11 @@ public sealed class CommandEngine(IRasterBackend backend)
                 if (contentDelta == default) return doc;
                 return Edit(layer =>
                 {
+                    if (layer.IsLayoutGroup)
+                    {
+                        var local = backend.ToParentSpace(doc, layer, new Projective(1, 0, contentDelta.X, 0, 1, contentDelta.Y));
+                        return layer.TranslatePlacement(new(local.C / layer.Placement.ScaleX, local.F / layer.Placement.ScaleY));
+                    }
                     if (layer.Layout is not null || layer.Kind is LayerKind.Effect or LayerKind.Fill)
                         throw new InvalidDataException("Select a layer with movable content.");
                     RequireEditableSubtree(layers, [layer]);

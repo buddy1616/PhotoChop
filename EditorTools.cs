@@ -116,6 +116,11 @@ public partial class MainWindow
             e.Handled = true;
             return;
         }
+        if (e.ChangedButton == MouseButton.Right && !Keyboard.IsKeyDown(Key.Space) && BeginLayoutRotation(doc, point))
+        {
+            e.Handled = true;
+            return;
+        }
         if (!Keyboard.IsKeyDown(Key.Space) && TransformMouseDown(point, e.ChangedButton))
         {
             e.Handled = true;
@@ -267,6 +272,7 @@ public partial class MainWindow
         moveBounds = SkiaRenderer.MoveBounds(doc, target) is { } bounds
             ? new Rect(bounds.Left, bounds.Top, Math.Max(0, bounds.Width), Math.Max(0, bounds.Height)) : null;
         moveVisualDelta = default;
+        PrepareLayoutSnapping(doc, target);
         _ = PrepareLayerGhost(active!, doc, target);
     }
 
@@ -285,6 +291,12 @@ public partial class MainWindow
             !IsSamplingCanvas(hoveredSession))
             hoveredView.Cursor = HitGuide(hoveredSession, e.GetPosition(hoveredView)) is { } hovered ? GuideCursor(hovered.Axis) : ToolCursor(tool);
         var point = canvas.FromView(view);
+        if (gesture == "Layout rotation")
+        {
+            PreviewLayoutRotation(point);
+            e.Handled = true;
+            return;
+        }
         if (sender == canvas && UpdatePathDrag(point)) { e.Handled = true; return; }
         if (polygonDrawing && gesture is null)
         {
@@ -357,6 +369,12 @@ public partial class MainWindow
 
     private async void CanvasUp(object sender, MouseButtonEventArgs e)
     {
+        if (e.ChangedButton == MouseButton.Right && gesture == "Layout rotation")
+        {
+            FinishLayoutRotation(canvas.FromView(e.GetPosition(canvas)));
+            e.Handled = true;
+            return;
+        }
         if (e.ChangedButton == MouseButton.Left && FinishPathDrag(canvas.FromView(e.GetPosition(canvas))))
         {
             e.Handled = true;
@@ -669,6 +687,8 @@ public partial class MainWindow
         selectionOrigin = null;
         moveId = null;
         layoutLineDrag = null;
+        layoutRotationDrag = null;
+        layoutSnapGeometry = null;
         if (tool == "Layout") canvas.Cursor = ToolCursors.LayoutOpen;
         moveOriginal = null;
         moveBounds = null;
@@ -767,7 +787,7 @@ public partial class MainWindow
 
     private void SetTool(string name)
     {
-        if (ActiveLayer()?.Layout is not null && name != "Layout") return;
+        if (ActiveLayer()?.IsLayoutObject == true && name != "Layout") return;
         if (name != "Text") FinishTextEdit();
         CancelTransform();
         CancelPathEditing();
@@ -1066,7 +1086,7 @@ public partial class MainWindow
 
     private void WorkspaceShortcuts(object sender, PreProcessInputEventArgs args)
     {
-        if ((blockRenderInput || committingPaintStroke) && args.StagingItem.Input is KeyEventArgs or MouseButtonEventArgs or MouseWheelEventArgs or TextCompositionEventArgs)
+        if ((blockRenderInput || committingPaintStroke || committingTransform) && args.StagingItem.Input is KeyEventArgs or MouseButtonEventArgs or MouseWheelEventArgs or TextCompositionEventArgs)
         {
             args.Cancel();
             return;

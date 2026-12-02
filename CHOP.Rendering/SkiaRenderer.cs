@@ -324,7 +324,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 {
                     canvas.Concat(projected);
                     if (drawEffects?.Invoke(canvas, layer, effects, projectedFill, paint, glow) == true) return;
-                    if (PrepareLayer(layer, effects, precision, projectedFill) is { } frame) DrawStyled(frame);
+                    if (PrepareLayer(layer, effects, precision, projectedFill, LayoutRotation(layer, canvas.TotalMatrix)) is { } frame) DrawStyled(frame);
                 }
                 finally { canvas.Restore(); }
                 return;
@@ -380,7 +380,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         {
             canvas.Concat(world);
             if (drawEffects?.Invoke(canvas, layer, effects, fillArea, paint, glow) == true) return;
-            if (PrepareLayer(layer, effects, precision, fillArea) is { } evaluated) DrawStyled(evaluated);
+            if (PrepareLayer(layer, effects, precision, fillArea, LayoutRotation(layer, canvas.TotalMatrix)) is { } evaluated) DrawStyled(evaluated);
         }
         finally { canvas.Restore(); }
     }
@@ -470,7 +470,10 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return EnclosingPixels(inverse.MapRect(SKRect.Create(canvas.X, canvas.Y, canvas.Width, canvas.Height)));
     }
 
-    private Frame? PrepareLayer(Layer layer, Effect[] effects, ColorSettings? precision = null, Area? fillArea = null)
+    private static double? LayoutRotation(Layer layer, SKMatrix matrix) => layer.IsLayoutObject
+        ? Math.Atan2(matrix.SkewY, matrix.ScaleX) * 180 / Math.PI : null;
+
+    private Frame? PrepareLayer(Layer layer, Effect[] effects, ColorSettings? precision = null, Area? fillArea = null, double? layoutRotation = null)
     {
         Frame frame;
         if (layer.Kind == LayerKind.Path)
@@ -489,7 +492,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 LayerKind.Raster or LayerKind.Chop => raster?.Pixels,
                 LayerKind.Text => raster?.Pixels ?? TextRaster(layer),
                 LayerKind.Fill => FillSource(layer, fillArea?.Width ?? layer.Width, fillArea?.Height ?? layer.Height),
-                LayerKind.Rectangle when layer.IsLayoutObject => LayoutObjectRaster(layer),
+                LayerKind.Rectangle when layer.IsLayoutObject => LayoutObjectRaster(layer, layoutRotation),
                 _ => vectors.GetValue(layer, Rasterize)
             };
             if (source is null) return null;
@@ -1597,6 +1600,11 @@ public sealed partial class SkiaRenderer : IRasterBackend
         if (localBefore.IsEmpty) return null;
         var area = EnclosingPixels(new SKRect(Math.Min(localBefore.Left, localAfter.Left), Math.Min(localBefore.Top, localAfter.Top),
             Math.Max(localBefore.Right, localAfter.Right), Math.Max(localBefore.Bottom, localAfter.Bottom)));
+        if (doc.Color == PixelBuffer.Rgba8 && source.Native is null && doc.SelectionMask is null &&
+            doc.Selection == selection && IntegerTranslation(world) &&
+            before.Contains(world.MapRect(SKRect.Create(raster.X, raster.Y, source.Width, source.Height))))
+            return TransformWholeRgbaRaster(raster, area, reverse, world.TransX, world.TransY);
+
         var buffer = new PixelBuffer(area.Width, area.Height, doc.Color);
         int SourceIndex(int x, int y) => x >= raster.X && y >= raster.Y &&
             x - raster.X < source.Width && y - raster.Y < source.Height

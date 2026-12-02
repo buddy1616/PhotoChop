@@ -98,6 +98,8 @@ public partial class MainWindow
         };
         TextBox? lineFont = isObject ? Number("Maximum line font size (px)", initial.LineMaxFontSize) : null;
         var linePlacement = new ComboBox { ItemsSource = Enum.GetValues<LineLabelPlacement>(), SelectedItem = initial.LinePlacement };
+        var labelOrientation = new ComboBox { ItemsSource = Enum.GetValues<LayoutLabelOrientation>(), SelectedItem = initial.LabelOrientation };
+        if (isObject) Add("Label orientation", labelOrientation);
         var lineDirection = new ComboBox { ItemsSource = Enum.GetValues<LineLabelDirection>(), SelectedItem = initial.LineDirection };
         if (isObject)
         {
@@ -122,6 +124,7 @@ public partial class MainWindow
                 SetVisibility(lineFont, !show);
                 SetVisibility(linePlacement, !show);
                 SetVisibility(lineDirection, !show);
+                SetVisibility(labelOrientation, show);
             }
             void SetVisibility(FrameworkElement field, bool visible)
             {
@@ -176,7 +179,7 @@ public partial class MainWindow
                 shadowX is not null && useShadow.IsChecked == true ? new(shadowColor, Parse(shadowX), Parse(shadowY!), Parse(shadowBlur!)) : null,
                 rotation is null ? null : Parse(rotation), line && lineFont is not null ? Parse(lineFont) : initial.LineMaxFontSize,
                 (LineLabelPlacement)linePlacement.SelectedItem, (LineLabelDirection)lineDirection.SelectedItem,
-                Parse(cornerRadius), isObject && useBuffer.IsChecked == true, bufferRadius is null ? 0 : Parse(bufferRadius));
+                Parse(cornerRadius), isObject && useBuffer.IsChecked == true, bufferRadius is null ? 0 : Parse(bufferRadius), (LayoutLabelOrientation)labelOrientation.SelectedItem);
             settings.Validate();
             return settings;
         }

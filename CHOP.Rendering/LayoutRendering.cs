@@ -47,16 +47,23 @@ public sealed partial class SkiaRenderer
     private sealed class LayoutRaster
     {
         public Pixels? Pixels;
+        public double Rotation;
     }
 
-    private Pixels LayoutObjectRaster(Layer layer)
+    private Pixels LayoutObjectRaster(Layer layer, double? worldRotation = null)
     {
         var cache = layoutRasters.GetOrCreateValue(layer.Layout!);
         lock (cache)
         {
             int padding = LayoutPadding(layer) * 2;
-            if (cache.Pixels is not { } raster || raster.Width != layer.Width + padding || raster.Height != layer.Height + padding)
-                cache.Pixels = RasterizeLayoutObject(layer);
+            var rotation = layer.Layout!.Shape == LayoutShape.Line ? 0 :
+                Math.Round(Math.IEEERemainder(worldRotation ?? layer.ActiveTransform.Rotation, 360), 5);
+            if (cache.Pixels is not { } raster || raster.Width != layer.Width + padding ||
+                raster.Height != layer.Height + padding || cache.Rotation != rotation)
+            {
+                cache.Pixels = RasterizeLayoutObject(layer, rotation);
+                cache.Rotation = rotation;
+            }
             return cache.Pixels;
         }
     }
@@ -96,7 +103,7 @@ public sealed partial class SkiaRenderer
         return shape;
     }
 
-    private static Pixels RasterizeLayoutObject(Layer layer)
+    private static Pixels RasterizeLayoutObject(Layer layer, double worldRotation = 0)
     {
         var style = layer.Layout!;
         int radius = LayoutGeometry.BufferPixels(layer);
@@ -166,6 +173,20 @@ public sealed partial class SkiaRenderer
             var maxHeight = Math.Max(1, bounds.Height * proportion - (float)(2 * style.StrokeWidth));
             var words = style.Label.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
             bool isLine = style.Shape == LayoutShape.Line;
+            double labelRotation = (style.LabelOrientation switch
+            {
+                LayoutLabelOrientation.Down => 180, LayoutLabelOrientation.Left => -90, LayoutLabelOrientation.Right => 90, _ => 0
+            }) - worldRotation;
+            if (!isLine)
+            {
+                var radians = labelRotation * Math.PI / 180;
+                float c = Math.Abs((float)Math.Cos(radians)), s = Math.Abs((float)Math.Sin(radians));
+                float candidateWidth = c * maxWidth + s * maxHeight, candidateHeight = s * maxWidth + c * maxHeight;
+                float shrink = Math.Min(maxWidth / Math.Max(1, c * candidateWidth + s * candidateHeight),
+                    maxHeight / Math.Max(1, s * candidateWidth + c * candidateHeight));
+                maxWidth = Math.Max(1, shrink * candidateWidth);
+                maxHeight = Math.Max(1, shrink * candidateHeight);
+            }
             if (isLine && style.LinePlacement != LineLabelPlacement.Center)
                 maxHeight = Math.Max(1, maxHeight / 2);
             float low = 1, high = isLine ? Math.Min(maxHeight, (float)style.LineMaxFontSize) : maxHeight;
@@ -192,7 +213,8 @@ public sealed partial class SkiaRenderer
                 };
             float baseline = center - font.Spacing * lines.Count / 2 - font.Metrics.Ascent;
             canvas.Save();
-            if (isLine && style.LineDirection == LineLabelDirection.Reverse)
+            if (!isLine) canvas.RotateDegrees((float)labelRotation, bounds.MidX, center);
+            else if (style.LineDirection == LineLabelDirection.Reverse)
                 canvas.RotateDegrees(180, bounds.MidX, center);
             foreach (var line in lines)
             {

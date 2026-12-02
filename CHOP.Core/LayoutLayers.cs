@@ -1,5 +1,6 @@
 namespace Chop.Core;
 
+public enum LayoutLabelOrientation { Up, Down, Left, Right }
 public enum LineLabelPlacement { Above, Center, Below }
 public enum LineLabelDirection { Forward, Reverse }
 
@@ -10,7 +11,7 @@ public sealed record LayoutSettings(double Width, double Height, LayoutUnit Unit
     string Fill = "#FFDDE4E9", string Stroke = "#FF344656", double StrokeWidth = 1, double Opacity = 1,
     string Label = "", LayoutShape Shape = LayoutShape.Rectangle, int Sides = 5, LayoutShadow? Shadow = null, double? Rotation = null, double LineMaxFontSize = 24,
     LineLabelPlacement LinePlacement = LineLabelPlacement.Center, LineLabelDirection LineDirection = LineLabelDirection.Forward,
-    double CornerRadius = 0.5, bool BufferEnabled = false, double BufferRadius = 0.5)
+    double CornerRadius = 0.5, bool BufferEnabled = false, double BufferRadius = 0.5, LayoutLabelOrientation LabelOrientation = LayoutLabelOrientation.Up)
 {
     public double Inches(double length) => length * InchesPerUnit(Unit);
 
@@ -33,7 +34,7 @@ public sealed record LayoutSettings(double Width, double Height, LayoutUnit Unit
         if (Rotation is { } rotation && (!double.IsFinite(rotation) || Math.Abs(rotation) > 360_000))
             throw new InvalidDataException("Invalid layout rotation.");
         if (!double.IsFinite(LineMaxFontSize) || LineMaxFontSize is < 1 or > 512 ||
-            !Enum.IsDefined(LinePlacement) || !Enum.IsDefined(LineDirection))
+            !Enum.IsDefined(LinePlacement) || !Enum.IsDefined(LineDirection) || !Enum.IsDefined(LabelOrientation))
             throw new InvalidDataException("Invalid layout line label settings.");
         if (!double.IsFinite(CornerRadius) || CornerRadius is < 0 or > 1_000_000 ||
             !double.IsFinite(BufferRadius) || BufferRadius is < 0 or > 1_000_000)
@@ -56,7 +57,7 @@ public sealed record BakeNewArgs(string Id, string[] Layers);
 
 public sealed record LayoutLayerArgs(string Id, string Name, LayoutSettings Settings, string? Parent = null);
 
-public static class LayoutGeometry
+public static partial class LayoutGeometry
 {
     public static double CornerPixels(Layer item) => Math.Min(Math.Min(item.Width, item.Height) / 2d,
         item.Layout!.CornerRadius * item.Width / item.Layout.Width);
