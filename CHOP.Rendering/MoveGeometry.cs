@@ -26,6 +26,17 @@ public sealed partial class SkiaRenderer
             boundsLocal = new((float)points.Min(p => p.X), (float)points.Min(p => p.Y),
                 (float)points.Max(p => p.X), (float)points.Max(p => p.Y));
         }
+        if (layer.IsLayoutObject)
+        {
+            if (layer.Layout!.Shape == LayoutShape.Line)
+            {
+                float half = (float)Math.Max(.5, layer.Layout.StrokeWidth / 2);
+                boundsLocal.Top = boundsLocal.MidY - half;
+                boundsLocal.Bottom = boundsLocal.Top + half * 2;
+            }
+            var padding = LayoutGeometry.BufferPixels(layer);
+            boundsLocal.Inflate(padding, padding);
+        }
         if (layer.IsLayoutGroup) boundsLocal.Inflate((float)layer.Layout!.StrokeWidth, (float)layer.Layout.StrokeWidth);
         return world.MapRect(boundsLocal);
     }

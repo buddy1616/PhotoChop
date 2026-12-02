@@ -332,8 +332,9 @@ public partial class MainWindow
             case "Text":
                 canvas.Marquee = GestureBounds(point);
                 canvas.EllipticalMarquee = gesture == "Selection" && ellipticalMarquee || gesture == "Shape" && shapeKind == ShapeToolKind.Ellipse;
-                canvas.ShapePreview = gesture == "Shape" && shapeKind is not (ShapeToolKind.Rectangle or ShapeToolKind.Ellipse)
+                canvas.ShapePreview = gesture == "Shape" && shapeKind is not (ShapeToolKind.Rectangle or ShapeToolKind.RoundedRectangle or ShapeToolKind.Ellipse)
                     ? ShapePoints(canvas.Marquee.Value, point) : null;
+                canvas.ShapeCornerRadius = gesture == "Shape" && shapeKind == ShapeToolKind.RoundedRectangle ? shapeCornerRadius : 0;
                 canvas.ClosedShapePreview = shapeKind != ShapeToolKind.Line;
                 canvas.InvalidateVisual();
                 break;
@@ -396,6 +397,8 @@ public partial class MainWindow
             PreviewLayerMove(movingDoc, end);
         var lineDrag = layoutLineDrag;
         var lineArgs = completed == "Layout endpoint" ? LayoutEndpointAt(end) : null;
+        var contentDelta = new PointD(moveVisualDelta.X, moveVisualDelta.Y);
+        bool layoutMove = tool == "Layout";
         var moved = movePreview;
         var original = moveOriginal;
         string? id = moveId;
@@ -471,8 +474,14 @@ public partial class MainWindow
                 using (renderer.Diagnostics?.Measure("Interactive whole-layer pointer up and command"))
                 if (moved is not null && original is not null && moved != original)
                 {
-                    if (!Run("layer.move", new PointD(moved.X - original.X, moved.Y - original.Y), id) && active is { } moveSession)
+                    var moveSession = active;
+                    if (moveSession is not null) moveSession.KeepMoveFrame = true;
+                    var delta = layoutMove ? new PointD(moved.X - original.X, moved.Y - original.Y) : contentDelta;
+                    if (!Run(layoutMove ? "layer.move" : "layer.moveContent", delta, id) && moveSession is not null)
+                    {
+                        moveSession.KeepMoveFrame = false;
                         ClearTextMovePreview(moveSession);
+                    }
                 }
                 break;
             case "Selection":
@@ -488,9 +497,10 @@ public partial class MainWindow
             case "Shape":
                 if (shapeKind == ShapeToolKind.Line ? (end - gestureStart).Length >= 1 : bounds.Width >= 1 && bounds.Height >= 1)
                 {
-                    if (shapeKind is ShapeToolKind.Rectangle or ShapeToolKind.Ellipse)
-                        CreateLayer(shapeKind == ShapeToolKind.Rectangle ? LayerKind.Rectangle : LayerKind.Ellipse,
-                            new(x, y), area.Width, area.Height);
+                    if (shapeKind is ShapeToolKind.Rectangle or ShapeToolKind.RoundedRectangle or ShapeToolKind.Ellipse)
+                        CreateLayer(shapeKind == ShapeToolKind.Ellipse ? LayerKind.Ellipse : LayerKind.Rectangle,
+                            new(x, y), area.Width, area.Height,
+                            cornerRadius: shapeKind == ShapeToolKind.RoundedRectangle ? shapeCornerRadius : 0);
                     else
                     {
                         string shapeId = Format.Id();
@@ -678,6 +688,7 @@ public partial class MainWindow
         canvas.Stroke = null;
         canvas.Marquee = null;
         canvas.ShapePreview = null;
+        canvas.ShapeCornerRadius = 0;
         if (canvas.IsMouseCaptured) canvas.ReleaseMouseCapture();
         if (tool == "Layout") SyncLayoutTool();
         canvas.InvalidateVisual();
@@ -925,6 +936,8 @@ public partial class MainWindow
             var list = new ComboBox { ItemsSource = Enum.GetValues<ShapeToolKind>(), SelectedItem = shapeKind };
             list.SelectionChanged += (_, _) => { if (list.SelectedItem is ShapeToolKind kind) { shapeKind = kind; RefreshTools(); } };
             ToolOptions.Children.Add(list);
+            if (shapeKind == ShapeToolKind.RoundedRectangle)
+                NumberOption("Corner radius (px)", 0, Format.MaxDimension, shapeCornerRadius, value => shapeCornerRadius = value);
             if (shapeKind == ShapeToolKind.Polygon) NumberOption("Sides", 3, 64, polygonSides, value => polygonSides = (int)Math.Round(value));
         }
         if (tool == "Transform")

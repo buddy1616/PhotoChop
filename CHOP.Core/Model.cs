@@ -105,6 +105,7 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
     public double TextBend { get; init; }
     public double Size { get; init; } = 48;
     public string Color { get; init; } = "#FFFFFFFF";
+    public double CornerRadius { get; init; }
     public int Width { get; init; } = 100;
     public int Height { get; init; } = 100;
     public Effect[] Effects { get; init; } = [];
@@ -209,6 +210,7 @@ public interface IRasterBackend
     Projective ParentCoordinates(Document document, Layer layer);
     Projective ToParentSpace(Document document, Layer layer, Projective transform);
     RasterEdit? TransformPixels(Document document, Layer layer, Area selection, Projective transform);
+    Layer MoveLayerContent(Document document, Layer layer, PointD worldDelta);
     Layer PrepareRasterEditing(Document document, Layer layer);
     PixelSelection? BucketRegion(Document document, Layer layer, BucketArgs options, bool clipToSelection = true);
     Layer? MoveSelection(Document document, Layer layer, Area selection, int dx, int dy);
@@ -217,4 +219,5 @@ public interface IRasterBackend
     AlphaMask InvertMask(Document document, Layer layer);
     AlphaMask PaintMask(Document document, Layer layer, StrokeArgs stroke);
     Pixels Stroke(Document document, Layer layer, StrokeArgs stroke);
+    RasterEdit StrokeRaster(Document document, Layer layer, StrokeArgs stroke);
 }

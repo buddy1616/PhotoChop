@@ -54,7 +54,7 @@ public static class MoveGestureBenchmark
                     samples.Add(Elapsed(start));
                 }
                 long release = Stopwatch.GetTimestamp();
-                document = engine.Preview(document, Command.Of(whole ? "layer.move" : "layer.moveSelection", delta, layer.Id));
+                document = engine.Preview(document, Command.Of(whole ? "layer.moveContent" : "layer.moveSelection", delta, layer.Id));
                 mouseUp += Elapsed(release);
                 accumulated = new(accumulated.X + delta.X, accumulated.Y + delta.Y);
             }

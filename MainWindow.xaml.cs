@@ -79,6 +79,7 @@ public partial class MainWindow : Window
         }
         public bool NeedsFit { get; set; } = true;
         public bool KeepPaintFrame { get; set; }
+        public bool KeepMoveFrame { get; set; }
         public bool KeepTextFrame { get; set; }
         public System.Windows.Media.Imaging.BitmapSource? CommittedTonalFrame { get; set; }
         public Document? TonalDocument { get; set; }
@@ -155,8 +156,9 @@ public partial class MainWindow : Window
         set { if (UsesMaskPalette) preferences.MaskBackground = value; else preferences.ArtworkBackground = value; }
     }
     private double brushSize = 24, hardness = .8, brushOpacity = 1;
-    private enum ShapeToolKind { Rectangle, Ellipse, Line, Triangle, Polygon }
+    private enum ShapeToolKind { Rectangle, RoundedRectangle, Ellipse, Line, Triangle, Polygon }
     private ShapeToolKind shapeKind;
+    private double shapeCornerRadius = 12;
     private int polygonSides = 5;
     private Point? lastCursor;
     private static readonly string[] ToolNames = ["Selection", "Lasso", "Magic Wand", "Pen", "Path Select", "Text", "Shape", "Eyedropper", "Transform", "Rotate", "Scale", "Masker", "Move", "Brush", "Eraser", "Burn", "Dodge", "Bucket", "Chop"];
@@ -207,7 +209,18 @@ public partial class MainWindow : Window
             };
             preferences.Tools = configured.Concat(added).Concat(new[] { "Burn", "Dodge" }).Distinct().ToArray();
         }
-        preferences.ToolCatalogVersion = 4;
+        if (preferences is { ToolCatalogVersion: < 5, Tools: { } oldTools })
+        {
+            preferences.Tools = oldTools.Concat(["Rotate", "Scale"]).Distinct().ToArray();
+            if (preferences.ToolOrder is { } order)
+            {
+                var tools = order.ToList();
+                int index = tools.IndexOf("Transform");
+                tools.InsertRange(index < 0 ? tools.Count : index + 1, ["Rotate", "Scale"]);
+                preferences.ToolOrder = tools.Distinct().ToArray();
+            }
+        }
+        preferences.ToolCatalogVersion = 5;
         BuildMenus();
         BuildPanels();
         ApplyControlScale();
@@ -1137,7 +1150,7 @@ public partial class MainWindow : Window
         canvas.InvalidateVisual();
         if (rendering) return;
         rendering = true;
-        bool modalRender = !LiveComboNavigation.IsNavigating && active.CommittedTonalFrame is null && canvas.PendingBrush.Count == 0 && canvas.MovingText is null && canvas.FloatingMoveImage is null && !active.KeepTextFrame && gesture is null && preview is null && editingText is null && paintGesture is null && effectDialog is not { IsVisible: true };
+        bool modalRender = !LiveComboNavigation.IsNavigating && active.CommittedTonalFrame is null && canvas.PendingBrush.Count == 0 && canvas.MovingText is null && canvas.FloatingMoveImage is null && !active.KeepTextFrame && !active.KeepMoveFrame && gesture is null && preview is null && editingText is null && paintGesture is null && effectDialog is not { IsVisible: true };
         blockRenderInput = modalRender;
         if (modalRender)
         {
@@ -1294,6 +1307,7 @@ public partial class MainWindow : Window
                 if (!isPreview)
                 {
                     session.KeepTextFrame = false;
+                    session.KeepMoveFrame = false;
                     if (!committingPaintStroke) session.View.PendingBrush.Clear();
                     if (!committingPaintStroke && paintGesture is null)
                     {
@@ -1315,7 +1329,11 @@ public partial class MainWindow : Window
         {
             canvas.PendingPaint.Clear();
             canvas.PendingBrush.Clear();
-            if (active is { } failedSession) failedSession.KeepTextFrame = false;
+            if (active is { } failedSession)
+            {
+                failedSession.KeepTextFrame = false;
+                failedSession.KeepMoveFrame = false;
+            }
             canvas.InvalidateVisual();
             Say(error.Message);
         }

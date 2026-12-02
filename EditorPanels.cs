@@ -334,7 +334,7 @@ public partial class MainWindow
 
     private Layer? ActiveLayer() => active?.Engine.Current?.AllLayers().FirstOrDefault(layer => layer.Id == active.ActiveId);
 
-    private void CreateLayer(LayerKind kind, PointD? point = null, int width = 100, int height = 100, RichText? typography = null)
+    private void CreateLayer(LayerKind kind, PointD? point = null, int width = 100, int height = 100, RichText? typography = null, double cornerRadius = 0)
     {
         var origin = point ?? new PointD(0, 0);
         string id = Format.Id();
@@ -360,7 +360,7 @@ public partial class MainWindow
         string name = kind switch { LayerKind.Raster => NextLayerName("Layer"), LayerKind.Fill => NextLayerName("Fill"), LayerKind.Group => NextLayerName("Group"), LayerKind.Effect => NextLayerName("Effect"), _ => kind.ToString() };
         var args = new LayerArgs(id, name, kind, Parent: parent, Transform: new(origin.X, origin.Y),
             Width: width, Height: height, Text: text, Font: font, Size: size, Color: color, Typography: typography,
-            CanvasAlignedText: typography is not null);
+            CanvasAlignedText: typography is not null, CornerRadius: cornerRadius);
         if (kind == LayerKind.Text) { BeginTextEdit(args, null); return; }
         Run("layer.create", args, selectId: id);
     }
@@ -701,8 +701,11 @@ public partial class MainWindow
     private void EditShape()
     {
         if (ActiveLayer() is not { } layer) return;
-        var v = Form("Edit shape", ("Width", layer.Width.ToString()), ("Height", layer.Height.ToString()), ("Fill #AARRGGBB", layer.Color));
-        if (v is not null) Guard(() => RunLayer("layer.shape", new ShapeArgs(Int(v[0]), Int(v[1]), v[2])));
+        if (layer.IsLayoutObject) { EditLayout(layer); return; }
+        var fields = new List<(string, string)> { ("Width", layer.Width.ToString()), ("Height", layer.Height.ToString()), ("Fill #AARRGGBB", layer.Color) };
+        if (layer.Kind == LayerKind.Rectangle) fields.Add(("Corner radius (px)", layer.CornerRadius.ToString()));
+        var v = Form("Edit shape", fields.ToArray());
+        if (v is not null) Guard(() => RunLayer("layer.shape", new ShapeArgs(Int(v[0]), Int(v[1]), v[2], v.Length > 3 ? double.Parse(v[3]) : null)));
     }
 
     private void AddEffect(EffectKind kind)
