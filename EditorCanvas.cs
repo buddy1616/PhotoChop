@@ -85,6 +85,7 @@ internal sealed class EditorCanvas : FrameworkElement
     public string? DraggedGuide { get; set; }
     public Area? Selection { get; set; }
     public Rect? Marquee { get; set; }
+    public Rect? MoveOutline { get; set; }
     public PointD[][]? TextEditOutline { get; set; }
     internal sealed record PaintOverlay(StrokeArgs Stroke, Area? Clip);
     public BrushDragPreview? ActiveBrush { get; set; }
@@ -173,6 +174,13 @@ internal sealed class EditorCanvas : FrameworkElement
         dc.DrawRectangle(checker, border, imageArea);
         dc.PushClip(new RectangleGeometry(imageArea));
         if (((ImageSource?)(TonalFrame ?? MovingText?.Underlay ?? Frame) ?? SharedFrame) is { } frame) dc.DrawImage(frame, imageArea);
+        if (MoveOutline is { } movingBounds)
+        {
+            var outline = new Rect(Offset.X + movingBounds.X * Zoom, Offset.Y + movingBounds.Y * Zoom,
+                movingBounds.Width * Zoom, movingBounds.Height * Zoom);
+            dc.DrawRectangle(null, selectionBacking, outline);
+            dc.DrawRectangle(null, selectionDark, outline);
+        }
         if (TonalFrame is null && MovingText is { } moving && (moving.ShowAtOrigin || moving.Underlay is not null || moving.Delta.LengthSquared > 0))
         {
             var matrix = moving.Placement;

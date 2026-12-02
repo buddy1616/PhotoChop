@@ -360,7 +360,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
         if (layer.Kind == LayerKind.Group)
         {
-            if (glow is null && !effects.Any(ProcessesPixels) && (layer.Mask is null || !layer.MaskEnabled) && !ActiveVectorMask(layer.VectorMask))
+            if (!layer.IsLayoutGroup && glow is null && !effects.Any(ProcessesPixels) && (layer.Mask is null || !layer.MaskEnabled) && !ActiveVectorMask(layer.VectorMask))
             {
                 using var group = Surface(region.Width, region.Height, precision);
                 using var groupCanvas = new SKCanvas(group);
@@ -405,7 +405,17 @@ public sealed partial class SkiaRenderer : IRasterBackend
             using var groupCanvas = new SKCanvas(group);
             groupCanvas.Clear(SKColors.Transparent);
             groupCanvas.Translate(-region.X, -region.Y);
+            if (layer.IsLayoutGroup)
+            {
+                DrawLayoutBackground(groupCanvas, layer, world);
+                groupCanvas.Save();
+                using var clip = new SKPath();
+                clip.AddRect(SKRect.Create(layer.Width, layer.Height));
+                clip.Transform(world);
+                groupCanvas.ClipPath(clip);
+            }
             DrawTier(group, groupCanvas, layer.Children, region, world, precision);
+            if (layer.IsLayoutGroup) groupCanvas.Restore();
             groupCanvas.Flush();
             using var vectorCoverage = VectorCoverage(layer.VectorMask, region, world);
             var groupMask = layer.MaskEnabled ? layer.Mask : null;
@@ -480,6 +490,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 LayerKind.Raster or LayerKind.Chop => raster?.Pixels,
                 LayerKind.Text => raster?.Pixels ?? TextRaster(layer),
                 LayerKind.Fill => FillSource(layer, fillArea?.Width ?? layer.Width, fillArea?.Height ?? layer.Height),
+                LayerKind.Rectangle when layer.IsLayoutObject => LayoutObjectRaster(layer),
                 _ => vectors.GetValue(layer, Rasterize)
             };
             if (source is null) return null;
@@ -698,6 +709,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     private static Pixels Rasterize(Layer layer)
     {
+        if (layer.IsLayoutObject) return RasterizeLayoutObject(layer);
         using var paint = new SKPaint { Color = new SKColor(Format.Color(layer.Color)), IsAntialias = true };
         if (layer.Kind == LayerKind.Text)
         {

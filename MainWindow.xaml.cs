@@ -509,6 +509,13 @@ public partial class MainWindow : Window
         Item(addLayerItem, "Vector Mask", AddVectorMask);
         var newLayer = new MenuItem { Header = "New" };
         layer.Items.Add(newLayer);
+        var layoutGroupItem = Item(newLayer, "Layout Group…", CreateLayoutGroup);
+        var layoutObjectItem = Item(newLayer, "Layout Object…", CreateLayoutObject);
+        newLayer.SubmenuOpened += (_, _) =>
+        {
+            layoutGroupItem.IsEnabled = active?.Engine.Current is not null;
+            layoutObjectItem.IsEnabled = SelectedLayoutGroup() is { Locked: false };
+        };
         Item(newLayer, "Raster Layer", () => CreateLayer(LayerKind.Raster));
         Item(newLayer, "Fill Layer…", () => CreateLayer(LayerKind.Fill));
         Item(newLayer, "Effect Layer", () => CreateLayer(LayerKind.Effect));

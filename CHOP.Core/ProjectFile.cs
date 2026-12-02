@@ -227,6 +227,12 @@ public static class ProjectFile
                 layer = layer with { Transform = layer.Transform with { Warp = matrix == Projective.Identity ? null : matrix }, SpatialEdits = null };
             }
             Format.Color(layer.Color);
+            if (layer.Layout is { } layout)
+            {
+                if (!layer.IsLayoutGroup && !layer.IsLayoutObject) throw new InvalidDataException("Invalid layout layer.");
+                layout.Validate();
+                Format.Dimensions(layer.Width, layer.Height);
+            }
             RichText.Check(layer.Typography);
             if (!double.IsFinite(layer.TextBend) || layer.TextBend is < -1 or > 1)
                 throw new InvalidDataException("Invalid text bend.");
@@ -327,9 +333,19 @@ public static class ProjectFile
             profileData.ReadExactly(profile);
         }
         var result = doc with { Channels = extra, Layers = doc.Layers.Select(Restore).ToArray(), IccProfile = profile };
+        CheckLayoutTree(result.Layers);
         if (manifest.Resources.Keys.Any(id => !ids.Contains(id)) || manifest.Masks?.Keys.Any(id => !ids.Contains(id)) == true ||
             manifest.Shifts?.Keys.Any(id => !ids.Contains(id)) == true || manifest.LayerChannels?.Keys.Any(id => !ids.Contains(id)) == true)
             throw new InvalidDataException("Unreferenced raster resource.");
         return result;
     }
+    private static void CheckLayoutTree(Layer[] layers, Layer? layoutGroup = null)
+    {
+        foreach (var layer in layers)
+        {
+            if (layer.IsLayoutObject != (layoutGroup is not null)) throw new InvalidDataException("Invalid layout group membership.");
+            CheckLayoutTree(layer.Children, layer.IsLayoutGroup ? layer : null);
+        }
+    }
+
 }

@@ -38,7 +38,7 @@ public partial class MainWindow
     private void BeginTransform(SpatialKind kind)
     {
         if (active?.Engine.Current is not { } doc || ActiveLayer() is not { } layer) return;
-        var selection = layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text ? null : doc.Selection;
+        var selection = layer.Layout is not null || layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text ? null : doc.Selection;
         if (layer.Kind is LayerKind.Effect or LayerKind.Fill || !Editable(doc, layer.Id) || (selection is not null && layer.Kind != LayerKind.Raster))
         {
             Say("Select an unlocked raster layer to transform selected pixels.");
@@ -47,7 +47,9 @@ public partial class MainWindow
         CancelTransform();
         CancelGesture();
         Area source = new(0, 0, doc.Width, doc.Height);
-        if (!Guard(() => source = selection ?? SkiaRenderer.BoundedTextBounds(doc, layer) ?? renderer.VisibleLayerBounds(doc, layer.Id) ??
+        if (!Guard(() => source = selection ?? SkiaRenderer.BoundedTextBounds(doc, layer) ?? (layer.Kind != LayerKind.Text && SkiaRenderer.MoveBounds(doc, layer) is { } fast && fast.Width >= 1 && fast.Height >= 1
+                ? new Area((int)Math.Floor(fast.Left), (int)Math.Floor(fast.Top), (int)Math.Ceiling(fast.Width), (int)Math.Ceiling(fast.Height))
+                : renderer.VisibleLayerBounds(doc, layer.Id)) ??
             (layer.Kind == LayerKind.Path ? PathControlBounds(doc, layer) : null) ?? source)) return;
         interactiveTransform = new(active, layer.Id, kind, source);
         ShowTransformBox();
@@ -189,6 +191,11 @@ public partial class MainWindow
         {
             double angle = Math.Atan2(point.Y - state.Origin.Y, point.X - state.Origin.X) -
                 Math.Atan2(state.Press.Y - state.Origin.Y, state.Press.X - state.Origin.X);
+            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+            {
+                double step = Math.PI / (ActiveLayer()?.IsLayoutObject == true ? 36 : 4);
+                angle = Math.Round(angle / step, MidpointRounding.AwayFromZero) * step;
+            }
             double c = Math.Cos(angle), s = Math.Sin(angle);
             result = start.Select(p =>
             {

@@ -78,7 +78,7 @@ public partial class MainWindow
     private void BuildPanels()
     {
         var layerButtons = new WrapPanel { Margin = new Thickness(3, 1, 3, 1) };
-        var rasterButton = LayerIconButton("+", "New Raster Layer", () => CreateLayer(LayerKind.Raster), glyph: false);
+        var rasterButton = LayerIconButton("+", "New Layer", () => { if (SelectedLayoutGroup() is not null) CreateLayoutObject(); else CreateLayer(LayerKind.Raster); }, glyph: false);
         var groupButton = LayerArtButton("New Group", () =>
         {
             if (SelectedLayers().Length == 0) CreateLayer(LayerKind.Group);
@@ -138,7 +138,8 @@ public partial class MainWindow
         {
             if (RowAt(e.OriginalSource) is not { Layer: var clicked } || IsButton(e.OriginalSource) || active is null) return;
             active.ActiveId = clicked.Id;
-            if (clicked.Kind == LayerKind.Text) EditText(clicked);
+            if (clicked.Layout is not null) EditLayout(clicked);
+            else if (clicked.Kind == LayerKind.Text) EditText(clicked);
             else Rename();
             e.Handled = true;
         };
@@ -559,6 +560,7 @@ public partial class MainWindow
         if (effectEditor is not { } panel) return;
         panel.Children.Clear();
         AddChopProperties(layer, panel);
+        if (layer.Layout is not null) panel.Children.Add(Button("Layout Properties…", () => EditLayout(layer)));
         if (layer.Kind == LayerKind.Fill)
             panel.Children.Add(Button("Fill color…", () =>
             {

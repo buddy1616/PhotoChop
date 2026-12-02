@@ -94,6 +94,12 @@ A `.chop` file is a ZIP container with a version 8 `manifest.json`, embedded `pi
 
 Phase 1 uses CPU compositing, binary pixel selections, and raster snapshots for undo. History retains up to 250 states with a 384 MiB shared raster budget, plus the latest state. Complex transformed effects must fit the renderer's image size limits. Editable text uses the bundled Liberation Sans by default. Click existing text with the Text tool or double-click its layer to edit the text, font, size, and color. Other fonts depend on what is installed on the rendering machine.
 
+## Layout layers
+
+Use **Layer → New → Layout Group** to plan a room or site. The group fits the canvas and sets the drawing scale in feet, inches, meters, centimeters, or millimeters. Select the group or one of its objects to add a **Layout Object** from the same menu or the Layers pane’s **+** button. Double-click a layout layer to edit its size and appearance. Layout Objects use the group scale, keep their bounds inside the group, and wrap and size their labels to fit.
+
+The script commands are `layout.createGroup`, `layout.createObject`, and `layout.update`. Move and rotation use the existing layer commands. Holding Shift while rotating snaps to 45° increments for ordinary layers or 5° increments for Layout Objects.
+
 ## Rendering diagnostics and baseline
 
 Open **Help → Rendering Diagnostics** to collect samples. Closing it disables collection. **Live charts** shows the last two minutes for a selected metric, sampled once per second while the window is open. For recorded events, choose interval timing, sample or transfer rates, or cumulative statistics. Idle intervals leave gaps in timing averages. **Totals** and **Benchmark** retain the detailed reports. The report covers document and layer timings, CPU effect work, cache activity, GPU texture transfers and memory estimates, backend selection, bitmap conversion, and viewport redraws. Layer times are inclusive and can overlap their child or effect timings. OpenGL 3.3 timer queries are polled on subsequent renders and the report separately shows CPU submission and readback (including wait and transfer). With diagnostics closed the renderer does not issue the extra profiling flush. The viewport rates and latencies measure WPF drawing callbacks, before screen presentation. Texture and Skia memory estimates can overlap and do not describe free VRAM.

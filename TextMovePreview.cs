@@ -69,28 +69,64 @@ public partial class MainWindow
         session.View.InvalidateVisual();
     }
 
+    private async Task PrepareLayerGhost(Session session, Document doc, Layer layer)
+    {
+        if (session.MaskOnly is not null || session.VectorMaskOnly || session.ChannelView is not (null or "composite")) return;
+        var original = moveOriginal;
+        try
+        {
+            var result = await Task.Run(() =>
+            {
+                if (renderer.MoveGhost(doc, layer) is not { } ghost) return ((BitmapSource?, SKMatrix, SKRect))(null, default, default);
+                return (EditorCanvas.Bitmap(ghost.Pixels), ghost.World, ghost.Bounds);
+            });
+            if (result.Item1 is not { } bitmap || !ReferenceEquals(active, session) ||
+                !ReferenceEquals(original, moveOriginal) || moveId != layer.Id || gesture != "Move") return;
+            var world = result.Item2;
+            session.View.MovingText = new EditorCanvas.TextOverlay(layer.Id, bitmap,
+                new Matrix(world.ScaleX, world.SkewY, world.SkewX, world.ScaleY, world.TransX, world.TransY),
+                layer.Opacity) { Delta = moveVisualDelta };
+            var bounds = result.Item3;
+            moveBounds = new Rect(bounds.Left, bounds.Top, bounds.Width, bounds.Height);
+            session.View.InvalidateVisual();
+        }
+        catch (Exception error) when (error is InvalidDataException or InvalidOperationException or OverflowException)
+        { System.Diagnostics.Debug.WriteLine(error.Message); }
+    }
+
     private void PreviewLayerMove(Document doc, Point end)
     {
         var delta = end - gestureStart;
+        if (delta.LengthSquared > 0 && moveBounds is { } bounds)
+        {
+            var shifted = bounds;
+            shifted.Offset(delta);
+            var snapped = SnapMarqueeEdges(shifted);
+            delta += snapped.Location - shifted.Location;
+        }
+
         var mapped = moveParentInverse.MapVector((float)delta.X, (float)delta.Y);
         var original = moveOriginal!;
-        var placement = original with { X = Math.Round(original.X + mapped.X, 2), Y = Math.Round(original.Y + mapped.Y, 2) };
-        if (placement == (movePreview ?? original)) return;
-        movePreview = placement;
-        if (canvas.MovingText is { } overlay && overlay.LayerId == moveId &&
-            doc.AllLayers().FirstOrDefault(layer => layer.Id == moveId) is { } layer)
+        var placement = original with { X = original.X + mapped.X, Y = original.Y + mapped.Y };
+        if (doc.AllLayers().FirstOrDefault(layer => layer.Id == moveId && layer.IsLayoutObject) is { } item &&
+            doc.AllLayers().FirstOrDefault(group => group.IsLayoutGroup && group.Children.Any(child => child.Id == item.Id)) is { } parent)
         {
-            var moved = layer.TranslatePlacement(new(placement.X - original.X, placement.Y - original.Y));
-            var branch = PreviewMove(doc.Layers, layer.Id, placement);
-            if (SkiaRenderer.TextMoveMatrix(branch, moved.Id) is { } world &&
-                SkiaRenderer.TextMoveMatrix(doc.Layers, layer.Id) is { } before)
+            placement = LayoutGeometry.FitObject(parent, item, placement).Transform;
+            if (moveParentInverse.TryInvert(out var world))
             {
-                overlay.Delta = new Vector(world.TransX - before.TransX, world.TransY - before.TransY);
-                canvas.InvalidateVisual();
-                return;
+                var actual = world.MapVector((float)(placement.X - original.X), (float)(placement.Y - original.Y));
+                delta = new Vector(actual.X, actual.Y);
             }
         }
-        preview = doc with { Layers = PreviewMove(doc.Layers, moveId!, placement) };
-        UpdateCanvas();
+        if (placement == (movePreview ?? original)) return;
+        movePreview = placement;
+        moveVisualDelta = delta;
+        if (canvas.MovingText is { } overlay && overlay.LayerId == moveId) overlay.Delta = delta;
+        if (moveBounds is { } outline)
+        {
+            outline.Offset(delta);
+            canvas.MoveOutline = outline;
+        }
+        canvas.InvalidateVisual();
     }
 }
