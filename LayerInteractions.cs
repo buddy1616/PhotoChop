@@ -10,6 +10,7 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
+    private const string TransformClipboardFormat = "CHOP.LayerTransform";
     private const string EffectsClipboardFormat = "CHOP.LayerEffects";
     private const string MaskClipboardFormat = "CHOP.AlphaMask";
     private LayerDragAdorner? layerDragAdorner;
@@ -84,6 +85,16 @@ public partial class MainWindow
                 }
                 Run("effect.paste", effects, layer.Id);
             })).IsEnabled = Clipboard.ContainsData(EffectsClipboardFormat) && Editable(active!.Engine.Current!, layer.Id);
+            Item(menu, "Copy Transform", () => Guard(() => Clipboard.SetData(TransformClipboardFormat,
+                JsonSerializer.Serialize(TransformClipboard.Capture(layer), Format.Json))))
+                .IsEnabled = TransformClipboard.Supports(layer);
+            Item(menu, "Paste Transform", () => Guard(() =>
+            {
+                if (Clipboard.GetData(TransformClipboardFormat) is not string json) return;
+                if (JsonSerializer.Deserialize<TransformClipboard>(json, Format.Json) is { } transform)
+                    Run("layer.pasteTransform", transform, layer.Id);
+            })).IsEnabled = TransformClipboard.Supports(layer) && Clipboard.ContainsData(TransformClipboardFormat) &&
+                Editable(active!.Engine.Current!, layer.Id);
             Item(menu, "Duplicate", () => Duplicate(layer.Id));
             Item(menu, $"Bake {kind}…", () =>
             {

@@ -415,6 +415,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "puppet.addVariant" => "Add Puppet Artwork",
         "puppet.options" => "Set Puppet Mode",
         "effect.paste" => "Paste Layer Effects",
+        "layer.pasteTransform" => "Paste Transform",
         "layer.mergeDown" => "Merge Down",
         "guide.set" => $"Set {command.Read<Guide>().Axis.ToString().ToLowerInvariant()} guide",
         "guide.remove" => "Remove guide",
@@ -1435,6 +1436,48 @@ public sealed class CommandEngine(IRasterBackend backend)
                             layer.Transform with { X = layer.Transform.X + movement.X, Y = layer.Transform.Y + movement.Y });
                     return layer.TranslatePlacement(movement);
                 });
+            case "layer.pasteTransform":
+            {
+                var copied = command.Read<TransformClipboard>();
+                return Edit(layer =>
+                {
+                    if (!copied.CanPasteTo(layer))
+                        throw new InvalidDataException("Paste puppet joint transforms onto puppet parts, or layer transforms onto compatible layers.");
+                    if (layer.PuppetPart is { } part)
+                    {
+                        var requested = copied.Joint!;
+                        var joint = PuppetRig.Constrain(part, requested, honorLocks: true);
+                        if (joint != requested || part.LockPosition || part.LockRotation || part.LockScale)
+                            joint = joint with { Affine = part.Joint.Affine };
+                        var updated = part with { Local = joint };
+                        PuppetRig.Validate(updated);
+                        return layer with { PuppetPart = updated };
+                    }
+
+                    var transform = copied.Transform!;
+                    var placement = copied.Placement!;
+                    CheckTransform(transform);
+                    CheckTransform(new Transform(placement.X, placement.Y, placement.ScaleX, placement.ScaleY));
+                    if (layer.IsLayoutGroup)
+                    {
+                        var combined = transform.NativeMatrix()
+                            .Then(new Projective(placement.ScaleX, 0, placement.X, 0, placement.ScaleY, placement.Y))
+                            .Then(transform.Warp ?? Projective.Identity);
+                        double x = Math.Sqrt(combined.A * combined.A + combined.D * combined.D);
+                        double y = Math.Sqrt(combined.B * combined.B + combined.E * combined.E);
+                        if (Math.Abs(x - y) > 1e-6 || Math.Abs(combined.A * combined.B + combined.D * combined.E) > 1e-6 ||
+                            Math.Abs(combined.G) + Math.Abs(combined.H) > 1e-8)
+                            throw new InvalidDataException("Layout scaling must preserve proportions.");
+                    }
+                    if (layer.IsLayoutObject)
+                    {
+                        if (placement != new Placement() || transform.Warp is not null)
+                            throw new InvalidDataException("Layout objects require a local position, scale and rotation.");
+                        return LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, layer.Id)), layer, transform);
+                    }
+                    return layer with { Transform = transform, Placement = placement };
+                });
+            }
             case "layer.transform":
                 var transform = command.Read<Transform>();
                 CheckTransform(transform);
