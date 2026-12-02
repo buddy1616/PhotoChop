@@ -1346,7 +1346,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return ApplyShift(raster, edit) with { Shift = edit };
     }
 
-    public PixelSelection? BucketRegion(Document doc, Layer layer, BucketArgs options, bool clipToSelection = true)
+    public PixelSelection? BucketRegion(Document doc, Layer layer, BucketArgs options, bool clipToSelection = true, bool sealMatchingEdges = false)
     {
         if (!double.IsFinite(options.Point.X) || !double.IsFinite(options.Point.Y) ||
             options.Point.X < 0 || options.Point.Y < 0 || options.Point.X >= doc.Width || options.Point.Y >= doc.Height) return null;
@@ -1379,16 +1379,40 @@ public sealed partial class SkiaRenderer : IRasterBackend
         var seed = ColorAt(x, y);
         var states = new byte[width * height];
         var pending = new Queue<int>();
+        uint ink = sealMatchingEdges ? Format.Color(options.Color) : 0;
+        var fringe = (seed >> 24) == 0 && (ink >> 24) == 255 ? new Queue<int>() : null;
+        bool Inside(int px, int py) => px >= 0 && py >= 0 && px < width && py < height;
+        bool Allowed(int px, int py) => !clipToSelection || doc.Selection is null || doc.Selected(px, py);
+
+        // A transparent seed has no meaningful RGB. The initial flood still defines connectivity.
+        // Seal only the matching, nondecreasing-coverage fringe, so the fill cannot reach outside transparency.
+        static bool MatchesInk(byte channel, byte fill, uint alpha) => Math.Abs(channel - fill) * alpha <= 255;
+
+        void SealEdge(int px, int py, uint color, uint priorAlpha)
+        {
+            uint alpha = color >> 24;
+            if (fringe is null || alpha == 0 || alpha == 255 || alpha < priorAlpha ||
+                !MatchesInk((byte)color, (byte)(ink >> 16), alpha) ||
+                !MatchesInk((byte)(color >> 8), (byte)(ink >> 8), alpha) ||
+                !MatchesInk((byte)(color >> 16), (byte)ink, alpha)) return;
+            states[py * width + px] = 3;
+            fringe.Enqueue(py * width + px);
+        }
+
         void Add(int px, int py)
         {
-            if (px < 0 || py < 0 || px >= width || py >= height) return;
+            if (!Inside(px, py)) return;
             int i = py * width + px;
             if (states[i] != 0) return;
             states[i] = 2;
-            if (clipToSelection && doc.Selection is not null && !doc.Selected(px, py)) return;
+            if (!Allowed(px, py)) return;
             uint color = ColorAt(px, py);
             for (int shift = 0; shift < 32; shift += 8)
-                if (Math.Abs((byte)(color >> shift) - (byte)(seed >> shift)) > options.Tolerance) return;
+            {
+                if (Math.Abs((byte)(color >> shift) - (byte)(seed >> shift)) <= options.Tolerance) continue;
+                SealEdge(px, py, color, 0);
+                return;
+            }
             states[i] = 1;
             pending.Enqueue(i);
         }
@@ -1398,7 +1422,22 @@ public sealed partial class SkiaRenderer : IRasterBackend
             int px = i % width, py = i / width;
             Add(px - 1, py); Add(px + 1, py); Add(px, py - 1); Add(px, py + 1);
         }
-        var (bounds, mask) = PixelSelection.Create(width, height, (px, py) => states[py * width + px] == 1);
+        if (fringe is not null)
+        {
+            while (fringe.TryDequeue(out var edge))
+            {
+                int px = edge % width, py = edge / width;
+                uint alpha = ColorAt(px, py) >> 24;
+                Extend(px - 1, py, alpha); Extend(px + 1, py, alpha);
+                Extend(px, py - 1, alpha); Extend(px, py + 1, alpha);
+            }
+        }
+        void Extend(int px, int py, uint alpha)
+        {
+            if (!Inside(px, py) || !Allowed(px, py) || states[py * width + px] is 1 or 3) return;
+            SealEdge(px, py, ColorAt(px, py), alpha);
+        }
+        var (bounds, mask) = PixelSelection.Create(width, height, (px, py) => states[py * width + px] is 1 or 3);
         return mask ?? (bounds is { } area ? new PixelSelection(area, Enumerable.Repeat((byte)1, area.Width * area.Height).ToArray()) : null);
     }
 
