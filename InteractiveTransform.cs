@@ -38,7 +38,8 @@ public partial class MainWindow
     private void BeginTransform(SpatialKind kind)
     {
         if (active?.Engine.Current is not { } doc || ActiveLayer() is not { } layer) return;
-        var selection = layer.Layout is not null || layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text ? null : doc.Selection;
+        if (layer.Layout is not null) { EditLayout(layer); return; }
+        var selection = layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text ? null : doc.Selection;
         if (layer.Kind is LayerKind.Effect or LayerKind.Fill || !Editable(doc, layer.Id) || (selection is not null && layer.Kind != LayerKind.Raster))
         {
             Say("Select an unlocked raster layer to transform selected pixels.");
@@ -234,6 +235,8 @@ public partial class MainWindow
             var next = initial + delta;
             double sx = Math.Clamp(Vector.Multiply(next, x) / Vector.Multiply(initial, x), .01, 100);
             double sy = Math.Clamp(Vector.Multiply(next, y) / Vector.Multiply(initial, y), .01, 100);
+            if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+                sx = sy = Math.Clamp(Vector.Multiply(next, initial) / initial.LengthSquared, .01, 100);
             result = start.Select(p => anchor + x * (Vector.Multiply(p - anchor, x) * sx) +
                 y * (Vector.Multiply(p - anchor, y) * sy)).ToArray();
         }

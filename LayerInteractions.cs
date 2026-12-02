@@ -51,7 +51,7 @@ public partial class MainWindow
             var layer = active?.Engine.Current?.AllLayers().FirstOrDefault(item => item.Id == target) ?? ActiveLayer();
             if (layer is null) { e.Handled = true; return; }
             string kind = layer.Kind == LayerKind.Group ? "Group" : "Layer";
-            Item(menu, "Properties…", () => { SelectLayer(layer.Id); Rename(); });
+            Item(menu, "Properties…", () => { SelectLayer(layer.Id); if (layer.Layout is null) Rename(); else EditLayout(layer); });
             Item(menu, layer.Clipped ? "Release Clipping Mask" : "Create Clipping Mask",
                 () => Run("layer.clipping", !layer.Clipped, layer.Id, layer.Id));
             if (layer.VectorMask is { } vector)
@@ -67,13 +67,22 @@ public partial class MainWindow
             {
                 if (Confirm($"Bake this {kind.ToLowerInvariant()} into a single raster layer? This applies its visible transforms, effects, and mask."))
                     Run("layer.bake", 0, layer.Id, layer.Id);
+            }).IsEnabled = layer.Kind != LayerKind.Effect && !layer.IsLayoutObject && Editable(active!.Engine.Current!, layer.Id);
+            var selection = SelectedLayers();
+            var bakeIds = selection.Contains(layer.Id) ? selection : [layer.Id];
+            Item(menu, "Bake New Layer", () =>
+            {
+                string id = Format.Id();
+                Run("layer.bakeNew", new BakeNewArgs(id, bakeIds), selectId: id);
             }).IsEnabled = layer.Kind != LayerKind.Effect && Editable(active!.Engine.Current!, layer.Id);
+            if (layer.IsLayoutGroup)
+                Item(menu, "Crop Canvas to Layout", () => Run("layout.crop", 0, layer.Id));
             Item(menu, "Delete", () => Run("layer.delete", 0, layer.Id));
         };
         menu.Closed += (_, _) => target = null;
     }
 
-    private void SelectLayer(string id)
+    private void SelectLayer(string id, bool updateCanvas = true)
     {
         if (active is null) return;
         var all = active.Engine.Current?.AllLayers().ToArray() ?? [];
@@ -87,7 +96,7 @@ public partial class MainWindow
         if (active.VectorMaskTarget != id) active.VectorMaskTarget = null;
         active.ActiveId = id;
         active.MaskTarget = active.MaskOnly = null;
-        Refresh();
+        Refresh(updateCanvas: updateCanvas);
     }
 
     private static Button LayerIconButton(string icon, string name, Action click, bool glyph = true)

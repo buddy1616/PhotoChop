@@ -17,6 +17,7 @@ internal sealed class EditorCanvas : FrameworkElement
     public Point? BrushPointer { get; set; }
     public double BrushDiameter { get; set; }
     public bool EllipticalMarquee { get; set; }
+    public PointD[]? LayoutLineHandles { get; set; }
     public PointD[]? ShapePreview { get; set; }
     public bool ClosedShapePreview { get; set; }
     private static readonly Pen pixelGrid = Frozen(new Pen(new SolidColorBrush(Color.FromArgb(100, 235, 235, 235)), 1));
@@ -240,6 +241,14 @@ internal sealed class EditorCanvas : FrameworkElement
                 dc.Pop();
             }
             else DrawOutline(dc, ViewRect(new Rect(selection.X, selection.Y, selection.Width, selection.Height)));
+        }
+        if (LayoutLineHandles is { Length: 2 } handles)
+        {
+            var start = ToView(handles[0]);
+            var end = ToView(handles[1]);
+            dc.DrawLine(selectionDark, start, end);
+            foreach (var point in new[] { start, end })
+                dc.DrawEllipse(Brushes.White, selectionDark, point, 4, 4);
         }
         if (ShapePreview is { Length: > 1 } shapePoints)
         {

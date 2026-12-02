@@ -283,6 +283,9 @@ public sealed class CommandEngine(IRasterBackend backend)
     {
         "layout.createGroup" => "Create Layout Group",
         "layout.createObject" => "Create Layout Object",
+        "layout.crop" => "Crop Canvas to Layout",
+        "layout.line" => "Move Layout Line Endpoint",
+        "layer.bakeNew" => "Bake New Layer",
         "layout.update" => "Update Layout Properties",
         "layer.createChop" => "Create Chop Layer",
         "layer.rebakeChop" => "Re-bake Chop Layer",
@@ -579,11 +582,13 @@ public sealed class CommandEngine(IRasterBackend backend)
             {
                 if (layer.IsLayoutObject != inLayout)
                     throw new InvalidDataException("Layout objects must stay inside a layout group.");
+                var layout = layer.IsLayoutObject && layer.Layout!.Label != layer.Name
+                    ? layer.Layout with { Label = layer.Name } : layer.Layout;
                 var pixels = layer.Pixels is { } source ? PixelBuffer.Convert(source, doc.Color) : null;
                 var children = layer.Children.Select(child => Normalize(child, layer.IsLayoutGroup)).ToArray();
-                if (ReferenceEquals(pixels, layer.Pixels) && children.SequenceEqual(layer.Children, ReferenceEqualityComparer.Instance))
+                if (ReferenceEquals(pixels, layer.Pixels) && ReferenceEquals(layout, layer.Layout) && children.SequenceEqual(layer.Children, ReferenceEqualityComparer.Instance))
                     return layer;
-                return layer with { Pixels = pixels, Children = children };
+                return layer with { Pixels = pixels, Children = children, Layout = layout };
             }
             return doc with { Layers = value.Select(layer => Normalize(layer, false)).ToArray() };
         }
@@ -599,16 +604,33 @@ public sealed class CommandEngine(IRasterBackend backend)
         {
             if (settings is null) throw new InvalidDataException("Layout settings are required.");
             settings.Validate();
-            if (layer.IsLayoutObject) return LayoutGeometry.SizeObject(LayoutParent(parent), layer with { Layout = settings });
+            if (layer.IsLayoutObject)
+            {
+                var label = string.IsNullOrWhiteSpace(settings.Label) ? layer.Name : Name(settings.Label);
+                var group = LayoutParent(parent);
+                var updatedObject = layer with { Layout = settings with { Label = label, Rotation = null }, Name = label,
+                    Opacity = settings.Opacity, Transform = layer.Transform with { Rotation = settings.Rotation ?? layer.Transform.Rotation } };
+                return layer.Layout?.Shape == LayoutShape.Line && settings.Shape == LayoutShape.Line &&
+                    doc.AllLayers().Any(item => item.Id == layer.Id)
+                    ? LayoutGeometry.FitObject(group, updatedObject, updatedObject.Transform) : LayoutGeometry.SizeObject(group, updatedObject);
+            }
             if (!layer.IsLayoutGroup) throw new InvalidDataException("Select a layout layer.");
             double width = settings.Inches(settings.Width), height = settings.Inches(settings.Height);
-            double half = Math.Min(doc.Width, doc.Height) / 2d;
-            if (settings.StrokeWidth >= half) throw new InvalidDataException("The layout stroke is wider than the canvas.");
-            double inset = Math.Min(settings.StrokeWidth + 1, half - .5);
-            double scale = Math.Min((doc.Width - 2 * inset) / width, (doc.Height - 2 * inset) / height);
+            double stroke = settings.StrokeWidth;
+            var shadow = settings.Shadow;
+            double spread = (shadow?.Blur ?? 0) * 3;
+            double left = stroke + 1 + Math.Max(0, spread - (shadow?.X ?? 0));
+            double right = stroke + 1 + Math.Max(0, spread + (shadow?.X ?? 0));
+            double top = stroke + 1 + Math.Max(0, spread - (shadow?.Y ?? 0));
+            double bottom = stroke + 1 + Math.Max(0, spread + (shadow?.Y ?? 0));
+            if (left + right >= doc.Width || top + bottom >= doc.Height)
+                throw new InvalidDataException("The layout stroke and shadow exceed the canvas.");
+            double availableWidth = doc.Width - left - right, availableHeight = doc.Height - top - bottom;
+            double scale = Math.Min(availableWidth / width, availableHeight / height);
             int w = Math.Max(1, (int)Math.Floor(width * scale)), h = Math.Max(1, (int)Math.Floor(height * scale));
             var updated = layer with { Layout = settings, Width = w, Height = h, Opacity = settings.Opacity,
-                Transform = layer.Transform with { X = (doc.Width - w) / 2d, Y = (doc.Height - h) / 2d } };
+                Placement = new(), ImagePlacement = null,
+                Transform = new(left + (availableWidth - w) / 2, top + (availableHeight - h) / 2) };
             return updated with { Children = layer.Children.Select(child => LayoutGeometry.SizeObject(updated, child)).ToArray() };
         }
         static Document SetLight(Document target, double angle)
@@ -662,6 +684,15 @@ public sealed class CommandEngine(IRasterBackend backend)
             EnsureEditable(layers, layer.Id);
             if (layer.Kind is LayerKind.Effect or LayerKind.Fill) throw new InvalidDataException("This layer type does not have transforms.");
             if (transform == Projective.Identity) return doc;
+            if (layer.IsLayoutGroup)
+            {
+                var mappedX = Math.Sqrt(transform.A * transform.A + transform.D * transform.D);
+                var mappedY = Math.Sqrt(transform.B * transform.B + transform.E * transform.E);
+                if (Math.Abs(mappedX - mappedY) > 1e-6 ||
+                    Math.Abs(transform.A * transform.B + transform.D * transform.E) > 1e-6 ||
+                    Math.Abs(transform.G) + Math.Abs(transform.H) > 1e-8)
+                    throw new InvalidDataException("Layout scaling must preserve proportions.");
+            }
             if (layer.IsLayoutObject)
             {
                 var localTransform = backend.ToParentSpace(doc, layer, transform);
@@ -679,7 +710,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 CheckTransform(result);
                 return Edit(item => LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, item.Id)), item, result));
             }
-            if (layer.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } area)
+            if (layer.Layout is null && layer.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } area)
                 return TransformSelected(doc, layer, area, transform);
             var local = backend.ToParentSpace(doc, layer, transform);
             var combined = (layer.Transform.Warp ?? Projective.Identity).Then(local);
@@ -903,6 +934,42 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var layoutLayer = new Layer(layout.Id, Name(layout.Name),
                     command.Name == "layout.createGroup" ? LayerKind.Group : LayerKind.Rectangle) { Layout = layout.Settings };
                 return With(Insert(layers, layout.Parent, null, ConfigureLayout(layoutLayer, layout.Settings, layout.Parent)));
+            case "layout.line":
+                var endpoints = command.Read<LayoutLineArgs>();
+                return Edit(layer =>
+                {
+                    if (!layer.IsLayoutObject || layer.Layout!.Shape != LayoutShape.Line)
+                        throw new InvalidDataException("Select a layout line.");
+                    var group = LayoutParent(ParentOf(layers, layer.Id));
+                    double dx = endpoints.End.X - endpoints.Start.X, dy = endpoints.End.Y - endpoints.Start.Y;
+                    double length = Math.Sqrt(dx * dx + dy * dy);
+                    Range(length, 1, Format.MaxDimension);
+                    int w = (int)Math.Ceiling(length);
+                    int h = Math.Min(layer.Height, Math.Max(1, (int)Math.Floor(Math.Min(group.Width, group.Height) / 5d)));
+                    double angle = Math.Atan2(dy, dx);
+                    double pixelsPerUnit = LayoutGeometry.PixelsPerUnit(group, layer.Layout);
+                    return LayoutGeometry.FitObject(group, layer with { Width = w, Height = h,
+                        Layout = layer.Layout with { Width = length / pixelsPerUnit, Height = h / pixelsPerUnit } },
+                        new(endpoints.Start.X + Math.Sin(angle) * h / 2, endpoints.Start.Y - Math.Cos(angle) * h / 2,
+                            length / w, 1, angle * 180 / Math.PI));
+                });
+            case "layout.crop":
+            {
+                var room = Wanted();
+                if (!room.IsLayoutGroup) throw new InvalidDataException("Select a layout group.");
+                var p = room.Placement;
+                var roomMatrix = room.ActiveTransform.NativeMatrix().Then(new Projective(p.ScaleX, 0, p.X, 0, p.ScaleY, p.Y))
+                    .Then(room.ActiveTransform.Warp ?? Projective.Identity).Then(room.ImagePlacement ?? Projective.Identity);
+                if (ParentOf(layers, room.Id) is not null) throw new InvalidDataException("Crop requires a top-level layout.");
+                var cropStroke = room.Layout!.StrokeWidth;
+                var corners = new[] { roomMatrix.Map(-cropStroke, -cropStroke), roomMatrix.Map(room.Width + cropStroke, -cropStroke),
+                    roomMatrix.Map(-cropStroke, room.Height + cropStroke), roomMatrix.Map(room.Width + cropStroke, room.Height + cropStroke) };
+                int left = (int)Math.Floor(corners.Min(point => point.X)), top = (int)Math.Floor(corners.Min(point => point.Y));
+                int width = (int)Math.Ceiling(corners.Max(point => point.X)) - left;
+                int height = (int)Math.Ceiling(corners.Max(point => point.Y)) - top;
+                Format.Dimensions(width, height);
+                return Reframe(doc, width, height, -left, -top, 1, 1) with { Selection = null, SelectionMask = null };
+            }
             case "layout.update":
                 var options = command.Read<LayoutSettings>();
                 return Edit(layer => ConfigureLayout(layer, options, ParentOf(layers, layer.Id)));
@@ -1045,7 +1112,10 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var duplicateParent = ParentOf(layers, source.Id);
                 CheckParent(duplicateParent);
                 return With(Insert(layers, duplicateParent, source.Id, Copy(source, duplicateId) with { Name = source.Name + " (copy)" }));
-            case "layer.rename": return Edit(layer => layer with { Name = Name(command.Read<string>()) });
+            case "layer.rename":
+                var renamed = Name(command.Read<string>());
+                return Edit(layer => layer with { Name = renamed,
+                    Layout = layer.IsLayoutObject ? layer.Layout! with { Label = renamed } : layer.Layout });
             case "layer.visibility": return Edit(layer => layer with { Visible = command.Read<bool>() }, false);
             case "layer.lock":
                 CheckParent(ParentOf(layers, Wanted().Id));
@@ -1081,6 +1151,8 @@ public sealed class CommandEngine(IRasterBackend backend)
             case "layer.transform":
                 var transform = command.Read<Transform>();
                 CheckTransform(transform);
+                if (Wanted().IsLayoutGroup && Math.Abs(Math.Abs(transform.ScaleX) - Math.Abs(transform.ScaleY)) > 1e-8)
+                    throw new InvalidDataException("Layout scaling must preserve proportions.");
                 return Edit(layer => layer.IsLayoutObject
                     ? LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, layer.Id)), layer, transform)
                     : layer.Kind is LayerKind.Effect or LayerKind.Fill
@@ -1248,6 +1320,59 @@ public sealed class CommandEngine(IRasterBackend backend)
                     Width = merged.Pixels.Width, Height = merged.Pixels.Height, Clipped = lower.Clipped
                 };
                 return With(ReplaceItems(layers, downParent, [lower, upper], [mergedLayer]));
+            case "layer.bakeNew":
+            {
+                var bakeNew = command.Read<BakeNewArgs>();
+                NewId(bakeNew.Id);
+                var bakedIds = bakeNew.Layers?.ToHashSet(StringComparer.Ordinal);
+                if (bakedIds is null || bakedIds.Count == 0 || bakedIds.Count != bakeNew.Layers!.Length ||
+                    !bakedIds.IsSubsetOf(doc.AllLayers().Select(layer => layer.Id)))
+                    throw new InvalidDataException("Select valid layers to bake.");
+                if (bakedIds.Select(id => ParentOf(layers, id)).Distinct().Skip(1).Any())
+                {
+                    Layer[] Isolate(Layer[] tier)
+                    {
+                        var result = new List<Layer>();
+                        foreach (var layer in tier)
+                        {
+                            if (bakedIds.Contains(layer.Id))
+                            {
+                                if (layer.Kind == LayerKind.Effect) throw new InvalidDataException("Bake the containing group to include effect layers.");
+                                RequireEditableSubtree(layers, [layer]);
+                                result.Add(layer);
+                            }
+                            else
+                            {
+                                var children = Isolate(layer.Children);
+                                if (children.Length > 0) result.Add(layer with { Children = children, Layout = null });
+                            }
+                        }
+                        return result.ToArray();
+                    }
+                    var isolated = Isolate(layers);
+                    var composite = backend.Composite(doc with { Layers = isolated });
+                    var joined = new Layer(bakeNew.Id, "Baked Layers", LayerKind.Raster)
+                        { Pixels = composite, Width = composite.Width, Height = composite.Height };
+                    return With(Insert(layers, null, NextSibling(layers, isolated[^1].Id), joined));
+                }
+                var sources = Siblings(layers, bakeNew.Layers, out var bakeParent);
+                RequireEditableSubtree(layers, sources);
+                if (sources.Any(layer => layer.Kind == LayerKind.Effect))
+                    throw new InvalidDataException("Bake the containing group to include effect layers.");
+                var bakeSource = new Layer(sources[0].Id, sources.Length == 1 ? sources[0].Name : "Baked Layers", LayerKind.Group)
+                    { Children = sources };
+                if (bakeParent is not null && doc.AllLayers().First(layer => layer.Id == bakeParent) is { IsLayoutGroup: true } roomParent)
+                {
+                    var withoutBackground = roomParent with { Layout = null, Children = sources };
+                    var layoutOutput = backend.RasterizeLayer(doc, withoutBackground);
+                    return With(Insert(layers, ParentOf(layers, roomParent.Id), NextSibling(layers, roomParent.Id), BakedCopy(layoutOutput)));
+                }
+                var bakedCopy = backend.RasterizeLayer(doc, bakeSource);
+                return With(Insert(layers, bakeParent, NextSibling(layers, sources[^1].Id), BakedCopy(bakedCopy)));
+
+                Layer BakedCopy(RasterEdit raster) => new(bakeNew.Id, bakeSource.Name + " (baked)", LayerKind.Raster)
+                    { Pixels = raster.Pixels, RasterX = raster.X, RasterY = raster.Y, Width = raster.Pixels.Width, Height = raster.Pixels.Height };
+            }
             case "layer.bake":
             case "mask.bake":
                 return Edit(layer =>
@@ -1682,6 +1807,15 @@ public sealed class CommandEngine(IRasterBackend backend)
         });
         if (ReferenceEquals(updated, layers)) throw new InvalidDataException("Group does not exist or is inside the moved layer.");
         return updated;
+    }
+
+    private static string? NextSibling(Layer[] layers, string id)
+    {
+        string? parent = ParentOf(layers, id);
+        var siblings = parent is null ? layers : new Document("", 1, 1) { Layers = layers }.AllLayers()
+            .Single(layer => layer.Id == parent).Children;
+        int index = Array.FindIndex(siblings, layer => layer.Id == id) + 1;
+        return index < siblings.Length ? siblings[index].Id : null;
     }
 
     private static string? ParentOf(Layer[] layers, string id) => new Document("", 1, 1) { Layers = layers }

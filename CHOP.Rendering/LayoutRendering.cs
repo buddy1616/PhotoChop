@@ -12,6 +12,13 @@ public sealed partial class SkiaRenderer
         canvas.Save();
         canvas.Concat(world);
         using var paint = new SKPaint { Color = new(Format.Color(style.Stroke)), IsAntialias = true };
+        if (style.Shadow is { } shadow)
+        {
+            using var blur = shadow.Blur > 0 ? SKMaskFilter.CreateBlur(SKBlurStyle.Normal, (float)shadow.Blur) : null;
+            using var drop = new SKPaint { Color = new(Format.Color(shadow.Color)), IsAntialias = true, MaskFilter = blur };
+            canvas.DrawRect(SKRect.Create((float)shadow.X - stroke, (float)shadow.Y - stroke,
+                layer.Width + 2 * stroke, layer.Height + 2 * stroke), drop);
+        }
         if (stroke > 0)
         {
             using var ring = new SKPath { FillType = SKPathFillType.EvenOdd };
@@ -56,7 +63,7 @@ public sealed partial class SkiaRenderer
             case LayoutShape.Line:
                 using (var line = new SKPaint { Color = new(Format.Color(style.Stroke)), IsAntialias = true,
                     StrokeWidth = (float)Math.Max(1, style.StrokeWidth) })
-                    canvas.DrawLine(0, 0, bounds.Right, bounds.Bottom, line);
+                    canvas.DrawLine(0, bounds.MidY, bounds.Right, bounds.MidY, line);
                 shape.AddRect(bounds);
                 break;
             default:
@@ -125,6 +132,7 @@ public sealed partial class SkiaRenderer
 
             List<string> Wrap()
             {
+                if (style.Shape == LayoutShape.Line) return [string.Join(" ", words)];
                 var result = new List<string>();
                 string line = "";
                 foreach (var word in words)

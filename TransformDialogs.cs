@@ -1,3 +1,4 @@
+using System.Windows.Input;
 using System.Windows;
 using System.Windows.Controls;
 using Chop.Core;
@@ -9,6 +10,7 @@ public partial class MainWindow
     private void ScaleLayer()
     {
         if (ActiveLayer() is not { } layer || active?.Engine.Current is not { } doc) return;
+        if (layer.Layout is not null) { EditLayout(layer); return; }
         bool scaleSelection = doc.Selection is not null && layer.Kind is not (LayerKind.Chop or LayerKind.Path);
         if (scaleSelection && layer.Kind != LayerKind.Raster)
         {
@@ -29,7 +31,19 @@ public partial class MainWindow
         }
         panel.Children.Add(new TextBlock { Text = "Enter a scale factor. 0.5 is half size.", Margin = new Thickness(3) });
         var horizontal = Field("Horizontal");
-        var vertical = Field("Vertical");
+        var vertical = Field("Vertical (Shift to unlink)");
+        dialog.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key is Key.LeftShift or Key.RightShift) vertical.IsReadOnly = false;
+        };
+        dialog.PreviewKeyUp += (_, e) =>
+        {
+            if (e.Key is Key.LeftShift or Key.RightShift) vertical.IsReadOnly = true;
+        };
+        vertical.IsReadOnly = true;
+        bool independent = false;
+        horizontal.TextChanged += (_, _) => { if (!independent) vertical.Text = horizontal.Text; };
+        vertical.TextChanged += (_, _) => { if (!vertical.IsReadOnly) independent = true; };
         var anchor = new AnchorPicker();
         panel.Children.Add(new Label { Content = "Anchor" });
         panel.Children.Add(anchor);
