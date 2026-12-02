@@ -897,6 +897,39 @@ public sealed class EditorTests : IDisposable
     }
 
     [Fact]
+    public void BucketSealsSameColorAntialiasingOnTheInsideOfAnOutline()
+    {
+        const int size = 11;
+        var engine = NewEngine(size, size);
+        byte[] rgba = new byte[size * size * 4];
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            int radius = Math.Max(Math.Abs(x - 5), Math.Abs(y - 5));
+            byte alpha = radius switch { 1 => 80, 2 => 180, 3 => 255, 4 => 80, _ => 0 };
+            if (alpha == 0) continue;
+            new byte[] { 248, 199, 166, alpha }.CopyTo(rgba, (y * size + x) * 4);
+        }
+        var raster = new Pixels(size, size, rgba);
+        engine.Execute(Command.Of("layer.importPng", new ImportArgs("art", "Artwork", renderer.EncodePng(raster))));
+        var original = Composite(engine);
+        var document = engine.Current!;
+        var options = new BucketArgs(new(5, 5), "#FFF8C7A6", 50);
+        Assert.False(renderer.BucketRegion(document, document.Layers.Single(), options, clipToSelection: false)!.Contains(5, 4));
+        engine.Execute(Command.Of("layer.bucket", options, "art"));
+        var actual = Composite(engine);
+
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            int radius = Math.Max(Math.Abs(x - 5), Math.Abs(y - 5));
+            int offset = (y * size + x) * 4;
+            if (radius <= 3) Assert.Equal(255, actual[offset + 3]);
+            else Assert.Equal(original.AsSpan(offset, 4).ToArray(), actual.AsSpan(offset, 4).ToArray());
+        }
+    }
+
+    [Fact]
     public void LockPreventsGuideMovesAndClearIsUndoable()
     {
         var engine = NewEngine(8, 6);

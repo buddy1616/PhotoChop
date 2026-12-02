@@ -1547,7 +1547,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                     if (layer.Kind != LayerKind.Raster) throw new InvalidDataException("Select a raster layer for the paint bucket.");
                     var editable = backend.PrepareRasterEditing(doc, layer);
                     var working = With(Update(layers, layer.Id, _ => editable));
-                    if (backend.BucketRegion(working, editable, bucket) is not { } region) return layer;
+                    if (backend.BucketRegion(working, editable, bucket, sealMatchingEdges: true) is not { } region) return layer;
                     return ApplyInk(working, editable, region.Bounds, region.Contains, bucketColor);
                 });
             case "layer.fillPixels":

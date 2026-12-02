@@ -215,7 +215,7 @@ public interface IRasterBackend
     RasterEdit? TransformPixels(Document document, Layer layer, Area selection, Projective transform);
     Layer MoveLayerContent(Document document, Layer layer, PointD worldDelta);
     Layer PrepareRasterEditing(Document document, Layer layer);
-    PixelSelection? BucketRegion(Document document, Layer layer, BucketArgs options, bool clipToSelection = true);
+    PixelSelection? BucketRegion(Document document, Layer layer, BucketArgs options, bool clipToSelection = true, bool sealMatchingEdges = false);
     Layer? MoveSelection(Document document, Layer layer, Area selection, int dx, int dy);
     RasterEdit ClearSelection(Document document, Layer layer);
     Layer InvertPixels(Document document, Layer layer);
