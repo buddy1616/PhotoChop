@@ -19,6 +19,7 @@ internal sealed class EditorCanvas : FrameworkElement
     public bool EllipticalMarquee { get; set; }
     public PointD[]? LayoutLineHandles { get; set; }
     public PointD[]? ShapePreview { get; set; }
+    public double ShapeCornerRadius { get; set; }
     public bool ClosedShapePreview { get; set; }
     private static readonly Pen pixelGrid = Frozen(new Pen(new SolidColorBrush(Color.FromArgb(100, 235, 235, 235)), 1));
     private static readonly Pen brushLight = Frozen(new Pen(Brushes.White, 1));
@@ -280,6 +281,12 @@ internal sealed class EditorCanvas : FrameworkElement
                 dc.DrawEllipse(null, selectionBacking, center, r.Width / 2, r.Height / 2);
                 dc.DrawEllipse(null, selectionLight, center, r.Width / 2, r.Height / 2);
                 dc.DrawEllipse(null, selectionDark, center, r.Width / 2, r.Height / 2);
+            }
+            else if (ShapeCornerRadius > 0)
+            {
+                double radius = Math.Min(ShapeCornerRadius * Zoom, Math.Min(r.Width, r.Height) / 2);
+                dc.DrawRoundedRectangle(null, selectionBacking, r, radius, radius);
+                dc.DrawRoundedRectangle(null, selectionDark, r, radius, radius);
             }
             else DrawOutline(dc, r);
         }

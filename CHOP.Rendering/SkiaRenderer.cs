@@ -409,8 +409,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
             {
                 DrawLayoutBackground(groupCanvas, layer, world);
                 groupCanvas.Save();
-                using var clip = new SKPath();
-                clip.AddRect(SKRect.Create(layer.Width, layer.Height));
+                using var clip = CreateLayoutPath(layer);
                 clip.Transform(world);
                 groupCanvas.ClipPath(clip);
             }
@@ -494,7 +493,9 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 _ => vectors.GetValue(layer, Rasterize)
             };
             if (source is null) return null;
-            frame = new(precision is null ? source : PixelBuffer.Convert(source, precision), fillArea?.X ?? raster?.X ?? layer.RasterX, fillArea?.Y ?? raster?.Y ?? layer.RasterY);
+            int pad = LayoutPadding(layer);
+            frame = new(precision is null ? source : PixelBuffer.Convert(source, precision),
+                (fillArea?.X ?? raster?.X ?? layer.RasterX) - pad, (fillArea?.Y ?? raster?.Y ?? layer.RasterY) - pad);
         }
         if (layer.MaskEnabled && layer.Mask is { } mask) frame = MaskedRaster(frame, mask);
         using var coverage = VectorCoverage(layer.VectorMask, new(frame.X, frame.Y, frame.Pixels.Width, frame.Pixels.Height), SKMatrix.Identity);
@@ -752,6 +753,11 @@ public sealed partial class SkiaRenderer : IRasterBackend
         shapeCanvas.Clear(SKColors.Transparent);
         var bounds = SKRect.Create(layer.Width, layer.Height);
         if (layer.Kind == LayerKind.Ellipse) shapeCanvas.DrawOval(bounds, paint);
+        else if (layer.CornerRadius > 0)
+        {
+            float radius = (float)Math.Min(layer.CornerRadius, Math.Min(layer.Width, layer.Height) / 2d);
+            shapeCanvas.DrawRoundRect(bounds, radius, radius, paint);
+        }
         else shapeCanvas.DrawRect(bounds, paint);
         shapeCanvas.Flush();
         return Unpremultiply(shape);
@@ -1695,17 +1701,47 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return new(buffer.Finish(), left, top);
     }
 
-    public Pixels Stroke(Document doc, Layer layer, StrokeArgs stroke)
+    public Pixels Stroke(Document doc, Layer layer, StrokeArgs stroke) =>
+        PaintStroke(doc, layer, stroke, grow: false).Pixels;
+
+    public RasterEdit StrokeRaster(Document doc, Layer layer, StrokeArgs stroke) =>
+        PaintStroke(doc, layer, stroke, grow: !stroke.Erase && stroke.Tone == TonalStroke.None);
+
+    private RasterEdit PaintStroke(Document doc, Layer layer, StrokeArgs stroke, bool grow)
     {
         var raster = ResolveRaster(layer);
-        int width = raster?.Pixels.Width ?? layer.Width;
-        int height = raster?.Pixels.Height ?? layer.Height;
+        int sourceWidth = raster?.Pixels.Width ?? layer.Width, sourceHeight = raster?.Pixels.Height ?? layer.Height;
+        int sourceX = raster?.X ?? layer.RasterX, sourceY = raster?.Y ?? layer.RasterY;
+        var bounds = new Area(sourceX, sourceY, sourceWidth, sourceHeight);
+        if (grow && (FindMatrix(doc.Layers, layer.Id, SKMatrix.Identity, SKMatrix.Identity, true) ?? SKMatrix.Identity)
+            .TryInvert(out var inverse))
+        {
+            float radius = (float)(stroke.Size / 2 + (stroke.Pencil ? .5 : 0));
+            var touched = new SKRect((float)stroke.Points.Min(point => point.X) - radius,
+                (float)stroke.Points.Min(point => point.Y) - radius, (float)stroke.Points.Max(point => point.X) + radius,
+                (float)stroke.Points.Max(point => point.Y) + radius);
+            var selection = doc.Selection ?? new Area(0, 0, doc.Width, doc.Height);
+            if (touched.IntersectsWith(SKRect.Create(selection.X, selection.Y, selection.Width, selection.Height)))
+            {
+                touched.Intersect(SKRect.Create(selection.X, selection.Y, selection.Width, selection.Height));
+                var local = inverse.MapRect(touched);
+                bounds = EnclosingPixels(SKRect.Union(SKRect.Create(bounds.X, bounds.Y, bounds.Width, bounds.Height), local));
+            }
+        }
+
+        int width = bounds.Width, height = bounds.Height;
         var settings = doc.Color;
         var buffer = new PixelBuffer(width, height, settings);
-        if (raster?.Pixels is { } source) buffer.Copy(source, 0, 0, width * height);
+        if (raster?.Pixels is { } source)
+        {
+            if (width == sourceWidth && height == sourceHeight && bounds.X == sourceX && bounds.Y == sourceY)
+                buffer.Copy(source, 0, 0, width * height);
+            else
+                for (int row = 0; row < sourceHeight; row++)
+                    buffer.Copy(source, row * sourceWidth, (sourceY + row - bounds.Y) * width + sourceX - bounds.X, sourceWidth);
+        }
         bool eightBit = settings.Depth == ChannelDepth.Bit8;
-        var (area, coverage) = StrokeCoverage(doc, layer, stroke, width, height, raster?.X ?? layer.RasterX,
-            raster?.Y ?? layer.RasterY, eightBit, includeTargetEffects: true);
+        var (area, coverage) = StrokeCoverage(doc, layer, stroke, width, height, bounds.X, bounds.Y, eightBit, includeTargetEffects: true);
         int firstX = area.X, firstY = area.Y, lastX = firstX + area.Width, lastY = firstY + area.Height, stride = area.Width;
         uint color = Format.Color(stroke.Color);
         double opacity = stroke.Opacity * (stroke.Erase || stroke.Tone != TonalStroke.None ? 1 : (color >> 24) / 255.0);
@@ -1739,9 +1775,9 @@ public sealed partial class SkiaRenderer : IRasterBackend
             }
             else buffer.Set(i, foreground.Over(backdrop));
         }
-        if (raster?.Pixels is { } prior)
-            strokeDirtyAreas.Add(painted, new(new(prior), new(firstX + raster.X, firstY + raster.Y, area.Width, area.Height)));
-        return buffer.Finish();
+        if (raster?.Pixels is { } prior && bounds.X == sourceX && bounds.Y == sourceY && width == sourceWidth && height == sourceHeight)
+            strokeDirtyAreas.Add(painted, new(new(prior), new(firstX + sourceX, firstY + sourceY, area.Width, area.Height)));
+        return new(buffer.Finish(), bounds.X, bounds.Y);
     }
 
     private static (Area Bounds, float[] Coverage) StrokeCoverage(Document doc, Layer layer, StrokeArgs stroke,

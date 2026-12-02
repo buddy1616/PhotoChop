@@ -15,7 +15,7 @@ public sealed record VectorShapeArgs(string Id, string Name, PointD[] Points, st
 public sealed record NewArgs(string Id, int Width, int Height, string? Background = null, double PixelsPerInch = 72, bool StarterLayers = false, ColorSettings? Color = null);
 public sealed record LayerArgs(string Id, string Name, LayerKind Kind, string? Parent = null,
     Transform? Transform = null, string Text = "Text", string Font = "Liberation Sans", double Size = 48,
-    string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null, bool CanvasAlignedText = false);
+    string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null, bool CanvasAlignedText = false, double CornerRadius = 0);
 public sealed record ImportArgs(string Id, string Name, byte[]? Png = null, string? Parent = null, string? Path = null);
 public sealed record PathArgs(string Path);
 public enum ImageExportFormat { Png, Jpeg, WebP, Svg, Ico, Psd }
@@ -24,7 +24,7 @@ public sealed record ImageImportArgs(string Id, string Name, byte[]? Data = null
     string? Parent = null, string? DocumentId = null);
 public sealed record OpenArgs(string Path, byte[]? Data = null);
 public sealed record TextArgs(string Text, string Font, double Size, string Color, double Bend = 0, RichText? Typography = null);
-public sealed record ShapeArgs(int Width, int Height, string Color);
+public sealed record ShapeArgs(int Width, int Height, string Color, double? CornerRadius = null);
 public enum TonalStroke { None, Burn, Dodge }
 public sealed record StrokeArgs(PointD[] Points, double Size, double Hardness, double Opacity, string Color, bool Erase, bool Pencil = false, TonalStroke Tone = TonalStroke.None);
 public sealed record ReorderArgs(string? Parent, string? Before);
@@ -309,6 +309,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layer.contentAwareFill" => "Content-Aware Fill",
         "layer.warpPixels" => "Transform layer pixels",
         "layer.move" => "Move layer",
+        "layer.moveContent" => "Move layer pixels",
         "layer.moveSelection" => "Move floating pixels",
         "selection.wand" => "Magic Wand",
         "document.orient" => $"Image {command.Read<OrientationAction>()}",
@@ -611,12 +612,17 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var group = LayoutParent(parent);
                 var updatedObject = layer with { Layout = settings with { Label = label, Rotation = null }, Name = label,
                     Opacity = settings.Opacity, Transform = layer.Transform with { Rotation = settings.Rotation ?? layer.Transform.Rotation } };
-                return layer.Layout?.Shape == LayoutShape.Line && settings.Shape == LayoutShape.Line &&
-                    doc.AllLayers().Any(item => item.Id == layer.Id)
-                    ? LayoutGeometry.FitObject(group, updatedObject, updatedObject.Transform) : LayoutGeometry.SizeObject(group, updatedObject);
+                if (layer.Layout?.Shape != LayoutShape.Line || settings.Shape != LayoutShape.Line ||
+                    !doc.AllLayers().Any(item => item.Id == layer.Id)) return LayoutGeometry.SizeObject(group, updatedObject);
+                LayoutGeometry.ValidateBuffer(updatedObject);
+                return LayoutGeometry.FitObject(group, updatedObject, updatedObject.Transform);
             }
             if (!layer.IsLayoutGroup) throw new InvalidDataException("Select a layout layer.");
-            double width = settings.Inches(settings.Width), height = settings.Inches(settings.Height);
+            if (settings.Shape is not (LayoutShape.Rectangle or LayoutShape.RoundedRectangle or LayoutShape.Ellipse or LayoutShape.Circle or LayoutShape.Polygon))
+                throw new InvalidDataException("Choose a supported layout boundary.");
+            double width = settings.Inches(settings.Width);
+            if (settings.Shape == LayoutShape.Circle) settings = settings with { Height = settings.Width };
+            double height = settings.Inches(settings.Height);
             double stroke = settings.StrokeWidth;
             var shadow = settings.Shadow;
             double spread = (shadow?.Blur ?? 0) * 3;
@@ -949,8 +955,10 @@ public sealed class CommandEngine(IRasterBackend backend)
                     int h = Math.Min(layer.Height, Math.Max(1, (int)Math.Floor(Math.Min(group.Width, group.Height) / 5d)));
                     double angle = Math.Atan2(dy, dx);
                     double pixelsPerUnit = LayoutGeometry.PixelsPerUnit(group, layer.Layout);
-                    return LayoutGeometry.FitObject(group, layer with { Width = w, Height = h,
-                        Layout = layer.Layout with { Width = length / pixelsPerUnit, Height = h / pixelsPerUnit } },
+                    var line = layer with { Width = w, Height = h,
+                        Layout = layer.Layout with { Width = length / pixelsPerUnit, Height = h / pixelsPerUnit } };
+                    LayoutGeometry.ValidateBuffer(line);
+                    return LayoutGeometry.FitObject(group, line,
                         new(endpoints.Start.X + Math.Sin(angle) * h / 2, endpoints.Start.Y - Math.Cos(angle) * h / 2,
                             length / w, 1, angle * 180 / Math.PI));
                 });
@@ -981,6 +989,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 CheckTransform(create.Transform ?? new());
                 if (!Enum.IsDefined(create.Kind) || create.Kind == LayerKind.Chop) throw new InvalidDataException("Unknown layer type.");
                 Format.Color(create.Color);
+                Range(create.CornerRadius, 0, Format.MaxDimension);
                 Format.Dimensions(create.Width, create.Height);
                 Range(create.Size, 1, 512);
                 Range(create.TextBend, -1, 1);
@@ -989,7 +998,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var createdLayer = new Layer(create.Id, Name(create.Name), create.Kind)
                 {
                     Transform = create.Transform ?? new(), Text = create.Typography?.PlainText ?? create.Text, Typography = create.Typography,
-                    Font = create.Font, Size = create.Size, TextBend = create.TextBend, Color = create.Color,
+                    Font = create.Font, Size = create.Size, TextBend = create.TextBend, Color = create.Color, CornerRadius = create.CornerRadius,
                     Width = create.Kind is LayerKind.Raster or LayerKind.Fill ? doc.Width : create.Width,
                     Height = create.Kind is LayerKind.Raster or LayerKind.Fill ? doc.Height : create.Height
                 };
@@ -1134,6 +1143,18 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return Edit(layer => layer with { Blend = blend });
             case "layer.transformsEnabled":
                 return Edit(layer => layer with { TransformsEnabled = command.Read<bool>() });
+            case "layer.moveContent":
+                var contentDelta = command.Read<PointD>();
+                Range(contentDelta.X, -1_000_000, 1_000_000);
+                Range(contentDelta.Y, -1_000_000, 1_000_000);
+                if (contentDelta == default) return doc;
+                return Edit(layer =>
+                {
+                    if (layer.Layout is not null || layer.Kind is LayerKind.Effect or LayerKind.Fill)
+                        throw new InvalidDataException("Select a layer with movable content.");
+                    RequireEditableSubtree(layers, [layer]);
+                    return backend.MoveLayerContent(doc, layer, contentDelta);
+                });
             case "layer.move":
                 if (Wanted().Kind is LayerKind.Effect or LayerKind.Fill) throw new InvalidDataException("This layer type cannot be moved.");
                 var movement = command.Read<PointD>();
@@ -1174,9 +1195,10 @@ public sealed class CommandEngine(IRasterBackend backend)
             case "layer.shape":
                 var shape = command.Read<ShapeArgs>();
                 Format.Color(shape.Color);
+                if (shape.CornerRadius is { } cornerRadius) Range(cornerRadius, 0, Format.MaxDimension);
                 Format.Dimensions(shape.Width, shape.Height);
                 return Edit(layer => layer.Kind is LayerKind.Rectangle or LayerKind.Ellipse ? layer with
-                    { Width = shape.Width, Height = shape.Height, Color = shape.Color }
+                    { Width = shape.Width, Height = shape.Height, Color = shape.Color, CornerRadius = shape.CornerRadius ?? layer.CornerRadius }
                     : throw new InvalidDataException("Select a shape layer."));
             case "layer.scale":
                 var scale = command.Read<ScaleArgs>();
@@ -1684,9 +1706,14 @@ public sealed class CommandEngine(IRasterBackend backend)
 
     private Layer PaintRaster(Document doc, Layer layer, StrokeArgs stroke)
     {
-        var pixels = backend.Stroke(doc, layer, stroke);
-        if (layer.PixelShifts.Length == 0) return layer with { Pixels = pixels };
+        var painted = backend.StrokeRaster(doc, layer, stroke);
+        var pixels = painted.Pixels;
+        if (layer.PixelShifts.Length == 0)
+            return layer with { Pixels = pixels, RasterX = painted.X, RasterY = painted.Y };
         var effective = backend.ResolveRaster(layer)!;
+        if (painted.X != effective.X || painted.Y != effective.Y ||
+            pixels.Width != effective.Pixels.Width || pixels.Height != effective.Pixels.Height)
+            return layer with { Pixels = pixels, RasterX = painted.X, RasterY = painted.Y, PixelShifts = [] };
         if (stroke.Tone != TonalStroke.None)
             return layer with { Pixels = pixels, RasterX = effective.X, RasterY = effective.Y, PixelShifts = [] };
         var prior = effective.Pixels;

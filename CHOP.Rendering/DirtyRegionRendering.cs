@@ -76,6 +76,15 @@ public sealed partial class SkiaRenderer
                     strokeDirtyAreas.TryGetValue(pixels, out var edit) && edit.Previous.TryGetTarget(out var source) &&
                     ReferenceEquals(previous.Pixels, source))
                     local = edit.Bounds;
+                else if (layer.Pixels is { } moved && ReferenceEquals(moved, previous.Pixels) &&
+                    (layer with { RasterX = previous.RasterX, RasterY = previous.RasterY }) == previous)
+                {
+                    var bounds = moveGhosts.TryGetValue(moved, out var ghost) ? ghost.ContentBounds : SKRect.Create(moved.Width, moved.Height);
+                    int left = Math.Min(layer.RasterX, previous.RasterX), top = Math.Min(layer.RasterY, previous.RasterY);
+                    local = new(left + (int)bounds.Left, top + (int)bounds.Top,
+                        Math.Abs(layer.RasterX - previous.RasterX) + (int)bounds.Width,
+                        Math.Abs(layer.RasterY - previous.RasterY) + (int)bounds.Height);
+                }
                 else if (layer.Mask is { } mask && (layer with { Mask = previous.Mask }) == previous &&
                     maskDirtyAreas.TryGetValue(mask, out var maskEdit) && maskEdit.Previous.TryGetTarget(out var priorMask) &&
                     ReferenceEquals(previous.Mask, priorMask))

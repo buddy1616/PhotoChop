@@ -11,23 +11,35 @@ public sealed partial class SkiaRenderer
         float stroke = (float)style.StrokeWidth;
         canvas.Save();
         canvas.Concat(world);
+        using var shape = CreateLayoutPath(layer);
         using var paint = new SKPaint { Color = new(Format.Color(style.Stroke)), IsAntialias = true };
         if (style.Shadow is { } shadow)
         {
             using var blur = shadow.Blur > 0 ? SKMaskFilter.CreateBlur(SKBlurStyle.Normal, (float)shadow.Blur) : null;
             using var drop = new SKPaint { Color = new(Format.Color(shadow.Color)), IsAntialias = true, MaskFilter = blur };
-            canvas.DrawRect(SKRect.Create((float)shadow.X - stroke, (float)shadow.Y - stroke,
-                layer.Width + 2 * stroke, layer.Height + 2 * stroke), drop);
+            canvas.Save();
+            canvas.Translate((float)shadow.X, (float)shadow.Y);
+            canvas.DrawPath(shape, drop);
+            if (stroke > 0)
+            {
+                drop.Style = SKPaintStyle.Stroke;
+                drop.StrokeWidth = 2 * stroke;
+                canvas.DrawPath(shape, drop);
+            }
+            canvas.Restore();
         }
         if (stroke > 0)
         {
-            using var ring = new SKPath { FillType = SKPathFillType.EvenOdd };
-            ring.AddRect(SKRect.Create(-stroke, -stroke, layer.Width + 2 * stroke, layer.Height + 2 * stroke));
-            ring.AddRect(SKRect.Create(layer.Width, layer.Height));
-            canvas.DrawPath(ring, paint);
+            canvas.Save();
+            canvas.ClipPath(shape, SKClipOperation.Difference, antialias: true);
+            paint.Style = SKPaintStyle.Stroke;
+            paint.StrokeWidth = 2 * stroke;
+            canvas.DrawPath(shape, paint);
+            canvas.Restore();
         }
+        paint.Style = SKPaintStyle.Fill;
         paint.Color = new(Format.Color(style.Fill));
-        canvas.DrawRect(SKRect.Create(layer.Width, layer.Height), paint);
+        canvas.DrawPath(shape, paint);
         canvas.Restore();
     }
 
@@ -42,44 +54,89 @@ public sealed partial class SkiaRenderer
         var cache = layoutRasters.GetOrCreateValue(layer.Layout!);
         lock (cache)
         {
-            if (cache.Pixels is not { } raster || raster.Width != layer.Width || raster.Height != layer.Height)
+            int padding = LayoutPadding(layer) * 2;
+            if (cache.Pixels is not { } raster || raster.Width != layer.Width + padding || raster.Height != layer.Height + padding)
                 cache.Pixels = RasterizeLayoutObject(layer);
             return cache.Pixels;
         }
     }
 
-    private static Pixels RasterizeLayoutObject(Layer layer)
+    private static int LayoutPadding(Layer layer) =>
+        layer.IsLayoutObject && LayoutGeometry.BufferPixels(layer) is > 0 and var radius ? radius + 2 : 0;
+
+    private static SKPath CreateLayoutPath(Layer layer)
     {
-        var style = layer.Layout!;
-        using var bitmap = Surface(layer.Width, layer.Height);
-        using var canvas = new SKCanvas(bitmap);
-        canvas.Clear(SKColors.Transparent);
-        using var shape = new SKPath();
+        var settings = layer.Layout!;
+        var shape = new SKPath();
         var bounds = SKRect.Create(layer.Width, layer.Height);
-        switch (style.Shape)
+        switch (settings.Shape)
         {
             case LayoutShape.Rectangle: shape.AddRect(bounds); break;
+            case LayoutShape.RoundedRectangle:
+                var radius = (float)LayoutGeometry.CornerPixels(layer);
+                shape.AddRoundRect(bounds, radius, radius);
+                break;
             case LayoutShape.Ellipse or LayoutShape.Circle: shape.AddOval(bounds); break;
             case LayoutShape.Line:
-                using (var line = new SKPaint { Color = new(Format.Color(style.Stroke)), IsAntialias = true,
-                    StrokeWidth = (float)Math.Max(1, style.StrokeWidth) })
-                    canvas.DrawLine(0, bounds.MidY, bounds.Right, bounds.MidY, line);
-                shape.AddRect(bounds);
+                float half = (float)Math.Max(.5, settings.StrokeWidth / 2);
+                shape.AddRect(new(0, bounds.MidY - half, bounds.Right, bounds.MidY + half));
                 break;
             default:
-                int sides = style.Shape == LayoutShape.Triangle ? 3 : style.Sides;
+                int sides = settings.Shape == LayoutShape.Triangle ? 3 : settings.Sides;
                 for (int i = 0; i < sides; i++)
                 {
-                    double a = 2 * Math.PI * i / sides - Math.PI / 2;
-                    float x = bounds.MidX + bounds.MidX * (float)Math.Cos(a);
-                    float y = bounds.MidY + bounds.MidY * (float)Math.Sin(a);
+                    double angle = Math.Tau * i / sides - Math.PI / 2;
+                    float x = bounds.MidX + bounds.MidX * (float)Math.Cos(angle);
+                    float y = bounds.MidY + bounds.MidY * (float)Math.Sin(angle);
                     if (i == 0) shape.MoveTo(x, y); else shape.LineTo(x, y);
                 }
                 shape.Close();
                 break;
         }
+        return shape;
+    }
 
-        canvas.ClipPath(shape, antialias: true);
+    private static Pixels RasterizeLayoutObject(Layer layer)
+    {
+        var style = layer.Layout!;
+        int radius = LayoutGeometry.BufferPixels(layer);
+        int pad = LayoutPadding(layer);
+        using var bitmap = Surface(layer.Width + 2 * pad, layer.Height + 2 * pad);
+        using var canvas = new SKCanvas(bitmap);
+        canvas.Clear(SKColors.Transparent);
+        canvas.Translate(pad, pad);
+        using var shape = CreateLayoutPath(layer);
+        var bounds = SKRect.Create(layer.Width, layer.Height);
+        if (radius > 0)
+        {
+            var color = new SKColor(Format.Color(style.Fill));
+            using var buffer = new SKPaint
+            {
+                Color = color.WithAlpha((byte)((color.Alpha + 1) / 2)), IsAntialias = true,
+                Style = SKPaintStyle.Stroke, StrokeJoin = SKStrokeJoin.Round, StrokeWidth = radius * 2
+            };
+            using var edge = buffer.GetFillPath(shape);
+            canvas.Save();
+            canvas.ClipPath(shape, SKClipOperation.Difference, antialias: true);
+            canvas.DrawPath(shape, buffer);
+            if (edge is not null)
+            {
+                using var dash = SKPathEffect.CreateDash([2, 4], 0);
+                using var dotted = new SKPaint { Color = new SKColor(Format.Color(style.Stroke)), IsAntialias = true,
+                    Style = SKPaintStyle.Stroke, StrokeWidth = 1.25f, PathEffect = dash, StrokeCap = SKStrokeCap.Round };
+                canvas.DrawPath(edge, dotted);
+            }
+            canvas.Restore();
+        }
+        if (style.Shape == LayoutShape.Line)
+        {
+            using var line = new SKPaint { Color = new(Format.Color(style.Stroke)), IsAntialias = true,
+                StrokeWidth = (float)Math.Max(1, style.StrokeWidth) };
+            canvas.DrawLine(0, bounds.MidY, bounds.Right, bounds.MidY, line);
+        }
+
+        if (style.Shape == LayoutShape.Line) canvas.ClipRect(bounds);
+        else canvas.ClipPath(shape, antialias: true);
         using var paint = new SKPaint { Color = new(Format.Color(style.Fill)), IsAntialias = true };
         if (style.Shape != LayoutShape.Line)
         {

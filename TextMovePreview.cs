@@ -69,6 +69,12 @@ public partial class MainWindow
         session.View.InvalidateVisual();
     }
 
+    private sealed class MoveBitmapSlot
+    {
+        public BitmapSource? Bitmap;
+    }
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pixels, MoveBitmapSlot> moveBitmaps = new();
+
     private async Task PrepareLayerGhost(Session session, Document doc, Layer layer)
     {
         if (session.MaskOnly is not null || session.VectorMaskOnly || session.ChannelView is not (null or "composite")) return;
@@ -79,7 +85,9 @@ public partial class MainWindow
             {
                 using var extraction = renderer.Diagnostics?.Measure("Interactive whole-layer ghost preparation");
                 if (renderer.MoveGhost(doc, layer) is not { } ghost) return ((BitmapSource?, SKMatrix, SKRect))(null, default, default);
-                return (EditorCanvas.Bitmap(ghost.Pixels), ghost.World, ghost.Bounds);
+                var slot = moveBitmaps.GetOrCreateValue(ghost.Pixels);
+                lock (slot)
+                    return (slot.Bitmap ??= EditorCanvas.Bitmap(ghost.Pixels), ghost.World, ghost.Bounds);
             });
             if (result.Item1 is not { } bitmap || !ReferenceEquals(active, session) ||
                 !ReferenceEquals(original, moveOriginal) || moveId != layer.Id || gesture != "Move") return;
@@ -110,7 +118,7 @@ public partial class MainWindow
         var mapped = moveParentInverse.MapVector((float)delta.X, (float)delta.Y);
         var original = moveOriginal!;
         var placement = original with { X = original.X + mapped.X, Y = original.Y + mapped.Y };
-        if (doc.AllLayers().FirstOrDefault(layer => layer.Id == moveId && layer.IsLayoutObject) is { } item &&
+        if (tool == "Layout" && doc.AllLayers().FirstOrDefault(layer => layer.Id == moveId && layer.IsLayoutObject) is { } item &&
             doc.AllLayers().FirstOrDefault(group => group.IsLayoutGroup && group.Children.Any(child => child.Id == item.Id)) is { } parent)
         {
             placement = LayoutGeometry.FitObject(parent, item, placement).Transform;

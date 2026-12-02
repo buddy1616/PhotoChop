@@ -227,11 +227,14 @@ public static class ProjectFile
                 layer = layer with { Transform = layer.Transform with { Warp = matrix == Projective.Identity ? null : matrix }, SpatialEdits = null };
             }
             Format.Color(layer.Color);
+            if (!double.IsFinite(layer.CornerRadius) || layer.CornerRadius is < 0 or > Format.MaxDimension)
+                throw new InvalidDataException("Invalid shape corner radius.");
             if (layer.Layout is { } layout)
             {
                 if (!layer.IsLayoutGroup && !layer.IsLayoutObject) throw new InvalidDataException("Invalid layout layer.");
                 layout.Validate();
                 Format.Dimensions(layer.Width, layer.Height);
+                if (layer.IsLayoutObject) LayoutGeometry.ValidateBuffer(layer);
             }
             RichText.Check(layer.Typography);
             if (!double.IsFinite(layer.TextBend) || layer.TextBend is < -1 or > 1)
