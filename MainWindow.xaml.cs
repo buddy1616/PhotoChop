@@ -1308,6 +1308,7 @@ public partial class MainWindow : Window
                 {
                     session.KeepTextFrame = false;
                     session.KeepMoveFrame = false;
+                    if (interactiveTransform is null) session.View.TransformedPreview = null;
                     if (!committingPaintStroke) session.View.PendingBrush.Clear();
                     if (!committingPaintStroke && paintGesture is null)
                     {

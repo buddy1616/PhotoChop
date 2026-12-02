@@ -56,6 +56,8 @@ internal sealed class EditorCanvas : FrameworkElement
 
     public TextOverlay? MovingText { get; set; }
     public TextOverlay? FloatingMoveImage { get; set; }
+    internal sealed record TransformImage(BitmapSource Image, Matrix Placement, BitmapSource? Underlay);
+    public TransformImage? TransformedPreview { get; set; }
     public BitmapSource? TonalFrame { get; set; }
     public double Zoom { get; set; } = 1;
     public Point Offset { get; set; }
@@ -176,7 +178,18 @@ internal sealed class EditorCanvas : FrameworkElement
         var imageArea = new Rect(Offset.X, Offset.Y, ImageWidth * Zoom, ImageHeight * Zoom);
         dc.DrawRectangle(checker, border, imageArea);
         dc.PushClip(new RectangleGeometry(imageArea));
-        if (((ImageSource?)(TonalFrame ?? FloatingMoveImage?.Underlay ?? MovingText?.Underlay ?? Frame) ?? SharedFrame) is { } frame) dc.DrawImage(frame, imageArea);
+        if (((ImageSource?)(TonalFrame ?? TransformedPreview?.Underlay ?? FloatingMoveImage?.Underlay ?? MovingText?.Underlay ?? Frame) ?? SharedFrame) is { } frame) dc.DrawImage(frame, imageArea);
+        if (TransformedPreview is { } transformed)
+        {
+            var matrix = transformed.Placement;
+            matrix.Scale(Zoom, Zoom);
+            matrix.Translate(Offset.X, Offset.Y);
+            dc.PushTransform(new MatrixTransform(matrix));
+            if (transformed.Underlay is null) dc.PushOpacity(.72);
+            dc.DrawImage(transformed.Image, new Rect(0, 0, transformed.Image.PixelWidth, transformed.Image.PixelHeight));
+            if (transformed.Underlay is null) dc.Pop();
+            dc.Pop();
+        }
         if (FloatingMoveImage is { } floating)
         {
             using var overlayTiming = collector?.Measure("Interactive floating viewport drawing submission");
