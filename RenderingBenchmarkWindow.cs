@@ -120,6 +120,12 @@ public partial class MainWindow
                         int measured = SampleCount(scenario);
                         RenderDiagnosticSnapshot? before = null;
                         EffectBenchmarkFidelity? fidelity = null;
+                        var current = scenario.Start?.Invoke(engine, document) ?? document;
+                        if (scenario.Start is not null)
+                        {
+                            var setup = tryGpu ? gpuBenchmark!.TryComposite(benchmarkRenderer, current, gpuResources).Pixels : null;
+                            _ = setup ?? benchmarkRenderer.Composite(current);
+                        }
                         for (int sample = -unmeasured; sample < measured; sample++)
                         {
                             token.ThrowIfCancellationRequested();
@@ -131,7 +137,8 @@ public partial class MainWindow
                                 before = diagnostics.Snapshot();
                             long start = Stopwatch.GetTimestamp();
                             int index = scenario.ExpectedEffects is null ? Math.Max(sample, 0) % scenario.Samples : sample + 1;
-                            var target = scenario.Prepare(engine, document, Math.Max(index, 0));
+                            var target = scenario.Prepare(engine, current, Math.Max(index, 0));
+                            if (scenario.Start is not null) current = target;
                             double command = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                             start = Stopwatch.GetTimestamp();
                             var (accelerated, backend) = tryGpu

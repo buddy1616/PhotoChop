@@ -21,6 +21,7 @@ internal sealed class WindowsGpuCompositor : IDisposable
     public sealed class DocumentResources
     {
         public volatile bool Closed;
+        public long NextThumbnailAt;
     }
 
     private readonly GpuEffectOptions effectOptions;
@@ -46,21 +47,29 @@ internal sealed class WindowsGpuCompositor : IDisposable
 
     public (Pixels? Pixels, string Backend) TryComposite(SkiaRenderer renderer, Document document, DocumentResources? resources = null)
     {
-        if (SkiaRenderer.GpuIneligibilityReason(document) is { } reason) return (null, $"CPU · {reason}");
-        if (Volatile.Read(ref disposed) != 0 || resources?.Closed == true) return (null, "CPU");
+        var result = TryRender(renderer, document, resources, shareViewport: false);
+        return (result.Pixels, result.Backend);
+    }
+
+    internal sealed record Result(Pixels? Pixels, string Backend, WindowsGpuPresentation.Frame? Shared = null, Pixels? Thumbnail = null);
+
+    public Result TryRender(SkiaRenderer renderer, Document document, DocumentResources? resources, bool shareViewport)
+    {
+        if (SkiaRenderer.GpuIneligibilityReason(document) is { } reason) return new(null, $"CPU · {reason}");
+        if (Volatile.Read(ref disposed) != 0 || resources?.Closed == true) return new(null, "CPU");
         try
         {
-            return owner.Task.GetAwaiter().GetResult().Invoke(() =>
+            return owner.Task.GetAwaiter().GetResult().Invoke<Result>(() =>
             {
-                if (resources?.Closed == true) return ((Pixels?)null, "CPU · document closed");
+                if (resources?.Closed == true) return new(null, "CPU · document closed");
                 long now = Environment.TickCount64;
-                if (failure is not null && now < retryAfter) return ((Pixels?)null, failure);
+                if (failure is not null && now < retryAfter) return new(null, failure);
                 try
                 {
                     window ??= new GlWindow(textureOverrideMiB, resourceOverrideMiB);
                     compositor ??= renderer.CreateGpuCompositor(window.Context, window.Budget, effectOptions);
                     if (Math.Max(document.Width, document.Height) > window.Context.MaxRenderTargetSize)
-                        return ((Pixels?)null, "CPU · document exceeds GPU render target limits");
+                        return new(null, "CPU · document exceeds GPU render target limits");
 
                     if (now >= pressureCheckAfter)
                     {
@@ -69,14 +78,42 @@ internal sealed class WindowsGpuCompositor : IDisposable
                         {
                             renderer.Diagnostics?.Count("GPU memory pressure trim");
                             compositor.TrimResources();
+                            window.TrimPresentation();
                         }
                     }
                     renderer.Diagnostics?.GpuConfiguration(window.Adapter, window.AvailableMiB, window.Budget);
+                    if (!shareViewport && resources is not null) resources.NextThumbnailAt = 0;
+                    if (shareViewport && window.Presentation is { } presentation)
+                    {
+                        WindowsGpuPresentation.Frame? frame = null;
+                        Pixels? thumbnail = null;
+                        try
+                        {
+                            if (compositor.Present(document, surface =>
+                            {
+                                frame = presentation.Share(window.Context, surface, document.Width, document.Height, renderer.Diagnostics);
+                                if (frame is null) return false;
+                                if (resources is null || now >= resources.NextThumbnailAt)
+                                {
+                                    thumbnail = compositor.ReadThumbnail(surface, document.Width, document.Height, 144);
+                                    if (resources is not null) resources.NextThumbnailAt = now + 100;
+                                }
+                                return true;
+                            }, resources))
+                            {
+                                var result = new Result(null, "GPU · shared WPF surface", frame, thumbnail);
+                                frame = null;
+                                return result;
+                            }
+                        }
+                        finally { frame?.Dispose(); }
+                        renderer.Diagnostics?.Count("GPU shared viewport readback fallback");
+                    }
                     if (compositor.Composite(document, renderer.Diagnostics is null ? null : window.MeasureExecution, resources) is { } pixels)
-                        return (pixels, "GPU · Skia OpenGL");
+                        return new(pixels, "GPU · Skia OpenGL");
 
                     compositor.TrimResources();
-                    return ((Pixels?)null, "CPU · GPU surface unavailable");
+                    return new(null, "CPU · GPU surface unavailable");
                 }
                 catch (Exception error) when (error is InvalidOperationException or ExternalException or
                     DllNotFoundException or EntryPointNotFoundException or NotSupportedException)
@@ -86,11 +123,22 @@ internal sealed class WindowsGpuCompositor : IDisposable
                     System.Diagnostics.Debug.WriteLine($"CHOP GPU fallback: {error.Message}");
                     renderer.Diagnostics?.Count("GPU context reset");
                     ReleaseGraphics();
-                    return ((Pixels?)null, failure);
+                    return new(null, failure);
                 }
             });
         }
-        catch (OperationCanceledException) { return (null, "CPU"); }
+        catch (OperationCanceledException) { return new(null, "CPU"); }
+    }
+
+    public Pixels? ReadViewportPixel(Document document, DocumentResources resources, int x, int y)
+    {
+        if (Volatile.Read(ref disposed) != 0 || resources.Closed) return null;
+        try
+        {
+            return owner.Task.GetAwaiter().GetResult().Invoke(() => compositor?.ReadPixel(document, resources, x, y));
+        }
+        catch (Exception error) when (error is OperationCanceledException or InvalidOperationException or ExternalException)
+        { return null; }
     }
 
     public async Task ReleaseDocument(DocumentResources resources)
@@ -128,8 +176,24 @@ internal sealed class WindowsGpuCompositor : IDisposable
         private GRGlInterface? api;
         private GRContext? context;
         private GlRenderTimer? renderTimer;
+        private WindowsGpuPresentation? presentation;
+        private bool triedPresentation;
+        public WindowsGpuPresentation? Presentation
+        {
+            get
+            {
+                if (!triedPresentation)
+                {
+                    triedPresentation = true;
+                    presentation = WindowsGpuPresentation.TryCreate(window, Resolve);
+                }
+                return presentation;
+            }
+        }
         private bool triedRenderTimer;
         public GRContext Context => context!;
+
+        public void TrimPresentation() => presentation?.TrimFreeSurfaces();
 
         private readonly int memoryQuery;
         public string Adapter { get; }
@@ -202,6 +266,7 @@ internal sealed class WindowsGpuCompositor : IDisposable
         public void Dispose()
         {
             renderTimer?.Dispose();
+            presentation?.Dispose();
             context?.Dispose();
             api?.Dispose();
             if (gl != IntPtr.Zero)

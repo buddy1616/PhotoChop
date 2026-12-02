@@ -34,6 +34,9 @@ public partial class MainWindow : Window
         }
     }
 
+    private sealed record ViewportRender(Pixels? Pixels, System.Windows.Media.Imaging.BitmapSource? Bitmap, string? Backend,
+        WindowsGpuPresentation.Frame? Shared = null, System.Windows.Media.Imaging.BitmapSource? Thumbnail = null);
+
     private sealed class Session(CommandEngine engine)
     {
         public DocumentViewport Viewport { get; } = new();
@@ -60,6 +63,19 @@ public partial class MainWindow : Window
         public WindowsGpuCompositor.DocumentResources GpuResources { get; } = new();
         public System.Windows.Media.Imaging.BitmapSource? Frame { get; set; }
         public Document? Rendered { get; set; }
+        public SharedViewportImage? SharedViewport { get; set; }
+        public bool SharedViewportUnavailable { get; set; }
+        public Document? SharedFrameDocument { get; set; }
+        public System.Windows.Media.Imaging.BitmapSource? NavigationThumbnail { get; set; }
+
+        public void ReleaseSharedViewport()
+        {
+            View.SharedFrame = null;
+            SharedFrameDocument = null;
+            SharedViewport?.Dispose();
+            SharedViewport = null;
+            NavigationThumbnail = null;
+        }
         public bool NeedsFit { get; set; } = true;
         public bool KeepPaintFrame { get; set; }
         public bool KeepTextFrame { get; set; }
@@ -165,7 +181,11 @@ public partial class MainWindow : Window
             }
         };
         preferences = LoadPreferences();
-        Closed += (_, _) => gpu?.Dispose();
+        Closed += (_, _) =>
+        {
+            foreach (var session in sessions) session.ReleaseSharedViewport();
+            gpu?.Dispose();
+        };
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Loaded += (_, _) => WindowPlacement.EnsureVisible(this);
         if (WindowPlacement.TryConstrain(preferences.WindowPosition, out var placement))
@@ -960,6 +980,7 @@ public partial class MainWindow : Window
     private void RemoveSession(Session session)
     {
         if (!sessions.Remove(session)) return;
+        session.ReleaseSharedViewport();
         _ = gpu?.ReleaseDocument(session.GpuResources);
         if (sessions.Count == 0)
         {
@@ -1068,6 +1089,7 @@ public partial class MainWindow : Window
         if (active?.Engine.Current is not { } doc)
         {
             canvas.Frame = null;
+            canvas.SharedFrame = null;
             canvas.ImageWidth = canvas.ImageHeight = 0;
             canvas.InvalidateVisual();
             return;
@@ -1125,7 +1147,8 @@ public partial class MainWindow : Window
                 var vectorLayer = session.VectorMaskOnly && session.VectorMaskTarget is { } vectorId
                     ? target.AllLayers().FirstOrDefault(layer => layer.Id == vectorId && layer.VectorMask is not null) : null;
                 bool cached = !isPreview && maskLayer is null && vectorLayer is null && channel is null && session.Rendered is { } prior &&
-                    SameComposite(target, prior);
+                    SameComposite(target, prior) && (session.Frame is not null ||
+                        ReferenceEquals(session.SharedFrameDocument, prior) && StrokeTone(tool) == TonalStroke.None);
                 var diagnostics = renderer.Diagnostics;
                 long requestedAt = diagnostics is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
                 diagnostics?.Count(cached ? "Document frame cache hit" : "Document frame cache miss");
@@ -1137,7 +1160,9 @@ public partial class MainWindow : Window
                     cached ? null : SkiaRenderer.GpuIneligibilityReason(target);
                 var accelerator = !cached && fallback is null ? gpu ??= new WindowsGpuCompositor(preferences.GpuTextureCacheMiB, preferences.GpuResourceCacheMiB,
                     new GpuEffectOptions(preferences.CpuOnlyGpuEffects, preferences.CpuOnlyOuterGlow, preferences.ApproximateGpuEffects)) : null;
-                var frame = cached ? (Pixels: session.Composite!, Frame: session.Frame!, Backend: session.RenderBackend) : await Task.Run(() =>
+                bool shareViewport = !session.SharedViewportUnavailable && StrokeTone(tool) == TonalStroke.None &&
+                    System.Windows.Media.RenderCapability.Tier > 0;
+                var frame = cached ? new ViewportRender(session.Composite, session.Frame, session.RenderBackend) : await Task.Run(() =>
                 {
                     if (shift is { } offset && snapshot.Selection is { } area && targetId is not null &&
                         snapshot.AllLayers().FirstOrDefault(layer => layer.Id == targetId) is { Pixels: not null } layer)
@@ -1150,8 +1175,19 @@ public partial class MainWindow : Window
                         if (session.MaskOnly is { } editMask)
                             maskLayer = target.AllLayers().FirstOrDefault(layer => layer.Id == editMask && layer.Mask is not null);
                     }
-                    var (accelerated, backend) = accelerator?.TryComposite(renderer, target, session.GpuResources) ??
-                        (null, gpuRequested ? $"CPU · {fallback}" : session.CpuPreview ? "CPU · document preview override" : "CPU");
+                    var gpuFrame = accelerator?.TryRender(renderer, target, session.GpuResources, shareViewport);
+                    if (gpuFrame?.Shared is { } shared)
+                    {
+                        try
+                        {
+                            return new ViewportRender(null, null, gpuFrame.Backend, shared,
+                                gpuFrame.Thumbnail is { } thumbnail ? EditorCanvas.Bitmap(thumbnail) : null);
+                        }
+                        catch { shared.Dispose(); throw; }
+                    }
+                    var accelerated = gpuFrame?.Pixels;
+                    var backend = gpuFrame?.Backend ??
+                        (gpuRequested ? $"CPU · {fallback}" : session.CpuPreview ? "CPU · document preview override" : "CPU");
                     var dirty = accelerated is null && maskLayer is null && vectorLayer is null && channel is null &&
                         session.RenderBackend?.StartsWith("CPU", StringComparison.Ordinal) == true &&
                         session.Rendered is { } rendered && session.Composite is { } oldFrame
@@ -1159,19 +1195,65 @@ public partial class MainWindow : Window
                     var pixels = accelerated ?? dirty ?? (vectorLayer is not null ? renderer.VectorMaskView(target, vectorLayer) :
                         maskLayer is not null ? renderer.MaskView(target, maskLayer) : RenderChannel(target, channel, selectedLayer));
                     using var conversion = diagnostics?.Measure("Viewport bitmap conversion (CPU)");
-                    return (Pixels: pixels, Frame: EditorCanvas.Bitmap(pixels), Backend: dirty is null ? (string?)backend : "CPU · dirty region");
+                    return new ViewportRender(pixels, EditorCanvas.Bitmap(pixels), dirty is null ? backend : "CPU · dirty region");
                 });
                 bool currentStroke = paintId is not null && ReferenceEquals(paintId, paintGesture);
                 bool currentMove = move is not null && gesture == "Move" &&
                     ReferenceEquals(move, moveOriginal) && targetId == moveId;
                 bool currentText = textDraft is not null && textEdit?.Draft is not null && preview is null;
-                if (version != renderVersion && !currentStroke && !currentMove && !currentText ||
+                if (version != renderVersion && (frame.Shared is not null || !currentStroke && !currentMove && !currentText) ||
                     gpuRequested != (preferences.ExperimentalGpu && !session.CpuPreview) ||
                     (accelerator is not null && !ReferenceEquals(accelerator, gpu)) || !ReferenceEquals(active, session) ||
                     !ReferenceEquals(snapshot, session.Engine.Current) || !ReferenceEquals(textEdit, editingText))
                 {
+                    frame.Shared?.Dispose();
                     diagnostics?.Count("Obsolete render result");
                     continue;
+                }
+                if (frame.Shared is { } shared)
+                {
+                    if (session.SharedViewport is null)
+                    {
+                        session.SharedViewport = new SharedViewportImage();
+                        session.SharedViewport.Image.IsFrontBufferAvailableChanged += (_, _) =>
+                        {
+                            if (session.SharedViewport?.Image.IsFrontBufferAvailable != false) return;
+                            Dispatcher.BeginInvoke(() =>
+                            {
+                                if (session.SharedViewport?.Image.IsFrontBufferAvailable != false) return;
+                                session.ReleaseSharedViewport();
+                                session.SharedViewportUnavailable = true;
+                                session.Rendered = null;
+                                renderer.Diagnostics?.Count("WPF shared viewport front buffer loss");
+                                if (ReferenceEquals(active, session)) UpdateCanvas();
+                            });
+                        };
+                    }
+                    var viewport = session.SharedViewport;
+                    bool attached;
+                    try
+                    {
+                        using var attach = diagnostics?.Measure("WPF shared viewport attachment (CPU)");
+                        attached = viewport.Attach(shared, target.Width, target.Height);
+                    }
+                    catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)
+                    { attached = false; }
+                    if (!attached)
+                    {
+                        session.ReleaseSharedViewport();
+                        shared.Dispose();
+                        session.SharedViewportUnavailable = true;
+                        diagnostics?.Count("WPF shared viewport attachment fallback");
+                        renderVersion++;
+                        continue;
+                    }
+                    session.View.SharedFrame = viewport.Image;
+                    session.SharedFrameDocument = target;
+                    session.NavigationThumbnail = frame.Thumbnail ?? session.NavigationThumbnail;
+                }
+                else if (frame.Bitmap is not null)
+                {
+                    session.ReleaseSharedViewport();
                 }
                 if (frame.Backend is { } measuredBackend)
                 {
@@ -1183,10 +1265,10 @@ public partial class MainWindow : Window
                     session.Rendered = snapshot;
                     session.RenderBackend = frame.Backend;
                     session.Composite = frame.Pixels;
-                    session.Frame = frame.Frame;
+                    session.Frame = frame.Bitmap;
                 }
                 if (frame.Backend is { } backend) GpuStatus.Content = backend;
-                session.View.Frame = frame.Frame;
+                session.View.Frame = frame.Bitmap;
                 if (textEdit is not null) textEdit.DisplayedCommand = textCommand;
                 if (!isPreview)
                 {

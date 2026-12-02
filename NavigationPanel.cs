@@ -101,7 +101,7 @@ public partial class MainWindow
 
     private void RefreshNavigation()
     {
-        navigation.Image = active?.View.Frame;
+        navigation.Image = active?.View.Frame ?? active?.NavigationThumbnail;
         updatingNavigation = true;
         navigationZoom.IsEnabled = navigationSlider.IsEnabled = active is not null;
         if (active is not null)

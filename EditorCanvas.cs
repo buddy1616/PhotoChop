@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Interop;
 using System.Windows.Media.Imaging;
 using Chop.Core;
 using Chop.Rendering;
@@ -37,6 +38,7 @@ internal sealed class EditorCanvas : FrameworkElement
     private static readonly Pen selectionLight = Frozen(new Pen(Brushes.White, 3));
     private static readonly Pen selectionDark = Frozen(new Pen(Brushes.Black, 2) { DashStyle = DashStyles.Dash });
     public BitmapSource? Frame { get; set; }
+    public D3DImage? SharedFrame { get; set; }
     internal sealed class TextOverlay(string layerId, BitmapSource image, Matrix placement, double opacity)
     {
         public string LayerId { get; } = layerId;
@@ -118,12 +120,38 @@ internal sealed class EditorCanvas : FrameworkElement
         if (Renderer?.Diagnostics is not { } collector) return;
         inputCollector = collector;
         inputAt = Stopwatch.GetTimestamp();
+        presentationInputAt = inputAt;
     }
 
     public void MarkRenderedFrame(RenderDiagnostics? collector, long requestedAt)
     {
         frameCollector = collector;
         frameRequestedAt = requestedAt;
+        if (collector is not null && SharedFrame is not null && !presentationQueued)
+        {
+            presentationQueued = true;
+            CompositionTarget.Rendering += MeasureSharedPresentation;
+        }
+        presentationCollector = SharedFrame is null ? null : collector;
+        presentationRequestedAt = requestedAt;
+    }
+
+    private RenderDiagnostics? presentationCollector;
+    private bool presentationQueued;
+    private long presentationRequestedAt, presentationInputAt;
+
+    private void MeasureSharedPresentation(object? sender, EventArgs args)
+    {
+        CompositionTarget.Rendering -= MeasureSharedPresentation;
+        presentationQueued = false;
+        if (IsVisible && SharedFrame is not null && presentationCollector is { } collector)
+        {
+            collector.RecordElapsed("GPU request to WPF composition callback", presentationRequestedAt);
+            collector.RecordElapsed("Input to shared viewport composition callback", presentationInputAt);
+            collector.Count("GPU shared viewport WPF composition callbacks");
+        }
+        presentationInputAt = 0;
+        presentationCollector = null;
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -144,7 +172,7 @@ internal sealed class EditorCanvas : FrameworkElement
         var imageArea = new Rect(Offset.X, Offset.Y, ImageWidth * Zoom, ImageHeight * Zoom);
         dc.DrawRectangle(checker, border, imageArea);
         dc.PushClip(new RectangleGeometry(imageArea));
-        if ((TonalFrame ?? MovingText?.Underlay ?? Frame) is { } frame) dc.DrawImage(frame, imageArea);
+        if (((ImageSource?)(TonalFrame ?? MovingText?.Underlay ?? Frame) ?? SharedFrame) is { } frame) dc.DrawImage(frame, imageArea);
         if (TonalFrame is null && MovingText is { } moving && (moving.ShowAtOrigin || moving.Underlay is not null || moving.Delta.LengthSquared > 0))
         {
             var matrix = moving.Placement;

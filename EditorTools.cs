@@ -648,11 +648,12 @@ public partial class MainWindow
 
     private void Sample(Point point)
     {
-        if (active?.Composite is not { } pixels || active.Rendered != active.Engine.Current) return;
+        if (active is not { } session || session.Engine.Current is not { } doc || session.Rendered != doc) return;
         int x = (int)Math.Floor(point.X), y = (int)Math.Floor(point.Y);
-        if (x < 0 || x >= pixels.Width || y < 0 || y >= pixels.Height) return;
-        int i = (y * pixels.Width + x) * 4;
-        var bytes = pixels.Rgba;
+        if (x < 0 || x >= doc.Width || y < 0 || y >= doc.Height) return;
+        var sampled = session.SharedFrameDocument is { } shared ? gpu?.ReadViewportPixel(shared, session.GpuResources, x, y) : null;
+        var bytes = (sampled ?? session.Composite ?? renderer.Composite(doc)).Rgba;
+        int i = sampled is null ? (y * doc.Width + x) * 4 : 0;
         foreground = $"#{bytes[i + 3]:X2}{bytes[i]:X2}{bytes[i + 1]:X2}{bytes[i + 2]:X2}";
         RefreshTools();
     }
@@ -722,7 +723,13 @@ public partial class MainWindow
         CancelTransform();
         CancelPathEditing();
         CancelGesture();
+        bool changedTonalPreview = (StrokeTone(tool) == TonalStroke.None) != (StrokeTone(name) == TonalStroke.None);
         tool = name;
+        if (changedTonalPreview && preferences.ExperimentalGpu && active is { } previewSession)
+        {
+            previewSession.Rendered = null;
+            UpdateCanvas();
+        }
         if (active?.VectorMaskTarget is not null && name is not ("Pen" or "Path Select")) FinishVectorMaskEditing();
         foreach (var session in sessions)
         {
