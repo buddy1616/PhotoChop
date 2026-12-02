@@ -210,7 +210,9 @@ public sealed class EditorTests : IDisposable
         Assert.True(SkiaRenderer.CanCompositeOnGpu(document));
         Assert.False(SkiaRenderer.CanCompositeOnGpu(document with { Width = 600 }));
         Assert.False(SkiaRenderer.CanCompositeOnGpu(document with { Layers = [first] }));
-        Assert.False(SkiaRenderer.CanCompositeOnGpu(document with { Layers = [first, second with { Clipped = true }] }));
+        Assert.True(SkiaRenderer.CanCompositeOnGpu(document with { Layers = [first, second with { Clipped = true }] }));
+        Assert.False(SkiaRenderer.CanCompositeOnGpu(document with { Layers = [first, second with { Clipped = true }],
+            Color = new(ChannelColorMode.Rgb, ChannelDepth.Bit16) }));
         Assert.False(SkiaRenderer.CanCompositeOnGpu(document with { Layers = [group,
             new Layer("effect", "Adjustment", LayerKind.Effect)] }));
         Assert.False(SkiaRenderer.CanCompositeOnGpu(document with { Layers = [group with

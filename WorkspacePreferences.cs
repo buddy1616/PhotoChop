@@ -89,7 +89,8 @@ public partial class MainWindow
             (EffectKind.DropShadow, "Drop Shadow"),
             (EffectKind.GaussianBlur, "Gaussian Blur"),
             (EffectKind.InnerShadow, "Inner Shadow"),
-            (EffectKind.Glow, "Inner Glow")
+            (EffectKind.Glow, "Inner Glow"),
+            (EffectKind.BevelEmboss, "Bevel and Emboss")
         ];
         var switches = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
         gpuEffects.Children.Add(switches);

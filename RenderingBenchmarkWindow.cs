@@ -135,7 +135,8 @@ public partial class MainWindow
                             double command = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                             start = Stopwatch.GetTimestamp();
                             var (accelerated, backend) = tryGpu
-                                ? SkiaRenderer.GpuIneligibilityReason(target) is { } reason
+                                ? scenario.ForceCpu ? ((Pixels?)null, "CPU · historical benchmark route") :
+                                    SkiaRenderer.GpuIneligibilityReason(target) is { } reason
                                     ? ((Pixels?)null, $"CPU · {reason}") : gpuBenchmark!.TryComposite(benchmarkRenderer, target, gpuResources)
                                 : ((Pixels?)null, "CPU");
                             var pixels = accelerated ?? benchmarkRenderer.Composite(target);
