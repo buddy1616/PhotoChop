@@ -34,7 +34,7 @@ public sealed partial class SkiaRenderer
         var precision = PixelBuffer.Settings(source);
         var gradient = effect.Stops is { Length: > 0 } stops ? GradientRamp.Sampler(stops) : null;
         var texture = effect.Texture;
-        Pixels? tile = texture?.Png is { } png ? DecodePng(png) : null;
+        Pixels? tile = texture?.Png is { } png ? ReadPatternTile(png) : null;
         if (tile is { Width: > 1024 } or { Height: > 1024 })
             throw new InvalidDataException("Texture dimensions cannot exceed 1024 pixels per side.");
         PixelValue Texel(int x, int y)

@@ -22,6 +22,8 @@ public partial class MainWindow
         public Layer? Layer { get; } = layer;
         public TextWarp? Warp { get; set; } = text.Warp;
         public double Width { get; set; } = text.Width;
+        public double Height { get; set; } = text.Height;
+        public PointD[][]? Shape { get; } = text.Shape;
         public bool Modified { get; set; }
         public bool LivePreview { get; set; } = true;
         public DispatcherTimer Timer { get; } = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(85) };
@@ -29,6 +31,7 @@ public partial class MainWindow
         public Document? DraftSource { get; set; }
         public Command? DraftCommand { get; set; }
         public Command? DisplayedCommand { get; set; }
+        public int OutlineVersion { get; set; }
     }
 
     private TextEditSession? editingText;
@@ -47,7 +50,7 @@ public partial class MainWindow
 
         CharacterStyle style = layer is null ? textDefaults :
             new(layer.Font, layer.Size, layer.Color);
-        var rich = layer?.Typography ?? RichText.FromPlain(layer?.Text ?? "", style,
+        var rich = layer?.Typography ?? create?.Typography ?? RichText.FromPlain(layer?.Text ?? "", style,
             layer is { TextBend: not 0 } ? new(TextWarpStyle.Arc, layer.TextBend) : null);
         var flow = new FlowDocument { PagePadding = new Thickness(0), FontFamily = new FontFamily(ResolveEditorFamily(style.Font)),
             FontSize = style.Size, Foreground = Ink(style.Color), TextAlignment = TextAlignment.Left };
@@ -69,7 +72,7 @@ public partial class MainWindow
         var window = new Window
         {
             Owner = EditorOwner, Title = layer is null ? "New Text Layer" : $"Edit Text · {layer.Name}",
-            Width = 450, Height = 250, MinWidth = 300, MinHeight = 175,
+            Width = 730, Height = 380, MinWidth = 590, MinHeight = 230,
             ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         if (active.View.MovingText is not null) ClearTextMovePreview(active);
@@ -91,6 +94,21 @@ public partial class MainWindow
             DockPanel.SetDock(button, System.Windows.Controls.Dock.Right);
             actions.Children.Add(button);
         }
+        var formatting = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+        AddTypographyTools(formatting);
+        formatting.Children.Add(Button("Layer Effects…", () =>
+        {
+            string? id = edit.Layer?.Id ?? edit.Create?.Id;
+            FinishTextEdit();
+            if (id is not null && ActiveLayer()?.Id == id) Rename(returnToText: true);
+        }, "Apply the text edit and open Layer Properties"));
+        DockPanel.SetDock(formatting, System.Windows.Controls.Dock.Top);
+        layout.Children.Add(formatting);
+        var typography = new TabControl { Width = 270, Margin = new Thickness(8, 0, 0, 0) };
+        typography.Items.Add(new TabItem { Header = "Character", Content = BuildCharacterTypography() });
+        typography.Items.Add(new TabItem { Header = "Paragraph", Content = BuildParagraphTypography() });
+        DockPanel.SetDock(typography, System.Windows.Controls.Dock.Right);
+        layout.Children.Add(typography);
         layout.Children.Add(editor);
         window.Content = layout;
         window.Closed += (_, _) =>
@@ -106,6 +124,7 @@ public partial class MainWindow
             else if (e.Key == Key.Enter && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
             { e.Handled = true; FinishTextEdit(); }
         };
+        SetTextEditOutline(edit, doc, rich);
         RefreshTools();
         window.Show();
         editor.Focus();
@@ -142,6 +161,38 @@ public partial class MainWindow
         if (edit.LivePreview && !edit.Timer.IsEnabled) edit.Timer.Start();
     }
 
+    private async void SetTextEditOutline(TextEditSession edit, Document original, RichText rich)
+    {
+        int version = ++edit.OutlineVersion;
+        var target = edit.Draft ?? original;
+        string? id = edit.Create?.Id ?? edit.Layer?.Id;
+        var layer = target.AllLayers().FirstOrDefault(item => item.Id == id);
+        PointD[][] outline = [];
+        if (layer is not null)
+        {
+            if (edit.Draft is null && rich is { Width: > 0, Height: > 0 })
+                layer = layer with { Typography = rich };
+            try
+            {
+                outline = layer.Pixels is null && layer.Typography is not { Width: > 0, Height: > 0 }
+                    ? await Task.Run(() => renderer.TextEditOutline(target, layer))
+                    : renderer.TextEditOutline(target, layer);
+            }
+            catch (Exception error) when (error is InvalidDataException or InvalidOperationException or OverflowException)
+            {
+                System.Diagnostics.Debug.WriteLine(error.Message);
+            }
+        }
+        else if (edit.Create is { CanvasAlignedText: true, Transform: { } position } && rich.Width > 0 && rich.Height > 0)
+        {
+            outline = (rich.Shape ?? SkiaRenderer.TextRectangle(rich.Width, rich.Height)).Select(ring =>
+                ring.Select(point => new PointD(point.X + position.X, point.Y + position.Y)).ToArray()).ToArray();
+        }
+        if (!ReferenceEquals(editingText, edit) || edit.OutlineVersion != version) return;
+        edit.Session.View.TextEditOutline = outline;
+        edit.Session.View.InvalidateVisual();
+    }
+
     private void RefreshTextPreview(TextEditSession edit, TextWarp? temporaryWarp = null)
     {
         edit.Timer.Stop();
@@ -163,6 +214,7 @@ public partial class MainWindow
             }
             catch (InvalidDataException error) { Say(error.Message); }
         }
+        SetTextEditOutline(edit, source, text);
         UpdateCanvas();
     }
 
@@ -173,6 +225,8 @@ public partial class MainWindow
             ? TextEditCommand(edit, ReadRichText(edit), textDefaults) : null;
         edit.Timer.Stop();
         editingText = null;
+        edit.Session.View.TextEditOutline = null;
+        edit.Session.View.InvalidateVisual();
         syncTypographyToolbar = null;
         if (!windowClosed) edit.Window.Close();
         if (command is not null)
@@ -253,7 +307,7 @@ public partial class MainWindow
             }
             AddParagraph();
         }
-        return new(paragraphs.Count == 0 ? [new([], new())] : paragraphs.ToArray(), edit.Warp, edit.Width);
+        return new(paragraphs.Count == 0 ? [new([], new())] : paragraphs.ToArray(), edit.Warp, edit.Width, edit.Height, edit.Shape);
     }
 
     private CharacterStyle CurrentTextStyle()
@@ -267,12 +321,22 @@ public partial class MainWindow
         return textDefaults;
     }
 
-    private void SetTextProperty(DependencyProperty property, object value, Func<CharacterStyle, CharacterStyle> update)
+    private void SetTextProperty(DependencyProperty property, object value, Func<CharacterStyle, CharacterStyle> update,
+        bool applyToAllWhenNoSelection = false)
     {
         textDefaults = update(textDefaults);
         if (editingText is not { } edit) return;
-        if (!edit.Editor.Selection.IsEmpty) SetCustomTextStyle(update);
-        else edit.Editor.Selection.ApplyPropertyValue(property, value);
+        var editor = edit.Editor;
+        if (!editor.Selection.IsEmpty) SetCustomTextStyle(update);
+        else if (applyToAllWhenNoSelection && new TextRange(editor.Document.ContentStart, editor.Document.ContentEnd).Text.TrimEnd('\r', '\n').Length > 0)
+        {
+            int offset = editor.Document.ContentStart.GetOffsetToPosition(editor.CaretPosition);
+            editor.SelectAll();
+            SetCustomTextStyle(update);
+            var caret = editor.Document.ContentStart.GetPositionAtOffset(offset) ?? editor.Document.ContentEnd;
+            editor.Selection.Select(caret, caret);
+        }
+        else editor.Selection.ApplyPropertyValue(property, value);
         TextEditChanged(edit);
     }
 

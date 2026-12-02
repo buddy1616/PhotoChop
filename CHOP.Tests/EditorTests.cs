@@ -25,6 +25,16 @@ public sealed class EditorTests : IDisposable
     private byte[] Composite(CommandEngine engine) => renderer.Composite(engine.Current!).Rgba;
 
     [Fact]
+    public void BannerDimensionsAreAcceptedAndCanvasLimitsStillApply()
+    {
+        var engine = NewEngine(17008, 8504);
+        Assert.Equal(17008, engine.Current!.Width);
+        Assert.Equal(8504, engine.Current.Height);
+        Assert.Throws<InvalidDataException>(() => Format.Dimensions(Format.MaxDimension + 1, 1));
+        Assert.Throws<InvalidDataException>(() => Format.Dimensions(Format.MaxDimension, Format.MaxDimension));
+    }
+
+    [Fact]
     public void BreakPathRemovesAnchorWithoutJoiningItsNeighbors()
     {
         var engine = NewEngine();
@@ -79,6 +89,23 @@ public sealed class EditorTests : IDisposable
         var reopened = ProjectFile.Open(path);
         Assert.Equal(overlay, Assert.Single(Assert.Single(reopened.Layers).Effects));
         Assert.Equal(pixels, renderer.Composite(reopened).Rgba);
+    }
+
+    [Theory]
+    [InlineData("#00000000", 0)]
+    [InlineData("#80000000", 128)]
+    public void ColorOverlayAlphaChangesFillWithoutRemovingTheOutsideStroke(string color, byte alpha)
+    {
+        var engine = NewEngine(18, 18);
+        Layer(engine, new("shape", "Shape", LayerKind.Rectangle,
+            Transform: new(5, 5), Width: 8, Height: 8, Color: "#FFFFFFFF"));
+        engine.Execute(Command.Of("effect.add", new Effect("overlay", EffectKind.ColorOverlay, Ink: color), "shape"));
+        engine.Execute(Command.Of("effect.add", new Effect("stroke", EffectKind.Stroke, A: 3), "shape"));
+
+        var frame = renderer.Composite(engine.Current!);
+        Assert.Equal(alpha, frame.Rgba[(8 * frame.Width + 8) * 4 + 3]);
+        Assert.Equal(new byte[] { 0, 0, 0, 255 }, frame.Rgba.AsSpan((8 * frame.Width + 3) * 4, 4).ToArray());
+        Assert.Equal(0, frame.Rgba[(8 * frame.Width + 1) * 4 + 3]);
     }
 
     [Fact]
@@ -183,7 +210,9 @@ public sealed class EditorTests : IDisposable
         Assert.True(SkiaRenderer.CanCompositeOnGpu(document));
         Assert.False(SkiaRenderer.CanCompositeOnGpu(document with { Width = 600 }));
         Assert.False(SkiaRenderer.CanCompositeOnGpu(document with { Layers = [first] }));
-        Assert.False(SkiaRenderer.CanCompositeOnGpu(document with { Layers = [first, second with { Clipped = true }] }));
+        Assert.True(SkiaRenderer.CanCompositeOnGpu(document with { Layers = [first, second with { Clipped = true }] }));
+        Assert.False(SkiaRenderer.CanCompositeOnGpu(document with { Layers = [first, second with { Clipped = true }],
+            Color = new(ChannelColorMode.Rgb, ChannelDepth.Bit16) }));
         Assert.False(SkiaRenderer.CanCompositeOnGpu(document with { Layers = [group,
             new Layer("effect", "Adjustment", LayerKind.Effect)] }));
         Assert.False(SkiaRenderer.CanCompositeOnGpu(document with { Layers = [group with
@@ -865,6 +894,39 @@ public sealed class EditorTests : IDisposable
         engine.Execute(Command.Of("layer.importPng", new ImportArgs("art", "Artwork", renderer.EncodePng(line))));
         engine.Execute(Command.Of("layer.bucket", new BucketArgs(new(0, 0), "#FF00FF00"), "art"));
         Assert.Equal(new byte[] { 0, 255, 0, 255, 0, 255, 0, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0 }, Composite(engine));
+    }
+
+    [Fact]
+    public void BucketSealsSameColorAntialiasingOnTheInsideOfAnOutline()
+    {
+        const int size = 11;
+        var engine = NewEngine(size, size);
+        byte[] rgba = new byte[size * size * 4];
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            int radius = Math.Max(Math.Abs(x - 5), Math.Abs(y - 5));
+            byte alpha = radius switch { 1 => 80, 2 => 180, 3 => 255, 4 => 80, _ => 0 };
+            if (alpha == 0) continue;
+            new byte[] { 248, 199, 166, alpha }.CopyTo(rgba, (y * size + x) * 4);
+        }
+        var raster = new Pixels(size, size, rgba);
+        engine.Execute(Command.Of("layer.importPng", new ImportArgs("art", "Artwork", renderer.EncodePng(raster))));
+        var original = Composite(engine);
+        var document = engine.Current!;
+        var options = new BucketArgs(new(5, 5), "#FFF8C7A6", 50);
+        Assert.False(renderer.BucketRegion(document, document.Layers.Single(), options, clipToSelection: false)!.Contains(5, 4));
+        engine.Execute(Command.Of("layer.bucket", options, "art"));
+        var actual = Composite(engine);
+
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            int radius = Math.Max(Math.Abs(x - 5), Math.Abs(y - 5));
+            int offset = (y * size + x) * 4;
+            if (radius <= 3) Assert.Equal(255, actual[offset + 3]);
+            else Assert.Equal(original.AsSpan(offset, 4).ToArray(), actual.AsSpan(offset, 4).ToArray());
+        }
     }
 
     [Fact]

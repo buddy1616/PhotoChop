@@ -12,8 +12,11 @@ public sealed partial class SkiaRenderer
     {
         ImageExportFormat.Png => EncodePng(Composite(document), document.PixelsPerInch),
         ImageExportFormat.Jpeg => EncodeImage(document, SKEncodedImageFormat.Jpeg),
+        ImageExportFormat.AnimatedWebP => EncodeAnimatedWebP(document),
         ImageExportFormat.WebP => EncodeImage(document, SKEncodedImageFormat.Webp),
         ImageExportFormat.Svg => EncodeSvg(document),
+        ImageExportFormat.Ico => EncodeIco(document),
+        ImageExportFormat.Psd => EncodePsd(document),
         _ => throw new InvalidDataException("Unknown export format.")
     };
 
@@ -49,7 +52,8 @@ public sealed partial class SkiaRenderer
             Attribute("height", Number(document.Height));
             Attribute("viewBox", $"0 0 {document.Width} {document.Height}");
 
-            if (document.Floating is null && document.Color.Mode != ChannelColorMode.Grayscale && document.Layers.All(Supported))
+            if (document.Floating is null && document.Color.Mode != ChannelColorMode.Grayscale && document.Layers.All(Supported) &&
+                !document.Layers.Any(layer => layer.Children.Any(ContainsFill)))
                 foreach (var layer in document.Layers) WriteLayer(layer);
             else WriteImage(Composite(document), 0, 0);
 
@@ -75,7 +79,7 @@ public sealed partial class SkiaRenderer
             void WriteLayer(Layer layer)
             {
                 if (!layer.Visible || layer.Opacity == 0) return;
-                var matrix = ExportMatrix(layer);
+                var matrix = layer.Kind == LayerKind.Fill ? SKMatrix.Identity : ExportMatrix(layer);
                 xml.WriteStartElement("g", ns);
                 Attribute("aria-label", layer.Name);
                 Attribute("opacity", Number(layer.Opacity));
@@ -89,8 +93,9 @@ public sealed partial class SkiaRenderer
                     case LayerKind.Rectangle:
                     case LayerKind.Fill:
                         xml.WriteStartElement("rect", ns);
-                        Attribute("width", Number(layer.Width));
-                        Attribute("height", Number(layer.Height));
+                        Attribute("width", Number(layer.Kind == LayerKind.Fill ? document.Width : layer.Width));
+                        Attribute("height", Number(layer.Kind == LayerKind.Fill ? document.Height : layer.Height));
+                        if (layer.CornerRadius > 0) Attribute("rx", Number(Math.Min(layer.CornerRadius, Math.Min(layer.Width, layer.Height) / 2d)));
                         Paint("fill", layer.Color);
                         xml.WriteEndElement();
                         break;
@@ -164,10 +169,12 @@ public sealed partial class SkiaRenderer
         return layer.RasterGrid is { } grid ? SKMatrix.Concat(matrix, ToSkia(grid)) : matrix;
     }
 
+    private static bool ContainsFill(Layer layer) => layer.Kind == LayerKind.Fill || layer.Children.Any(ContainsFill);
+
     private static bool Supported(Layer layer)
     {
         if (!layer.Visible || layer.Opacity == 0) return true;
-        if (layer.FillOpacity != 1 || layer.Kind == LayerKind.Effect || layer.Clipped || ActiveVectorMask(layer.VectorMask) || (layer.Mask is not null && layer.MaskEnabled) ||
+        if (layer.Layout is not null || layer.FillOpacity != 1 || layer.Kind == LayerKind.Effect || layer.Clipped || ActiveVectorMask(layer.VectorMask) || (layer.Mask is not null && layer.MaskEnabled) ||
             (layer.TransformsEnabled ? CommandEngine.EffectiveBlend(layer) : layer.Blend) != Blend.Normal)
             return false;
         var matrix = ExportMatrix(layer);

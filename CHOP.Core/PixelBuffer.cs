@@ -112,6 +112,58 @@ public sealed class PixelBuffer
         WriteProxy(pixels, index, value);
     }
 
+    public void InvertColorRow(int first, int count)
+    {
+        var rgba = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(pixels.Rgba.AsSpan(first * 4, count * 4));
+        if (pixels.Native is { } native)
+        {
+            int components = ChannelSamples.ComponentCount(native.Settings.Mode);
+            if (native.Settings.Mode != ChannelColorMode.Rgb || native.Settings.Depth == ChannelDepth.Bit32)
+            {
+                for (int i = first; i < first + count; i++) InvertColor(i, 255);
+                return;
+            }
+            int bytes = ChannelSamples.Bytes(native.Settings.Depth);
+            for (int channel = 0; channel < components; channel++)
+                foreach (ref byte sample in native.Planes[channel].AsSpan(first * bytes, count * bytes))
+                    sample = (byte)~sample;
+        }
+
+        const uint rgb = 0x00FFFFFF;
+        var mask = new System.Numerics.Vector<uint>(rgb);
+        int length = System.Numerics.Vector<uint>.Count;
+        int offset = 0;
+        if (System.Numerics.Vector.IsHardwareAccelerated)
+            for (; offset <= rgba.Length - length; offset += length)
+                (new System.Numerics.Vector<uint>(rgba[offset..]) ^ mask).CopyTo(rgba[offset..]);
+        for (; offset < rgba.Length; offset++) rgba[offset] ^= rgb;
+    }
+
+    public void InvertColor(int index, byte coverage)
+    {
+        if (coverage == 0) return;
+        double amount = coverage / 255d;
+        if (pixels.Native is { } native)
+        {
+            int components = ChannelSamples.ComponentCount(native.Settings.Mode);
+            for (int channel = 0; channel < components; channel++)
+            {
+                var plane = native.Planes[channel];
+                float value = ChannelSamples.Read(plane, native.Settings.Depth, index);
+                ChannelSamples.Write(plane, native.Settings.Depth, index, (float)(value + (1 - 2d * value) * amount));
+            }
+            WriteProxy(pixels, index, Get(index));
+            return;
+        }
+
+        int offset = index * 4;
+        for (int channel = 0; channel < 3; channel++)
+        {
+            int value = pixels.Rgba[offset + channel];
+            pixels.Rgba[offset + channel] = (byte)Math.Round(value + (255 - 2 * value) * amount);
+        }
+    }
+
     private static void WriteProxy(Pixels pixels, int index, PixelValue value)
     {
         int offset = index * 4;
@@ -145,6 +197,23 @@ public sealed class PixelBuffer
                 int size = ChannelSamples.Bytes(native.Settings.Depth);
                 for (int i = 0; i < native.Planes.Length; i++)
                     Buffer.BlockCopy(original.Planes[i], from * size, native.Planes[i], to * size, count * size);
+            }
+            return;
+        }
+        if (source.Native is null && pixels.Native is { Settings.Mode: ChannelColorMode.Rgb, Settings.Depth: ChannelDepth.Bit16 } rgb16)
+        {
+            var rgba = source.Rgba.AsSpan(from * 4, count * 4);
+            rgba.CopyTo(pixels.Rgba.AsSpan(to * 4));
+            int offset = to * 2, length = count * 2;
+            for (int channel = 0; channel < 4; channel++)
+            {
+                var plane = rgb16.Planes[channel].AsSpan(offset, length);
+                for (int sample = 0; sample < count; sample++)
+                {
+                    // Expanding an 8-bit sample to 16 bits repeats its byte in both positions.
+                    byte value = rgba[sample * 4 + channel];
+                    plane[sample * 2] = plane[sample * 2 + 1] = value;
+                }
             }
             return;
         }
