@@ -100,6 +100,14 @@ Use **Layer → New → Layout** to plan a room or site. The group fits the canv
 
 Layout scripts use `layout.createGroup`, `layout.createObject`, `layout.update`, `layout.line`, and `layout.crop`. The layer context menu’s **Bake New Layer** uses `layer.bakeNew` to create a raster copy above the selected layers. Normal Free Transform constrains proportions by default. Hold Shift while scaling to resize each axis independently.
 
+## Puppet layers
+
+Create a **Puppet Group** from **Layer → New**. Use **Convert to Puppet Part** on an existing raster, shape, path, text, or CHOP layer to place editable artwork in the rig. Add interchangeable artwork with **Add as Puppet Artwork Variant**. Parts can be reordered in Layers independently of their joint parents.
+
+Open **Puppet Properties** on the group to switch between Rig and Pose, hide canvas handles, capture a rest pose, or manage named poses. Open a part’s properties to set its parent, adjust its pivot and attachment, set locks and rotation limits, enter transforms, or switch artwork. In Rig mode, drag a pivot to reposition it. In Pose mode, right-drag a joint to rotate it. Shift snaps to 45° increments. Left-drag translates a joint, and dragging a root translates the puppet. A released gesture creates one history entry. Overlays appear only in the editor.
+
+Scripts can use `puppet.create`, `puppet.wrap`, `puppet.reparent`, `puppet.configure`, `puppet.joint`, `puppet.addVariant`, `puppet.variant`, `puppet.pose`, and `puppet.options`. Native files preserve joints, artwork variants, and poses. Duplicating a puppet remaps its part, parent, and variant IDs. Simple raster poses can use dirty-region compositing on CPU or GPU. More complex stacks use the standard compositor.
+
 ## Interactive Move and Transform
 
 Whole-layer dragging reuses a cached ghost and moves raster content on mouse-up. Further brush strokes can extend the raster into the uncovered canvas. Layer Properties still controls non-destructive positioning. An eligible floating selection on a topmost normal raster layer uses a cached cutout and underlay. Repeated drags reuse the same source. Final raster changes occur when the floating selection is committed. Layers with blend, mask, effects, clipping, or color dependencies use the composited preview.

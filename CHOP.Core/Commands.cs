@@ -348,6 +348,15 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layers.move" => "Move Layers",
         "layers.delete" => "Delete Layers",
         "layers.duplicate" => "Duplicate Layers",
+        "puppet.create" => "Create Puppet Group",
+        "puppet.wrap" => "Create Puppet Part",
+        "puppet.joint" => "Transform Puppet Joint",
+        "puppet.configure" => "Configure Puppet Joint",
+        "puppet.reparent" => "Reparent Puppet Joint",
+        "puppet.pose" => "Manage Puppet Pose",
+        "puppet.variant" => "Switch Puppet Artwork",
+        "puppet.addVariant" => "Add Puppet Artwork",
+        "puppet.options" => "Set Puppet Mode",
         "layer.mergeDown" => "Merge Down",
         "guide.set" => $"Set {command.Read<Guide>().Axis.ToString().ToLowerInvariant()} guide",
         "guide.remove" => "Remove guide",
@@ -590,14 +599,17 @@ public sealed class CommandEngine(IRasterBackend backend)
             ?? throw new InvalidDataException("The target layer does not exist.");
         Document With(Layer[] value)
         {
-            Layer Normalize(Layer layer, bool inLayout)
+            Layer Normalize(Layer layer, bool inLayout, bool inPuppet = false)
             {
                 if (layer.IsLayoutObject != inLayout)
                     throw new InvalidDataException("Layout objects must stay inside a layout group.");
+                if ((layer.PuppetPart is not null) != inPuppet)
+                    throw new InvalidDataException("Puppet parts must stay directly inside a puppet group.");
+                if (layer.Puppet is not null) layer = PuppetRig.Synchronize(layer);
                 var layout = layer.IsLayoutObject && layer.Layout!.Label != layer.Name
                     ? layer.Layout with { Label = layer.Name } : layer.Layout;
                 var pixels = layer.Pixels is { } source ? PixelBuffer.Convert(source, doc.Color) : null;
-                var children = layer.Children.Select(child => Normalize(child, layer.IsLayoutGroup)).ToArray();
+                var children = layer.Children.Select(child => Normalize(child, layer.IsLayoutGroup, layer.Puppet is not null)).ToArray();
                 if (ReferenceEquals(pixels, layer.Pixels) && ReferenceEquals(layout, layer.Layout) && children.SequenceEqual(layer.Children, ReferenceEqualityComparer.Instance))
                     return layer;
                 return layer with { Pixels = pixels, Children = children, Layout = layout };
@@ -699,6 +711,8 @@ public sealed class CommandEngine(IRasterBackend backend)
         {
             var layer = Wanted();
             EnsureEditable(layers, layer.Id);
+            if (layer.PuppetPart is not null)
+                throw new InvalidDataException("Edit the part’s local transform in Puppet Properties.");
             if (layer.Kind is LayerKind.Effect or LayerKind.Fill) throw new InvalidDataException("This layer type does not have transforms.");
             if (transform == Projective.Identity) return doc;
             if (layer.IsLayoutGroup)
@@ -727,7 +741,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 CheckTransform(result);
                 return Edit(item => LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, item.Id)), item, result));
             }
-            if (layer.Layout is null && layer.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } area)
+            if (layer.Layout is null && layer.Puppet is null && layer.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } area)
                 return TransformSelected(doc, layer, area, transform);
             var local = backend.ToParentSpace(doc, layer, transform);
             var combined = (layer.Transform.Warp ?? Projective.Identity).Then(local);
@@ -943,6 +957,144 @@ public sealed class CommandEngine(IRasterBackend backend)
                     result = Insert(result, conversionGroup, beforePath, extracted);
                 }
                 return ReferenceEquals(result, layers) ? doc : With(result);
+            case "puppet.create":
+            {
+                var args = command.Read<PuppetCreate>();
+                NewId(args.Id);
+                CheckParent(args.Parent);
+                return With(Insert(layers, args.Parent, null, new Layer(args.Id, Name(args.Name), LayerKind.Group) { Puppet = new() }));
+            }
+            case "puppet.wrap":
+            {
+                var args = command.Read<PuppetWrap>();
+                var art = Wanted();
+                NewId(args.Id);
+                EnsureEditable(layers, art.Id);
+                EnsureEditable(layers, args.GroupId);
+                var rigGroup = doc.AllLayers().FirstOrDefault(item => item.Id == args.GroupId && item.Puppet is not null)
+                    ?? throw new InvalidDataException("Select a puppet group.");
+                if (art.Kind is LayerKind.Group or LayerKind.Fill or LayerKind.Effect || art.Layout is not null)
+                    throw new InvalidDataException("Select raster, shape, path, text, or CHOP artwork.");
+                var previousParent = backend.ParentCoordinates(doc, art);
+                var part = new Layer(args.Id, Name(args.Name ?? art.Name), LayerKind.Group)
+                {
+                    PuppetPart = new(ActiveVariant: art.Id), Children = [art with { Visible = true }],
+                    Visible = art.Visible, PassThrough = true
+                };
+                var staged = Update(Remove(layers, art.Id), rigGroup.Id, item => item with { Children = [.. item.Children, part] });
+                var groupInverse = backend.ParentCoordinates(doc with { Layers = staged }, part).Inverse();
+                var pivot = args.CanvasPivot is { } point ? groupInverse.Map(point.X, point.Y) : default;
+                return With(Update(staged, part.Id, item => item with
+                {
+                    PuppetPart = item.PuppetPart! with
+                    {
+                        Binding = previousParent.Then(groupInverse),
+                        Pivot = new(pivot.X, pivot.Y), Attachment = new(pivot.X, pivot.Y)
+                    }
+                }));
+            }
+            case "puppet.variant":
+            {
+                var part = Wanted();
+                EnsureEditable(layers, part.Id);
+                var artworkId = command.Read<string>();
+                if (part.PuppetPart is not { } joint || !part.Children.Any(item => item.Id == artworkId))
+                    throw new InvalidDataException("Choose artwork from this puppet part.");
+                return Edit(item => item with { PuppetPart = joint with { ActiveVariant = artworkId } });
+            }
+            case "puppet.addVariant":
+            {
+                var part = Wanted();
+                EnsureEditable(layers, part.Id);
+                var artworkId = command.Read<string>();
+                var art = doc.AllLayers().FirstOrDefault(item => item.Id == artworkId);
+                if (part.PuppetPart is not { } joint || art is null ||
+                    art.Kind is LayerKind.Group or LayerKind.Fill or LayerKind.Effect || art.Layout is not null || part.Children.Any(item => item.Id == artworkId))
+                    throw new InvalidDataException("Choose artwork for this puppet part.");
+                EnsureEditable(layers, art.Id);
+                return With(Update(Remove(layers, art.Id), part.Id, item => item with
+                {
+                    Children = [.. item.Children, art], PuppetPart = joint with { ActiveVariant = art.Id }
+                }));
+            }
+            case "puppet.options":
+            {
+                var rigOptions = command.Read<PuppetOptions>();
+                if (!Enum.IsDefined(rigOptions.Mode)) throw new InvalidDataException("Unknown puppet mode.");
+                return Edit(item => item.Puppet is { } rigGroup ? item with { Puppet = rigGroup with
+                { Mode = rigOptions.Mode, ShowRig = rigOptions.ShowRig } } : throw new InvalidDataException("Select a puppet group."));
+            }
+            case "puppet.joint":
+            case "puppet.configure":
+            case "puppet.reparent":
+            {
+                var layer = Wanted();
+                EnsureEditable(layers, layer.Id);
+                var part = layer.PuppetPart ?? throw new InvalidDataException("Select a puppet part.");
+                var rigGroup = doc.AllLayers().Single(item => item.Puppet is not null && item.Children.Any(child => child.Id == layer.Id));
+                var next = part;
+                if (command.Name == "puppet.joint")
+                    next = part with { Local = PuppetRig.Constrain(part, command.Read<PuppetJoint>(), honorLocks: true) };
+                else if (command.Name == "puppet.configure")
+                {
+                    var args = command.Read<PuppetPart>();
+                    next = part with { Pivot = args.Pivot, Attachment = args.Attachment, Minimum = args.Minimum, Maximum = args.Maximum,
+                        LockPosition = args.LockPosition, LockRotation = args.LockRotation, LockScale = args.LockScale };
+                    PuppetRig.Validate(next);
+                    // Change pivot coordinates without moving the existing artwork.
+                    var before = part.Joint.Matrix(part.Pivot, part.Attachment);
+                    var after = next.Joint.Matrix(next.Pivot, part.Attachment);
+                    var compensation = after.Map(part.Pivot.X, part.Pivot.Y);
+                    var previous = before.Map(part.Pivot.X, part.Pivot.Y);
+                    next = next with { Local = PuppetRig.Constrain(next, next.Joint with { Position = new(
+                        next.Joint.Position.X + previous.X - compensation.X,
+                        next.Joint.Position.Y + previous.Y - compensation.Y) }, honorLocks: false) };
+                }
+                else
+                {
+                    var parent = command.Read<PuppetReparent>().ParentId;
+                    var matrices = PuppetRig.Matrices(rigGroup);
+                    if (parent is not null && !matrices.ContainsKey(parent))
+                        throw new InvalidDataException("The parent joint must belong to the same puppet.");
+                    next = PuppetRig.Rebind(part, parent, matrices[layer.Id],
+                        parent is null ? Projective.Identity : matrices[parent]);
+                }
+                return Edit(item => item with { PuppetPart = next });
+            }
+            case "puppet.pose":
+            {
+                var args = command.Read<PuppetPoseAction>();
+                return Edit(item =>
+                {
+                    var rigGroup = item.Puppet ?? throw new InvalidDataException("Select a puppet group.");
+                    var poses = new Dictionary<string, PuppetPose>(rigGroup.Poses ?? [], StringComparer.OrdinalIgnoreCase);
+                    string name = args.Name ?? "";
+                    if (args.Action == "setRest") return item with { Puppet = rigGroup with { Rest = PuppetRig.Capture(item) } };
+                    if (args.Action == "reset")
+                    {
+                        var rest = rigGroup.Rest ?? new PuppetPose(item.Children.Select(part =>
+                            new PuppetPosePart(part.Id, new(), part.Children.FirstOrDefault()?.Id, true, 1)).ToArray());
+                        return PuppetRig.Restore(item, rest, args.PartId);
+                    }
+                    if (args.Action == "save") poses[Name(name)] = PuppetRig.Capture(item);
+                    else
+                    {
+                        if (!poses.TryGetValue(name, out var pose)) throw new InvalidDataException("Choose a saved pose.");
+                        switch (args.Action)
+                        {
+                            case "recall": return PuppetRig.Restore(item, pose, null);
+                            case "delete": poses.Remove(name); break;
+                            case "duplicate":
+                            case "rename":
+                                if (!poses.TryAdd(Name(args.Destination ?? ""), pose)) throw new InvalidDataException("That pose name is already used.");
+                                if (args.Action == "rename") poses.Remove(name);
+                                break;
+                            default: throw new InvalidDataException("Unknown pose action.");
+                        }
+                    }
+                    return item with { Puppet = rigGroup with { Poses = poses } };
+                });
+            }
             case "layout.createGroup":
             case "layout.createObject":
                 var layout = command.Read<LayoutLayerArgs>();
@@ -1119,19 +1271,34 @@ public sealed class CommandEngine(IRasterBackend backend)
             case "layer.delete":
                 var deleted = Wanted();
                 RequireEditableSubtree(layers, [deleted]);
-                return With(Remove(layers, deleted.Id));
+                var retained = Remove(layers, deleted.Id);
+                var owner = doc.AllLayers().FirstOrDefault(item => item.Children.Any(child => child.Id == deleted.Id));
+                if (deleted.PuppetPart is { } removedJoint && owner?.Puppet is not null)
+                {
+                    var matrices = PuppetRig.Matrices(owner);
+                    var parent = removedJoint.ParentId is { } jointParentId ? matrices[jointParentId] : Projective.Identity;
+                    retained = Update(retained, owner.Id, item => item with { Children = item.Children.Select(child =>
+                        child.PuppetPart is { } joint && joint.ParentId == deleted.Id ? child with
+                        { PuppetPart = PuppetRig.Rebind(joint, removedJoint.ParentId, matrices[child.Id], parent) } : child).ToArray() });
+                }
+                else if (owner?.PuppetPart is { } ownerJoint && ownerJoint.ActiveVariant == deleted.Id)
+                    retained = Update(retained, owner.Id, item => item with
+                    { PuppetPart = ownerJoint with { ActiveVariant = item.Children.FirstOrDefault()?.Id } });
+                return With(retained);
             case "layer.duplicate":
                 var source = Wanted();
                 var duplicateId = command.Read<string>();
                 int suffix = 0;
+                var copyIds = new Dictionary<string, string>();
                 Layer Copy(Layer item, string id)
                 {
                     NewId(id);
+                    copyIds.Add(item.Id, id);
                     return item with { Id = id, Children = item.Children.Select(child => Copy(child, $"{duplicateId}-{++suffix}")).ToArray() };
                 }
                 var duplicateParent = ParentOf(layers, source.Id);
                 CheckParent(duplicateParent);
-                return With(Insert(layers, duplicateParent, source.Id, Copy(source, duplicateId) with { Name = source.Name + " (copy)" }));
+                return With(Insert(layers, duplicateParent, source.Id, PuppetRig.Remap(Copy(source, duplicateId), copyIds) with { Name = source.Name + " (copy)" }));
             case "layer.rename":
                 var renamed = Name(command.Read<string>());
                 return Edit(layer => layer with { Name = renamed,
@@ -1160,9 +1327,25 @@ public sealed class CommandEngine(IRasterBackend backend)
                 if (contentDelta == default) return doc;
                 return Edit(layer =>
                 {
-                    if (layer.IsLayoutGroup)
+                    if (layer.PuppetPart is { } puppetPart)
+                    {
+                        if (puppetPart.LockPosition) return layer;
+                        var parent = backend.ParentCoordinates(doc, layer);
+                        if (puppetPart.ParentId is { } parentId)
+                        {
+                            var rig = doc.AllLayers().Single(item => item.Children.Any(child => child.Id == layer.Id));
+                            parent = PuppetRig.Matrices(rig)[parentId].Then(parent);
+                        }
+                        var local = parent.Then(PuppetRig.Translation(contentDelta.X, contentDelta.Y)).Then(parent.Inverse());
+                        return layer with { PuppetPart = puppetPart with { Local = puppetPart.Joint with
+                        { Position = new(puppetPart.Joint.Position.X + local.C, puppetPart.Joint.Position.Y + local.F) } } };
+                    }
+                    if (layer.IsLayoutGroup || layer.Puppet is not null)
                     {
                         var local = backend.ToParentSpace(doc, layer, new Projective(1, 0, contentDelta.X, 0, 1, contentDelta.Y));
+                        if (layer.Puppet is not null && layer.TransformsEnabled && layer.Placement == new Placement() &&
+                            layer.Transform.Warp is null && !layer.Effects.Any(effect => effect.Enabled && effect.Kind == EffectKind.Transform))
+                            return layer with { Transform = layer.Transform with { X = layer.Transform.X + local.C, Y = layer.Transform.Y + local.F } };
                         return layer.TranslatePlacement(new(local.C / layer.Placement.ScaleX, local.F / layer.Placement.ScaleY));
                     }
                     if (layer.Layout is not null || layer.Kind is LayerKind.Effect or LayerKind.Fill)
@@ -1235,7 +1418,7 @@ public sealed class CommandEngine(IRasterBackend backend)
             {
                 var target = Wanted();
                 EnsureEditable(layers, target.Id);
-                if (target.Layout is not null || target.Kind is LayerKind.Effect or LayerKind.Fill)
+                if (target.Layout is not null || target.Puppet is not null || target.PuppetPart is not null || target.Kind is LayerKind.Effect or LayerKind.Fill)
                     throw new InvalidDataException("This layer cannot be transformed as pixels.");
                 var args = command.Read<WarpArgs>();
                 var matrix = Projective.FromQuad(args.Source, args.Corners);

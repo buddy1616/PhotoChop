@@ -116,6 +116,11 @@ public partial class MainWindow
             e.Handled = true;
             return;
         }
+        if (!Keyboard.IsKeyDown(Key.Space) && BeginPuppetDrag(doc, point, e.ChangedButton))
+        {
+            e.Handled = true;
+            return;
+        }
         if (e.ChangedButton == MouseButton.Right && !Keyboard.IsKeyDown(Key.Space) && BeginLayoutRotation(doc, point))
         {
             e.Handled = true;
@@ -206,7 +211,7 @@ public partial class MainWindow
                 case "Move":
                     if (ActiveLayer() is not { Locked: false } target || !Editable(doc, target.Id)) { Say("Select an unlocked layer to move."); return; }
                     if (target.Kind == LayerKind.Fill) { Say("Fill layers cover the canvas and cannot be moved."); return; }
-                    if (!target.IsLayoutObject && !target.IsLayoutGroup && target.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } selected)
+                    if (!target.IsLayoutObject && !target.IsLayoutGroup && target.Puppet is null && target.PuppetPart is null && target.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } selected)
                     {
                         if (target.Kind != LayerKind.Raster || !doc.Selected((int)Math.Floor(point.X), (int)Math.Floor(point.Y)) || point.X < selected.X || point.X >= selected.X + selected.Width ||
                             point.Y < selected.Y || point.Y >= selected.Y + selected.Height) return;
@@ -291,6 +296,7 @@ public partial class MainWindow
             !IsSamplingCanvas(hoveredSession))
             hoveredView.Cursor = HitGuide(hoveredSession, e.GetPosition(hoveredView)) is { } hovered ? GuideCursor(hovered.Axis) : ToolCursor(tool);
         var point = canvas.FromView(view);
+        if (PreviewPuppetDrag(point)) { e.Handled = true; return; }
         if (gesture == "Layout rotation")
         {
             PreviewLayoutRotation(point);
@@ -369,6 +375,7 @@ public partial class MainWindow
 
     private async void CanvasUp(object sender, MouseButtonEventArgs e)
     {
+        if (EndPuppetDrag(canvas.FromView(e.GetPosition(canvas)), e.ChangedButton)) { e.Handled = true; return; }
         if (e.ChangedButton == MouseButton.Right && gesture == "Layout rotation")
         {
             FinishLayoutRotation(canvas.FromView(e.GetPosition(canvas)));
@@ -688,6 +695,7 @@ public partial class MainWindow
         moveId = null;
         layoutLineDrag = null;
         layoutRotationDrag = null;
+        puppetDrag = null;
         layoutSnapGeometry = null;
         if (tool == "Layout") canvas.Cursor = ToolCursors.LayoutOpen;
         moveOriginal = null;
@@ -1109,11 +1117,25 @@ public partial class MainWindow
             return;
         }
         if (modifiers != ModifierKeys.None) return;
-        if (e.Key == Key.Enter && ActiveLayer() is { Layout: not null } layout)
+        if (e.Key == Key.Enter && interactiveTransform is not null)
         {
-            e.Handled = true;
-            EditLayout(layout);
+            OnKey(this, e);
             return;
+        }
+        if (e.Key == Key.Enter && ActiveLayer() is { } selected)
+        {
+            if (selected.Layout is not null)
+            {
+                e.Handled = true;
+                EditLayout(selected);
+                return;
+            }
+            if (selected.Puppet is not null || selected.PuppetPart is not null)
+            {
+                e.Handled = true;
+                EditPuppet(selected);
+                return;
+            }
         }
         string? shortcut = e.Key switch
         {

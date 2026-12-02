@@ -51,7 +51,14 @@ public partial class MainWindow
             var layer = active?.Engine.Current?.AllLayers().FirstOrDefault(item => item.Id == target) ?? ActiveLayer();
             if (layer is null) { e.Handled = true; return; }
             string kind = layer.Kind == LayerKind.Group ? "Group" : "Layer";
-            Item(menu, "Properties…", () => { SelectLayer(layer.Id); if (layer.Layout is null) Rename(); else EditLayout(layer); });
+            Item(menu, "Properties…", () => { SelectLayer(layer.Id); if (layer.Puppet is not null || layer.PuppetPart is not null) EditPuppet(layer); else if (layer.Layout is null) Rename(); else EditLayout(layer); });
+            if (PuppetArtwork(layer) && active?.Engine.Current is { } puppetDoc)
+            {
+                if (puppetDoc.AllLayers().Any(item => item.Puppet is not null))
+                    Item(menu, "Convert to Puppet Part…", () => ConvertPuppetArtwork(layer, variant: false));
+                if (puppetDoc.AllLayers().Any(item => item.PuppetPart is not null && !item.Children.Any(child => child.Id == layer.Id)))
+                    Item(menu, "Add as Puppet Artwork Variant…", () => ConvertPuppetArtwork(layer, variant: true));
+            }
             Item(menu, layer.Clipped ? "Release Clipping Mask" : "Create Clipping Mask",
                 () => Run("layer.clipping", !layer.Clipped, layer.Id, layer.Id));
             if (layer.VectorMask is { } vector)

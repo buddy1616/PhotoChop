@@ -313,8 +313,9 @@ public static class ProjectFile
                     if (originalProxy.Rgba.AsSpan().SequenceEqual(pixels.Rgba)) pixels = originalProxy;
                 }
             }
-            return layer with { Pixels = pixels, Mask = mask, PixelShifts = shifts, SourceChannels = source,
+            var restored = layer with { Pixels = pixels, Mask = mask, PixelShifts = shifts, SourceChannels = source,
                 Children = layer.Children.Select(Restore).ToArray() };
+            return restored.Puppet is not null ? PuppetRig.Synchronize(restored) : restored;
         }
         var channelIds = new HashSet<string>();
         var extra = (manifest.Channels ?? []).Select(channel =>

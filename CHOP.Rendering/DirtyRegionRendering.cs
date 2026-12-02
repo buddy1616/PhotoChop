@@ -11,7 +11,10 @@ public sealed partial class SkiaRenderer
     private sealed record MaskStrokeDelta(WeakReference<AlphaMask> Previous, Area LocalBounds);
     private readonly ConditionalWeakTable<AlphaMask, MaskStrokeDelta> maskDirtyAreas = new();
 
-    /// <summary>Recompose only the affected area for a direct raster brush edit on a simple CPU document.</summary>
+    private sealed record RasterCoverage(SKRect Bounds);
+    private readonly ConditionalWeakTable<Pixels, RasterCoverage> puppetCoverage = new();
+
+    /// <summary>Recompose the affected area for a supported raster edit or puppet pose.</summary>
     public Pixels? TryCompositeDirtyStroke(Document prior, Document target, Pixels previousFrame)
     {
         if (previousFrame.Width != target.Width || previousFrame.Height != target.Height ||
@@ -46,6 +49,47 @@ public sealed partial class SkiaRenderer
 
         return new(x, y, width, height);
 
+        bool InspectPosedPart(Layer before, Layer after, SKMatrix parent)
+        {
+            if ((after with { Transform = before.Transform, PuppetPart = before.PuppetPart }) != before ||
+                !CanDrawGroupDirectly(before) || !CanDrawGroupDirectly(after) || after.Clipped ||
+                target.Color != PixelBuffer.Rgba8 ||
+                after.Children.Any(layer => layer.Visible && (layer.Kind != LayerKind.Raster || layer.RasterGrid is not null ||
+                    layer.Clipped || layer.PixelShifts.Length != 0 || layer.Effects.Any(ProcessesPixels) ||
+                    SpatialMatrix(layer) != SKMatrix.Identity))) return false;
+
+            foreach (var layer in after.Children)
+            {
+                if (!layer.Visible || layer.Pixels is not { } source) continue;
+                var art = LayerMatrix(layer, !layer.TransformsEnabled);
+                var local = puppetCoverage.GetValue(source, pixels => new(ContentBounds(pixels, 0, 0))).Bounds;
+                if (local.IsEmpty) continue;
+                local.Offset(layer.RasterX, layer.RasterY);
+                local.Inflate(2, 2);
+                foreach (var part in new[] { before, after })
+                {
+                    var world = SKMatrix.Concat(parent, SKMatrix.Concat(LayerMatrix(part, false), art));
+                    var projected = world.MapRect(local);
+                    if (!float.IsFinite(projected.Left) || !float.IsFinite(projected.Top) ||
+                        !float.IsFinite(projected.Right) || !float.IsFinite(projected.Bottom)) return false;
+                    var canvas = SKRect.Create(target.Width, target.Height);
+                    if (!projected.IntersectsWith(canvas)) continue;
+                    projected.Intersect(canvas);
+                    int left = (int)MathF.Floor(projected.Left), top = (int)MathF.Floor(projected.Top);
+                    int right = (int)MathF.Ceiling(projected.Right), bottom = (int)MathF.Ceiling(projected.Bottom);
+                    if (dirty is { } previous)
+                    {
+                        left = Math.Min(left, previous.X);
+                        top = Math.Min(top, previous.Y);
+                        right = Math.Max(right, previous.X + previous.Width);
+                        bottom = Math.Max(bottom, previous.Y + previous.Height);
+                    }
+                    dirty = new(left, top, right - left, bottom - top);
+                }
+            }
+            return true;
+        }
+
         bool InspectTier(Layer[] before, Layer[] after, SKMatrix parent)
         {
             if (before.Length != after.Length) return false;
@@ -55,6 +99,11 @@ public sealed partial class SkiaRenderer
                 var previous = before[i];
                 if (layer.Kind == LayerKind.Group)
                 {
+                    if (layer.PuppetPart is not null && previous.PuppetPart is not null && layer.Transform != previous.Transform)
+                    {
+                        if (!InspectPosedPart(previous, layer, parent)) return false;
+                        continue;
+                    }
                     // Isolated groups can depend on the entire group bounds.
                     if (!CanDrawGroupDirectly(layer) || (layer with { Children = previous.Children }) != previous ||
                         !InspectTier(previous.Children, layer.Children, SKMatrix.Concat(parent,

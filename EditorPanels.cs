@@ -26,6 +26,8 @@ public partial class MainWindow
         public Brush? MaskBorder => EditingMask ? Brushes.DeepSkyBlue : null;
         public string? TypeIcon => Layer.Kind switch
         {
+            LayerKind.Group when Layer.Puppet is not null => "M 8,1 L 10,3 8,5 6,3 Z M 8,5 L 8,9 M 2,7 L 8,6 14,7 M 8,9 L 4,14 M 8,9 L 12,14",
+            LayerKind.Group when Layer.PuppetPart is not null => "M 3,2 L 5,4 3,6 1,4 Z M 5,5 L 11,11 M 12,9 L 15,12 12,15 9,12 Z",
             LayerKind.Group => "M 1,4 L 1,13 15,13 15,5 8,5 6,3 1,3 Z",
             LayerKind.Effect => "M 9,1 C 5,1 6,12 2,13 M 3,6 L 10,6 M 10,7 L 15,13 M 15,7 L 10,13",
             LayerKind.Rectangle or LayerKind.Ellipse => "M 8,1 L 15,14 1,14 Z",
@@ -299,6 +301,9 @@ public partial class MainWindow
     private string? DestinationGroup()
     {
         if (ActiveLayer() is not { } layer || active?.Engine.Current is not { } doc) return null;
+        var puppet = ActivePuppet(doc, layer.Id);
+        if (puppet is not null)
+            return doc.AllLayers().FirstOrDefault(group => group.Children.Any(child => child.Id == puppet.Id))?.Id;
         return layer.Kind == LayerKind.Group ? layer.Id :
             doc.AllLayers().FirstOrDefault(group => group.Children.Any(child => child.Id == layer.Id))?.Id;
     }
@@ -492,6 +497,9 @@ public partial class MainWindow
             DockPanel.SetDock(label, System.Windows.Controls.Dock.Left);
             row.Children.Add(label);
         }
+
+        if (layer.Puppet is not null || layer.PuppetPart is not null)
+            properties.Children.Add(Button("Puppet Properties…", () => EditPuppet(layer)));
 
         var blendRow = new DockPanel { Margin = new Thickness(0, 0, 0, 2) };
         AddLabel(blendRow, "Blend");

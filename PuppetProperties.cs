@@ -1,0 +1,149 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Controls;
+using Chop.Core;
+using Chop.Rendering;
+
+namespace PhotoChop;
+
+public partial class MainWindow
+{
+    private void CreatePuppetGroup()
+    {
+        string id = Format.Id();
+        Run("puppet.create", new PuppetCreate(id, "Puppet Group"), selectId: id);
+    }
+
+    private static bool PuppetArtwork(Layer layer) =>
+        layer.Layout is null && layer.Kind is LayerKind.Raster or LayerKind.Text or LayerKind.Path
+            or LayerKind.Rectangle or LayerKind.Ellipse or LayerKind.Chop;
+
+    private void ConvertPuppetArtwork(Layer artwork, bool variant)
+    {
+        if (active?.Engine.Current is not { } doc) return;
+        var targets = doc.AllLayers().Where(layer => variant
+            ? layer.PuppetPart is not null && !layer.Children.Any(child => child.Id == artwork.Id)
+            : layer.Puppet is not null).ToArray();
+        var choice = new ComboBox { ItemsSource = targets, DisplayMemberPath = nameof(Layer.Name), SelectedIndex = 0 };
+        var panel = new StackPanel { Margin = new Thickness(16) };
+        var dialog = PuppetWindow(variant ? "Add Artwork Variant" : "Create Puppet Part", panel);
+        panel.Children.Add(choice);
+        panel.Children.Add(Button("Apply", () =>
+        {
+            if (choice.SelectedItem is not Layer target) return;
+            string newId = Format.Id();
+            PointD? pivot = SkiaRenderer.MoveBounds(doc, artwork) is { } bounds ? new(bounds.MidX, bounds.MidY) : null;
+            if (variant ? Run("puppet.addVariant", artwork.Id, target.Id, target.Id)
+                : Run("puppet.wrap", new PuppetWrap(newId, target.Id, CanvasPivot: pivot), artwork.Id, newId)) dialog.Close();
+        }));
+        dialog.ShowDialog();
+    }
+
+    private Window PuppetWindow(string title, StackPanel fields) => new()
+    {
+        Title = title, Owner = this, Width = 420, SizeToContent = SizeToContent.Height,
+        MaxHeight = Math.Max(320, SystemParameters.WorkArea.Height * .85), WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        Content = new ScrollViewer { Content = fields, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }
+    };
+
+    private void EditPuppet(Layer selected)
+    {
+        if (active?.Engine.Current is not { } doc) return;
+        var group = selected.Puppet is not null ? selected :
+            doc.AllLayers().FirstOrDefault(item => item.Puppet is not null && item.Children.Any(part => part.Id == selected.Id));
+        if (group?.Puppet is not { } rig) return;
+        var fields = new StackPanel { Margin = new Thickness(16) };
+        var dialog = PuppetWindow("Puppet Properties", fields);
+        void Label(string title) => fields.Children.Add(new TextBlock { Text = title, Margin = new Thickness(0, 7, 0, 3) });
+        void Save(string name, Func<bool> execute) => fields.Children.Add(Button(name, () => { if (execute()) dialog.Close(); }));
+        ComboBox Choice(string title, System.Collections.IEnumerable entries, object? value, string? display = null)
+        {
+            Label(title);
+            var combo = new ComboBox { ItemsSource = entries };
+            if (display is not null) combo.DisplayMemberPath = display;
+            combo.SelectedItem = value;
+            if (combo.SelectedIndex < 0 && combo.Items.Count > 0) combo.SelectedIndex = 0;
+            fields.Children.Add(combo);
+            return combo;
+        }
+        CheckBox Toggle(string title, bool value)
+        {
+            var check = new CheckBox { Content = title, IsChecked = value, Margin = new Thickness(0, 4, 0, 0) };
+            fields.Children.Add(check);
+            return check;
+        }
+        TextBox Input(string title, string text)
+        {
+            Label(title);
+            var box = new TextBox { Text = text };
+            fields.Children.Add(box);
+            return box;
+        }
+        TextBox Number(string title, double? value) => Input(title, value?.ToString("G", CultureInfo.CurrentCulture) ?? "");
+        static double Read(TextBox box) => double.Parse(box.Text, CultureInfo.CurrentCulture);
+        static double? Optional(TextBox box) => string.IsNullOrWhiteSpace(box.Text) ? null : Read(box);
+
+        if (selected.PuppetPart is { } part)
+        {
+            if (rig.Mode == PuppetMode.Rig)
+            {
+                var root = new Layer("", "(Root joint)", LayerKind.Group);
+                var parents = new[] { root }.Concat(group.Children.Where(layer => layer.Id != selected.Id)).ToArray();
+                var parent = Choice("Parent joint", parents, parents.FirstOrDefault(layer => layer.Id == part.ParentId), nameof(Layer.Name));
+                Save("Set Parent", () => Run("puppet.reparent",
+                    new PuppetReparent(parent.SelectedItem is Layer layer && layer.Id.Length > 0 ? layer.Id : null), selected.Id));
+                var px = Number("Pivot X", part.Pivot.X);
+                var py = Number("Pivot Y", part.Pivot.Y);
+                var ax = Number("Attachment X", part.Attachment.X);
+                var ay = Number("Attachment Y", part.Attachment.Y);
+                var min = Number("Minimum rotation (optional)", part.Minimum);
+                var max = Number("Maximum rotation (optional)", part.Maximum);
+                var positionLock = Toggle("Lock position", part.LockPosition);
+                var rotationLock = Toggle("Lock rotation", part.LockRotation);
+                var scaleLock = Toggle("Lock scale", part.LockScale);
+                fields.Children.Add(Button("Apply Joint Settings", () => Guard(() =>
+                {
+                    if (Run("puppet.configure", part with
+                    {
+                        Pivot = new(Read(px), Read(py)), Attachment = new(Read(ax), Read(ay)), Minimum = Optional(min), Maximum = Optional(max),
+                        LockPosition = positionLock.IsChecked == true, LockRotation = rotationLock.IsChecked == true, LockScale = scaleLock.IsChecked == true
+                    }, selected.Id)) dialog.Close();
+                })));
+            }
+            var x = Number("Local X", part.Joint.Position.X);
+            var y = Number("Local Y", part.Joint.Position.Y);
+            var angle = Number("Local rotation (degrees)", part.Joint.Rotation);
+            var sx = Number("Scale X", part.Joint.ScaleX);
+            var sy = Number("Scale Y", part.Joint.ScaleY);
+            x.IsEnabled = y.IsEnabled = !part.LockPosition;
+            angle.IsEnabled = !part.LockRotation;
+            sx.IsEnabled = sy.IsEnabled = !part.LockScale;
+            fields.Children.Add(Button("Apply Local Transform", () => Guard(() =>
+            {
+                if (Run("puppet.joint", new PuppetJoint(new(Read(x), Read(y)), Read(angle), Read(sx), Read(sy)), selected.Id))
+                    dialog.Close();
+            })));
+            var variant = Choice("Active artwork", selected.Children,
+                selected.Children.FirstOrDefault(layer => layer.Id == part.ActiveVariant), nameof(Layer.Name));
+            Save("Switch Artwork", () => variant.SelectedItem is Layer layer && Run("puppet.variant", layer.Id, selected.Id));
+            Save("Reset Joint to Rest", () => Run("puppet.pose", new PuppetPoseAction("reset", PartId: selected.Id), group.Id));
+        }
+        else
+        {
+            Label("Rig mode: drag a pivot to reposition it. Pose mode: right-drag to rotate, or left-drag to move.");
+            var mode = Choice("Mode", Enum.GetValues<PuppetMode>(), rig.Mode);
+            var show = Toggle("Show joints on canvas", rig.ShowRig);
+            Save("Apply Mode", () => Run("puppet.options", new PuppetOptions((PuppetMode)mode.SelectedItem, show.IsChecked == true), group.Id));
+            Save("Set Current as Rest Pose", () => Run("puppet.pose", new PuppetPoseAction("setRest"), group.Id));
+            Save("Restore Rest Pose", () => Run("puppet.pose", new PuppetPoseAction("reset"), group.Id));
+            var poses = Choice("Saved poses", rig.Poses?.Keys.ToArray() ?? [], null);
+            var name = Input("Pose name", "");
+            Save("Save or Update Pose", () => Run("puppet.pose", new PuppetPoseAction("save", name.Text), group.Id));
+            foreach (string action in new[] { "Recall", "Duplicate", "Rename", "Delete" })
+                Save(action + " Pose", () => poses.SelectedItem is string old &&
+                    Run("puppet.pose", new PuppetPoseAction(action.ToLowerInvariant(), old, name.Text), group.Id));
+        }
+        fields.Children.Add(Button("Close", dialog.Close));
+        dialog.ShowDialog();
+    }
+}
