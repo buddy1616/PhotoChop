@@ -6,20 +6,12 @@ public sealed record ContentAwareFillArgs(string Id, bool SampleAll = true, Samp
 public static class ContentAwareFill
 {
     public const int MaxTargetPixels = 1_048_576;
-    private const int ContextSize = 12;
-    private const int CorpusLimit = 32_768;
-    private static readonly (int X, int Y)[] ContextOffsets = (
-        from y in Enumerable.Range(-5, 11)
-        from x in Enumerable.Range(-5, 11)
-        where (x != 0 || y != 0) && x * x + y * y <= 25
-        orderby x * x + y * y
-        select (x, y)).ToArray();
-    private static readonly int[] Difference = Enumerable.Range(0, 256)
-        .Select(value => 1024 * value * value / (1024 + value * value)).ToArray();
-    private readonly record struct ContextPixel(int X, int Y, int Rgba);
+    private const int PatchRadius = 2;
+    private const int Passes = 4;
 
-    // Independent exemplar synthesis based on the published Resynthesizer description.
-    // https://github.com/bootchk/resynthesizer/wiki/About-the-algorithm
+    // Barnes et al., PatchMatch (SIGGRAPH 2009): alternate propagation directions
+    // and search around the best match with an exponentially decreasing radius.
+    // https://gfx.cs.princeton.edu/pubs/Barnes_2009_PAR/index.php
     public static RasterEdit Synthesize(Document document, Pixels source, ContentAwareFillArgs args)
     {
         if (document.Selection is not { } target) throw new InvalidDataException("Select the pixels to fill first.");
@@ -37,160 +29,121 @@ public static class ContentAwareFill
             throw new InvalidDataException("Invalid content-aware sampling strokes.");
 
         int width = source.Width, height = source.Height, length = target.Width * target.Height;
+        var random = new Random(8279);
         var sampling = BuildSampling(width, height, args.SampleAll, strokes);
         bool Allowed(int x, int y) => (uint)x < (uint)width && (uint)y < (uint)height &&
             source.Rgba[(y * width + x) * 4 + 3] != 0 && (sampling is null || sampling[y * width + x] != 0) &&
             !document.Selected(x, y);
 
-        var corpus = new List<int>();
-        int stride = 1, seen = 0;
+        var matches = new int[length];
+        Array.Fill(matches, -1);
+        var holes = new List<int>();
+        for (int y = 0; y < target.Height; y++)
+        for (int x = 0; x < target.Width; x++)
+            if (document.Selected(target.X + x, target.Y + y)) holes.Add(y * target.Width + x);
+        if (holes.Count == 0) throw new InvalidDataException("The selection contains no pixels.");
+
+        const int reservoirSize = 32_768;
+        var candidates = new List<int>(reservoirSize);
+        int seen = 0;
         for (int y = 0; y < height; y++)
         for (int x = 0; x < width; x++)
         {
-            if (!Allowed(x, y) || seen++ % stride != 0) continue;
-            if (corpus.Count == CorpusLimit)
-            {
-                // Keep evenly spaced samples when the corpus is larger than the search index.
-                for (int i = 0; i < CorpusLimit / 2; i++) corpus[i] = corpus[i * 2];
-                corpus.RemoveRange(CorpusLimit / 2, CorpusLimit / 2);
-                stride *= 2;
-                if ((seen - 1) % stride != 0) continue;
-            }
-            corpus.Add(y * width + x);
+            if (!Allowed(x, y)) continue;
+            seen++;
+            if (candidates.Count < reservoirSize) candidates.Add(y * width + x);
+            else if (random.Next(seen) is < reservoirSize and var replacement) candidates[replacement] = y * width + x;
         }
-        if (corpus.Count == 0) throw new InvalidDataException("Paint a sampling area over visible pixels outside the selection.");
-        var byColor = corpus.GroupBy(pixel => ColorKey(source.Rgba, pixel * 4))
-            .ToDictionary(group => group.Key, group => group.ToArray());
+        if (candidates.Count == 0) throw new InvalidDataException("Paint a sampling area over visible pixels outside the selection.");
+        foreach (int hole in holes) matches[hole] = candidates[random.Next(candidates.Count)];
 
-        var order = FillOrder(document, target);
-        if (order.Count == 0) throw new InvalidDataException("The selection contains no pixels.");
         var reconstruction = new byte[length * 4];
-        var context = new ContextPixel[ContextSize];
-        for (int pass = 0; pass < 3; pass++)
+        for (int pass = 0; pass < Passes; pass++)
         {
-            bool changed = false;
-            foreach (int cell in order)
+            int direction = pass % 2 == 0 ? 1 : -1;
+            int start = direction == 1 ? 0 : holes.Count - 1;
+            bool reconstructed = pass > 0;
+            for (int step = 0; step < holes.Count; step++)
             {
-                int x = target.X + cell % target.Width, y = target.Y + cell / target.Width;
-                int count = ReadContext(x, y);
-                int best = corpus[cell % corpus.Count], lowest = int.MaxValue;
-                if (count > 0)
-                {
-                    // A color index proposes centers by aligning one known neighbor. A fixed,
-                    // distributed scan also considers source neighborhoods outside that color bin.
-                    var anchor = context[0];
-                    byte[] anchorBytes = anchor.Rgba < 0 ? reconstruction : source.Rgba;
-                    int index = anchor.Rgba < 0 ? ~anchor.Rgba : anchor.Rgba;
-                    if (byColor.TryGetValue(ColorKey(anchorBytes, index), out var bucket))
-                    {
-                        int step = Math.Max(1, (bucket.Length + 31) / 32);
-                        for (int i = cell % step; i < bucket.Length && lowest > 0; i += step)
-                            Consider(bucket[i] % width - anchor.X, bucket[i] / width - anchor.Y);
-                    }
-                    int interval = Math.Max(1, (corpus.Count + 63) / 64);
-                    for (int i = cell % interval; i < corpus.Count && lowest > 0; i += interval)
-                        Consider(corpus[i] % width, corpus[i] / width);
-                }
-
-                var sample = source.Rgba.AsSpan(best * 4, 4);
-                var output = reconstruction.AsSpan(cell * 4, 4);
-                if (!sample.SequenceEqual(output)) { sample.CopyTo(output); changed = true; }
-
-                void Consider(int sx, int sy)
+                int cell = holes[start + step * direction];
+                int column = cell % target.Width, row = cell / target.Width;
+                int x = target.X + column, y = target.Y + row;
+                int best = matches[cell];
+                double score = Distance(x, y, best % width, best / width, reconstructed);
+                void Try(int sx, int sy)
                 {
                     if (!Allowed(sx, sy)) return;
-                    int cost = 0;
-                    for (int i = 0; i < count; i++)
-                    {
-                        var neighbor = context[i];
-                        int nx = sx + neighbor.X, ny = sy + neighbor.Y;
-                        if (!Allowed(nx, ny)) cost += 3072;
-                        else
-                        {
-                            int input = (ny * width + nx) * 4;
-                            byte[] reference = neighbor.Rgba < 0 ? reconstruction : source.Rgba;
-                            int other = neighbor.Rgba < 0 ? ~neighbor.Rgba : neighbor.Rgba;
-                            cost += Difference[Math.Abs(source.Rgba[input] - reference[other])] +
-                                Difference[Math.Abs(source.Rgba[input + 1] - reference[other + 1])] +
-                                Difference[Math.Abs(source.Rgba[input + 2] - reference[other + 2])];
-                        }
-                        if (cost >= lowest) return;
-                    }
-                    lowest = cost;
+                    double distance = Distance(x, y, sx, sy, reconstructed);
+                    if (distance >= score) return;
+                    score = distance;
                     best = sy * width + sx;
                 }
+
+                if ((uint)(column - direction) < (uint)target.Width && matches[cell - direction] is >= 0 and var left)
+                    Try(left % width + direction, left / width);
+                if ((uint)(row - direction) < (uint)target.Height && matches[cell - direction * target.Width] is >= 0 and var above)
+                    Try(above % width, above / width + direction);
+                int candidate = candidates[random.Next(candidates.Count)];
+                Try(candidate % width, candidate / width);
+                for (int radius = Math.Max(width, height); radius >= 1; radius /= 2)
+                    Try(best % width + random.Next(-radius, radius + 1), best / width + random.Next(-radius, radius + 1));
+                matches[cell] = best;
             }
-            if (!changed) break;
-        }
-        if (document.SelectionMask is { Soft: true })
-            for (int y = 0; y < target.Height; y++)
-            for (int x = 0; x < target.Width; x++)
+
+            // Overlapping patches vote on each hole pixel. Never vote from outside the painted sampling area.
+            foreach (int cell in holes)
             {
-                int alpha = (y * target.Width + x) * 4 + 3;
-                reconstruction[alpha] = (byte)((reconstruction[alpha] * document.SelectionAmount(target.X + x, target.Y + y) + 127) / 255);
+                int x = cell % target.Width, y = cell / target.Width;
+                int r = 0, g = 0, b = 0, a = 0, total = 0;
+                for (int dy = -PatchRadius; dy <= PatchRadius; dy++)
+                for (int dx = -PatchRadius; dx <= PatchRadius; dx++)
+                {
+                    if ((uint)(x + dx) >= (uint)target.Width || (uint)(y + dy) >= (uint)target.Height) continue;
+                    int match = matches[(y + dy) * target.Width + x + dx];
+                    if (match < 0) continue;
+                    int sx = match % width - dx, sy = match / width - dy;
+                    if (!Allowed(sx, sy)) continue;
+                    int weight = 1 + PatchRadius - Math.Max(Math.Abs(dx), Math.Abs(dy));
+                    int sample = (sy * width + sx) * 4;
+                    r += source.Rgba[sample] * weight;
+                    g += source.Rgba[sample + 1] * weight;
+                    b += source.Rgba[sample + 2] * weight;
+                    a += source.Rgba[sample + 3] * weight;
+                    total += weight;
+                }
+                int pixel = cell * 4;
+                reconstruction[pixel] = (byte)((r + total / 2) / total);
+                reconstruction[pixel + 1] = (byte)((g + total / 2) / total);
+                reconstruction[pixel + 2] = (byte)((b + total / 2) / total);
+                reconstruction[pixel + 3] = (byte)((a + total / 2) / total);
             }
+        }
         return new(new Pixels(target.Width, target.Height, reconstruction), target.X, target.Y);
 
-        int ReadContext(int x, int y)
+        double Distance(int tx, int ty, int sx, int sy, bool useReconstruction)
         {
-            int count = 0;
-            foreach (var offset in ContextOffsets)
+            double cost = 0, total = 0;
+            for (int dy = -PatchRadius; dy <= PatchRadius; dy++)
+            for (int dx = -PatchRadius; dx <= PatchRadius; dx++)
             {
-                int nx = x + offset.X, ny = y + offset.Y;
-                if ((uint)nx >= (uint)width || (uint)ny >= (uint)height) continue;
-                int sample;
-                if (document.Selected(nx, ny))
-                {
-                    int filled = ((ny - target.Y) * target.Width + nx - target.X) * 4;
-                    if (reconstruction[filled + 3] == 0) continue;
-                    sample = ~filled;
-                }
-                else
-                {
-                    sample = (ny * width + nx) * 4;
-                    if (source.Rgba[sample + 3] == 0) continue;
-                }
-                context[count++] = new(offset.X, offset.Y, sample);
-                if (count == context.Length) break;
+                int x = tx + dx, y = ty + dy;
+                if ((uint)x >= (uint)width || (uint)y >= (uint)height) continue;
+                bool hole = document.Selected(x, y);
+                if (hole && !useReconstruction) continue;
+                int original = hole ? ((y - target.Y) * target.Width + x - target.X) * 4 : (y * width + x) * 4;
+                byte[] reference = hole ? reconstruction : source.Rgba;
+                if (reference[original + 3] == 0) continue;
+                double weight = hole ? .25 : 1;
+                total += weight;
+                if (!Allowed(sx + dx, sy + dy)) { cost += 100_000 * weight; continue; }
+                int sample = ((sy + dy) * width + sx + dx) * 4;
+                int r = reference[original] - source.Rgba[sample];
+                int g = reference[original + 1] - source.Rgba[sample + 1];
+                int b = reference[original + 2] - source.Rgba[sample + 2];
+                cost += weight * (r * r + g * g + b * b);
             }
-            return count;
+            return (total == 0 ? 0 : cost / total) + .01 * (Math.Abs(sx - tx) + Math.Abs(sy - ty));
         }
-    }
-
-    private static int ColorKey(byte[] rgba, int i) =>
-        (rgba[i] >> 4) << 8 | (rgba[i + 1] >> 4) << 4 | rgba[i + 2] >> 4;
-
-    private static List<int> FillOrder(Document document, Area area)
-    {
-        // Seed the boundary and advance the queue inward so each new pixel can use earlier results.
-        var visited = new bool[area.Width * area.Height];
-        var order = new List<int>();
-        void Enqueue(int x, int y)
-        {
-            if ((uint)x >= (uint)area.Width || (uint)y >= (uint)area.Height) return;
-            int cell = y * area.Width + x;
-            if (visited[cell] || !document.Selected(area.X + x, area.Y + y)) return;
-            visited[cell] = true;
-            order.Add(cell);
-        }
-
-        for (int y = 0; y < area.Height; y++)
-        for (int x = 0; x < area.Width; x++)
-        {
-            int px = area.X + x, py = area.Y + y;
-            if (!document.Selected(px - 1, py) || !document.Selected(px + 1, py) ||
-                !document.Selected(px, py - 1) || !document.Selected(px, py + 1))
-                Enqueue(x, y);
-        }
-        for (int i = 0; i < order.Count; i++)
-        {
-            int x = order[i] % area.Width, y = order[i] / area.Width;
-            Enqueue(x - 1, y);
-            Enqueue(x + 1, y);
-            Enqueue(x, y - 1);
-            Enqueue(x, y + 1);
-        }
-        return order;
     }
 
     public static byte[]? BuildSampling(int width, int height, bool sampleAll, SamplingStroke[] strokes, double scale = 1)
