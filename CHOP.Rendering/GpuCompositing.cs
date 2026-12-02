@@ -23,8 +23,9 @@ public sealed partial class SkiaRenderer
         {
             foreach (var layer in layers)
             {
+                if (layer.Clipped && (document.Color != PixelBuffer.Rgba8 || document.IccProfile is not null))
+                    return "clipping stack requires 8-bit RGB without an ICC profile";
                 if (!layer.Visible || layer.Opacity == 0) continue;
-                if (layer.Clipped) return "clipping stack";
                 if (layer.Kind == LayerKind.Effect) return "adjustment layer";
                 if (layer.Kind != LayerKind.Group || !CanDrawGroupDirectly(layer)) leaves++;
                 else if (Check(layer.Children) is { } childReason) return childReason;
@@ -126,7 +127,7 @@ public sealed partial class SkiaRenderer
             using var temporary = retain ? null : surface;
             var canvas = surface.Canvas;
             canvas.Clear(SKColors.Transparent);
-            foreach (var layer in document.Layers) DrawLayer(layer, SKMatrix.Identity);
+            DrawTierOnGpu(canvas, document.Layers, SKMatrix.Identity);
             if (diagnostics is not null) measureExecution?.Invoke(surface, diagnostics);
             var pixels = ReadIntoArray(region.Width, region.Height, (target, address) =>
             {
@@ -139,24 +140,42 @@ public sealed partial class SkiaRenderer
             RecordMemory();
             return pixels;
 
-            void DrawLayer(Layer layer, SKMatrix parent)
+            void DrawTierOnGpu(SKCanvas destination, Layer[] layers, SKMatrix parent)
+            {
+                for (int start = 0; start < layers.Length;)
+                {
+                    int end = start + 1;
+                    while (end < layers.Length && layers[end].Clipped) end++;
+                    if (end == start + 1) DrawLayer(destination, layers[start], parent);
+                    else if (layers[start].Visible && layers[start].Opacity > 0)
+                    {
+                        var stack = layers.AsSpan(start, end - start);
+                        if (!DrawGpuClippingStack(destination, stack, region, parent, DrawLayer))
+                            renderer.DrawClippingStack(destination, stack, region, parent, precision: null);
+                    }
+                    start = end;
+                }
+            }
+
+            void DrawLayer(SKCanvas destination, Layer layer, SKMatrix parent,
+                bool withinClippingStack = false, bool forceIsolated = false)
             {
                 if (!layer.Visible || layer.Opacity == 0) return;
                 if (layer.Kind != LayerKind.Group || !CanDrawGroupDirectly(layer))
                 {
                     var owner = RevisionOwner(cacheOwner, layer);
-                    renderer.Draw(canvas, layer, region, parent, (c, frame, paint) => DrawGpuFrame(c, frame, paint, owner),
+                    renderer.Draw(destination, layer, region, parent, (c, frame, paint) => DrawGpuFrame(c, frame, paint, owner),
                         drawEffects: document.Color == PixelBuffer.Rgba8 && document.IccProfile is null
                             ? (c, item, chain, bounds, paint) => DrawGpuEffects(c, item, chain, bounds, paint, owner) : null);
                     return;
                 }
                 using var timing = renderer.MeasureLayer(layer);
                 using var paint = new SKPaint { Color = SKColors.White.WithAlpha(Byte(layer.Opacity * layer.FillOpacity)) };
-                bool isolate = !IsPassThroughGroup(layer);
-                if (isolate) canvas.SaveLayer(paint);
+                bool isolate = forceIsolated || !IsPassThroughGroup(layer, withinClippingStack);
+                if (isolate) destination.SaveLayer(paint);
                 var world = SKMatrix.Concat(parent, LayerMatrix(layer, !layer.TransformsEnabled));
-                foreach (var child in layer.Children) DrawLayer(child, world);
-                if (isolate) canvas.Restore();
+                DrawTierOnGpu(destination, layer.Children, world);
+                if (isolate) destination.Restore();
             }
 
             bool DrawGpuEffects(SKCanvas target, Layer layer, Effect[] effects, Area? fillArea, SKPaint paint, object? owner)
@@ -164,6 +183,8 @@ public sealed partial class SkiaRenderer
                 if (layer.Kind == LayerKind.Path ||
                     layer.FillOpacity != 1 && !effectOptions.Allows(EffectKind.Opacity)) return false;
                 var ordered = OrderedEffects(effects).Where(ProcessesPixels).ToArray();
+                if (ordered.Length == 0 && layer.FillOpacity == 1 && layer.MaskEnabled && layer.Mask is { } mask &&
+                    TryDrawGpuMask(target, layer, mask, fillArea, paint, owner, cacheOwner)) return true;
                 if (layer.FillOpacity == 1 && ordered is [{ Kind: EffectKind.Stroke } stroke] &&
                     effectOptions.Allows(stroke.Kind))
                 {
@@ -203,6 +224,13 @@ public sealed partial class SkiaRenderer
                     }
                     if (TryDrawOuterGlow(target, layer, fillArea, paint, owner, glow)) return true;
                     diagnostics?.Count("GPU effect fallback · Glow · unsupported outer style kernel, profile, or GPU surface");
+                    return false;
+                }
+                if (layer.FillOpacity == 1 && ordered is [{ Kind: EffectKind.BevelEmboss } bevel] &&
+                    effectOptions.Allows(bevel.Kind))
+                {
+                    if (TryDrawBevel(target, layer, fillArea, paint, owner, bevel)) return true;
+                    diagnostics?.Count("GPU effect fallback · BevelEmboss · unsupported bevel settings or GPU surface");
                     return false;
                 }
                 int start = ordered.Length;

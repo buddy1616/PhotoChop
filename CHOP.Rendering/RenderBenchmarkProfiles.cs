@@ -20,7 +20,9 @@ public static partial class RenderBenchmarkWorkload
                 item.Name.StartsWith("Stroke /", StringComparison.Ordinal) ||
                 item.Name.StartsWith("Inner Shadow /", StringComparison.Ordinal) ||
                 item.Name.StartsWith("Inner Glow /", StringComparison.Ordinal) ||
-                item.Name.StartsWith("Outer Glow /", StringComparison.Ordinal)).Concat(AlternativeScenarios).ToArray(),
+                item.Name.StartsWith("Outer Glow /", StringComparison.Ordinal) ||
+                item.Name.StartsWith("Bevel", StringComparison.Ordinal)).Concat(AlternativeScenarios)
+                .Concat(Scenarios.Where(item => item.Name is "Paint layer mask" or "Clipping stack and CPU fallback" or "Repeated clipping fallback" or "GPU clipping stack" or "GPU raster mask edits")).ToArray(),
             [desktop ? Sizes[1] : Sizes[0]], 3, 2),
         RenderBenchmarkProfile.Full => new(Scenarios.Concat(Phase4Scenarios).Concat(HardShadowScenarios).Concat(AlternativeScenarios).ToArray(), Sizes.ToArray(), 3, 2),
         _ => throw new ArgumentOutOfRangeException(nameof(profile))

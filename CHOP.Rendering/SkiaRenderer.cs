@@ -1187,22 +1187,27 @@ public sealed partial class SkiaRenderer : IRasterBackend
     public AlphaMask PaintMask(Document doc, Layer layer, StrokeArgs stroke)
     {
         var mask = layer.Mask!;
-        var bytes = new byte[mask.Alpha.Length * 4];
-        for (int i = 0; i < mask.Alpha.Length; i++)
+        if (stroke.Erase) stroke = stroke with { Color = "#FF000000", Erase = false };
+        var (area, coverage) = StrokeCoverage(doc, layer, stroke, mask.Width, mask.Height, mask.X, mask.Y,
+            eightBit: true, includeTargetEffects: false);
+        var color = PixelValue.FromArgb(Format.Color(stroke.Color));
+        double opacity = stroke.Opacity * color.A;
+        if (area.Width == 0 || area.Height == 0 || opacity == 0) return mask;
+        byte[]? alpha = null;
+        for (int y = 0; y < area.Height; y++)
+        for (int x = 0; x < area.Width; x++)
         {
-            int p = i * 4;
-            bytes[p] = bytes[p + 1] = bytes[p + 2] = mask.Alpha[i];
-            bytes[p + 3] = 255;
+            double amount = opacity * coverage[y * area.Width + x] / 255;
+            if (amount == 0) continue;
+            int index = (area.Y + y) * mask.Width + area.X + x;
+            double previous = mask.Alpha[index] / 255d;
+            var pixel = (color with { A = amount }).Over(new(previous, previous, previous, 1));
+            byte next = (byte)((54 * Byte(pixel.R) + 183 * Byte(pixel.G) + 19 * Byte(pixel.B) + 128) / 256);
+            if (next == mask.Alpha[index]) continue;
+            (alpha ??= (byte[])mask.Alpha.Clone())[index] = next;
         }
-        var painted = Stroke(doc, layer with { Pixels = new(mask.Width, mask.Height, bytes), RasterX = mask.X, RasterY = mask.Y, PixelShifts = [] },
-            stroke.Erase ? stroke with { Color = "#FF000000", Erase = false } : stroke, mask: true);
-        var alpha = new byte[mask.Alpha.Length];
-        for (int i = 0; i < alpha.Length; i++)
-        {
-            int p = i * 4;
-            alpha[i] = (byte)((54 * painted.Rgba[p] + 183 * painted.Rgba[p + 1] + 19 * painted.Rgba[p + 2] + 128) / 256);
-        }
-        return mask with { Alpha = alpha };
+        Diagnostics?.Count("CPU mask brush region pixels", (long)area.Width * area.Height);
+        return alpha is null ? mask : mask with { Alpha = alpha };
     }
 
     private readonly ConditionalWeakTable<Layer, RasterEdit> resolved = new();
@@ -1665,18 +1670,60 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return new(buffer.Finish(), left, top);
     }
 
-    public Pixels Stroke(Document doc, Layer layer, StrokeArgs stroke) => Stroke(doc, layer, stroke, mask: false);
-
-    private Pixels Stroke(Document doc, Layer layer, StrokeArgs stroke, bool mask)
+    public Pixels Stroke(Document doc, Layer layer, StrokeArgs stroke)
     {
         var raster = ResolveRaster(layer);
         int width = raster?.Pixels.Width ?? layer.Width;
         int height = raster?.Pixels.Height ?? layer.Height;
-        var settings = mask ? PixelBuffer.Rgba8 : doc.Color;
+        var settings = doc.Color;
         var buffer = new PixelBuffer(width, height, settings);
         if (raster?.Pixels is { } source) buffer.Copy(source, 0, 0, width * height);
-        var world = FindMatrix(doc.Layers, layer.Id, SKMatrix.Identity, SKMatrix.Identity, !mask) ?? SKMatrix.Identity;
-        world = SKMatrix.Concat(world, SKMatrix.CreateTranslation(raster?.X ?? layer.RasterX, raster?.Y ?? layer.RasterY));
+        bool eightBit = settings.Depth == ChannelDepth.Bit8;
+        var (area, coverage) = StrokeCoverage(doc, layer, stroke, width, height, raster?.X ?? layer.RasterX,
+            raster?.Y ?? layer.RasterY, eightBit, includeTargetEffects: true);
+        int firstX = area.X, firstY = area.Y, lastX = firstX + area.Width, lastY = firstY + area.Height, stride = area.Width;
+        uint color = Format.Color(stroke.Color);
+        double opacity = stroke.Opacity * (stroke.Erase || stroke.Tone != TonalStroke.None ? 1 : (color >> 24) / 255.0);
+        var painted = buffer.Finish();
+        var tonalRows = painted.Native is null && stroke.Tone != TonalStroke.None ? new byte[256][] : null;
+        for (int y = firstY; y < lastY; y++)
+        for (int x = firstX; x < lastX; x++)
+        {
+            double alpha = opacity * coverage[(y - firstY) * stride + x - firstX] / (eightBit ? 255 : 1);
+            if (alpha == 0) continue;
+            int i = y * width + x;
+            if (tonalRows is not null)
+            {
+                int pixel = i * 4;
+                if (painted.Rgba[pixel + 3] == 0) continue;
+                int coverageByte = (int)coverage[(y - firstY) * stride + x - firstX];
+                var row = tonalRows[coverageByte] ??= ToneLookup(alpha, stroke.Tone == TonalStroke.Dodge);
+                painted.Rgba[pixel] = row[painted.Rgba[pixel]];
+                painted.Rgba[pixel + 1] = row[painted.Rgba[pixel + 1]];
+                painted.Rgba[pixel + 2] = row[painted.Rgba[pixel + 2]];
+                continue;
+            }
+            var backdrop = buffer.Get(i);
+            var foreground = PixelValue.FromArgb(color) with { A = alpha };
+            if (stroke.Erase) buffer.CopyWithAlpha(buffer.Finish(), i, i, backdrop.A * (1 - alpha));
+            else if (stroke.Tone != TonalStroke.None)
+            {
+                bool dodge = stroke.Tone == TonalStroke.Dodge;
+                if (backdrop.A > 0) buffer.Set(i, new(ToneChannel(backdrop.R, alpha, dodge),
+                    ToneChannel(backdrop.G, alpha, dodge), ToneChannel(backdrop.B, alpha, dodge), backdrop.A));
+            }
+            else buffer.Set(i, foreground.Over(backdrop));
+        }
+        if (raster?.Pixels is { } prior)
+            strokeDirtyAreas.Add(painted, new(new(prior), new(firstX + raster.X, firstY + raster.Y, area.Width, area.Height)));
+        return buffer.Finish();
+    }
+
+    private static (Area Bounds, float[] Coverage) StrokeCoverage(Document doc, Layer layer, StrokeArgs stroke,
+        int width, int height, int originX, int originY, bool eightBit, bool includeTargetEffects)
+    {
+        var world = FindMatrix(doc.Layers, layer.Id, SKMatrix.Identity, SKMatrix.Identity, includeTargetEffects) ?? SKMatrix.Identity;
+        world = SKMatrix.Concat(world, SKMatrix.CreateTranslation(originX, originY));
         if (!world.TryInvert(out var inverse)) throw new InvalidDataException("Layer transform cannot be inverted.");
         double radius = stroke.Size / 2;
         double radiusSquared = radius * radius;
@@ -1684,8 +1731,6 @@ public sealed partial class SkiaRenderer : IRasterBackend
         double solidRadius = Math.Max(0, radius - feather);
         double solidSquared = solidRadius * solidRadius;
         bool affine = world.Persp0 == 0 && world.Persp1 == 0 && world.Persp2 == 1;
-        uint color = Format.Color(stroke.Color);
-        double opacity = stroke.Opacity * (stroke.Erase || stroke.Tone != TonalStroke.None ? 1 : (color >> 24) / 255.0);
         var selection = doc.Selection ?? new Area(0, 0, doc.Width, doc.Height);
 
         var corners = inverse.MapRect(new SKRect(
@@ -1696,7 +1741,6 @@ public sealed partial class SkiaRenderer : IRasterBackend
         int lastX = (int)Math.Clamp(Math.Ceiling(corners.Right), firstX, width);
         int lastY = (int)Math.Clamp(Math.Ceiling(corners.Bottom), firstY, height);
         int stride = lastX - firstX;
-        bool eightBit = settings.Depth == ChannelDepth.Bit8;
         var coverage = new float[stride * (lastY - firstY)];
 
         void Stamp(PointD point)
@@ -1747,37 +1791,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
             previous = point;
         }
         if (remaining < spacing) Stamp(previous);
-        var painted = buffer.Finish();
-        var tonalRows = painted.Native is null && stroke.Tone != TonalStroke.None ? new byte[256][] : null;
-        for (int y = firstY; y < lastY; y++)
-        for (int x = firstX; x < lastX; x++)
-        {
-            double alpha = opacity * coverage[(y - firstY) * stride + x - firstX] / (eightBit ? 255 : 1);
-            if (alpha == 0) continue;
-            int i = y * width + x;
-            if (tonalRows is not null)
-            {
-                int pixel = i * 4;
-                if (painted.Rgba[pixel + 3] == 0) continue;
-                int coverageByte = (int)coverage[(y - firstY) * stride + x - firstX];
-                var row = tonalRows[coverageByte] ??= ToneLookup(alpha, stroke.Tone == TonalStroke.Dodge);
-                painted.Rgba[pixel] = row[painted.Rgba[pixel]];
-                painted.Rgba[pixel + 1] = row[painted.Rgba[pixel + 1]];
-                painted.Rgba[pixel + 2] = row[painted.Rgba[pixel + 2]];
-                continue;
-            }
-            var backdrop = buffer.Get(i);
-            var foreground = PixelValue.FromArgb(color) with { A = alpha };
-            if (stroke.Erase) buffer.CopyWithAlpha(buffer.Finish(), i, i, backdrop.A * (1 - alpha));
-            else if (stroke.Tone != TonalStroke.None)
-            {
-                bool dodge = stroke.Tone == TonalStroke.Dodge;
-                if (backdrop.A > 0) buffer.Set(i, new(ToneChannel(backdrop.R, alpha, dodge),
-                    ToneChannel(backdrop.G, alpha, dodge), ToneChannel(backdrop.B, alpha, dodge), backdrop.A));
-            }
-            else buffer.Set(i, foreground.Over(backdrop));
-        }
-        return buffer.Finish();
+        return (new(firstX, firstY, stride, lastY - firstY), coverage);
     }
 
     private static byte[] ToneLookup(double amount, bool dodge)

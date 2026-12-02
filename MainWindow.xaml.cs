@@ -1152,10 +1152,14 @@ public partial class MainWindow : Window
                     }
                     var (accelerated, backend) = accelerator?.TryComposite(renderer, target, session.GpuResources) ??
                         (null, gpuRequested ? $"CPU · {fallback}" : session.CpuPreview ? "CPU · document preview override" : "CPU");
-                    var pixels = accelerated ?? (vectorLayer is not null ? renderer.VectorMaskView(target, vectorLayer) :
+                    var dirty = accelerated is null && maskLayer is null && vectorLayer is null && channel is null &&
+                        session.RenderBackend?.StartsWith("CPU", StringComparison.Ordinal) == true &&
+                        session.Rendered is { } rendered && session.Composite is { } oldFrame
+                        ? renderer.TryCompositeDirtyStroke(rendered, target, oldFrame) : null;
+                    var pixels = accelerated ?? dirty ?? (vectorLayer is not null ? renderer.VectorMaskView(target, vectorLayer) :
                         maskLayer is not null ? renderer.MaskView(target, maskLayer) : RenderChannel(target, channel, selectedLayer));
                     using var conversion = diagnostics?.Measure("Viewport bitmap conversion (CPU)");
-                    return (Pixels: pixels, Frame: EditorCanvas.Bitmap(pixels), Backend: (string?)backend);
+                    return (Pixels: pixels, Frame: EditorCanvas.Bitmap(pixels), Backend: dirty is null ? (string?)backend : "CPU · dirty region");
                 });
                 bool currentStroke = paintId is not null && ReferenceEquals(paintId, paintGesture);
                 bool currentMove = move is not null && gesture == "Move" &&

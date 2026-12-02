@@ -30,7 +30,7 @@ public static class EffectBenchmarkReport
                 _ when !backend.Contains("GPU ·", StringComparison.Ordinal) => backend,
                 _ when reasons.Length > 0 => $"CPU · {string.Join("; ", reasons)}",
                 _ when effect is not (EffectKind.PatternOverlay or EffectKind.GradientOverlay or EffectKind.Stroke or
-                    EffectKind.DropShadow or EffectKind.InnerShadow or EffectKind.Glow or EffectKind.GaussianBlur) =>
+                    EffectKind.DropShadow or EffectKind.InnerShadow or EffectKind.Glow or EffectKind.GaussianBlur or EffectKind.BevelEmboss) =>
                     "CPU · no GPU implementation for this style",
                 _ => "CPU · style eligibility, effect order, or shader resource fallback"
             };
