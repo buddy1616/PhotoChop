@@ -79,7 +79,7 @@ internal sealed unsafe class WindowsGpuPresentation : IDisposable
 
     public Frame? Share(GRContext context, SKSurface source, int width, int height, RenderDiagnostics? diagnostics)
     {
-        if (disposed) return null;
+        if (disposed || (long)width * height * 4 > MaxBytes / 2) return null;
         Slot? slot = slots.FirstOrDefault(item => item.Free && item.Width == width && item.Height == height);
         if (slot is null)
         {

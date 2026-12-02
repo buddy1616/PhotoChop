@@ -189,10 +189,20 @@ public sealed partial class SkiaRenderer
             catch (PointwiseUnavailableException) { return false; }
         }
 
-        private SKSurface? CreateSpatialSurface(int width, int height)
+        private long spatialAllocations;
+
+        private SKSurface? CreateSpatialSurface(int width, int height) =>
+            AllocateSpatialSurface(new(width, height, SKColorType.Rgba8888, SKAlphaType.Premul));
+
+        private SKSurface? AllocateSpatialSurface(SKImageInfo info)
         {
-            var info = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
+            using var timing = renderer.Diagnostics?.Measure("GPU spatial target allocation (CPU)");
             var result = SKSurface.Create(context, true, info);
+            if (result is not null)
+            {
+                spatialAllocations++;
+                renderer.Diagnostics?.Count("GPU spatial target allocation bytes", (long)info.RowBytes * info.Height);
+            }
             result?.Canvas.Clear(SKColors.Transparent);
             return result;
         }

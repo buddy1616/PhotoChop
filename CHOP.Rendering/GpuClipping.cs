@@ -36,6 +36,7 @@ public sealed partial class SkiaRenderer
             using var stackSurface = CreateSpatialSurface(region.Width, region.Height);
             if (baseSurface is null || stackSurface is null) return false;
             var basis = layers[0];
+            baseSurface.Canvas.Translate(-region.X, -region.Y);
             draw(baseSurface.Canvas, basis with { Blend = Blend.Normal,
                 Effects = basis.Effects.Where(effect => effect.Kind != EffectKind.BlendMode).ToArray() },
                 parent, false, true);
@@ -45,6 +46,7 @@ public sealed partial class SkiaRenderer
                 new SKRuntimeEffectChildren(opaque) { ["basis"] = baseShader });
             if (opaqueBase is null) return false;
             DrawPointwiseShader(stackSurface.Canvas, opaqueBase);
+            stackSurface.Canvas.Translate(-region.X, -region.Y);
             foreach (var clipped in layers[1..])
                 draw(stackSurface.Canvas, clipped, parent, true, false);
             using var stackImage = stackSurface.Snapshot();
@@ -57,7 +59,10 @@ public sealed partial class SkiaRenderer
             using var blender = CreateBlender(blend);
             using var paint = new SKPaint { Shader = result, BlendMode = ToSkiaBlend(blend) };
             if (blender is not null) paint.Blender = blender;
+            dst.Save();
+            dst.Translate(region.X, region.Y);
             dst.DrawRect(SKRect.Create(region.Width, region.Height), paint);
+            dst.Restore();
             diagnostics?.Count("GPU clipping stack");
             return true;
         }

@@ -236,8 +236,7 @@ public sealed partial class SkiaRenderer
             SKImage? RenderRelief(SKShader? shader)
             {
                 if (shader is null) return null;
-                using var surface = SKSurface.Create(context, true,
-                    new SKImageInfo(width, height, SKColorType.RgbaF16, SKAlphaType.Premul));
+                using var surface = AllocateSpatialSurface(new(width, height, SKColorType.RgbaF16, SKAlphaType.Premul));
                 if (surface is null) return null;
                 DrawPointwiseShader(surface.Canvas, shader);
                 return surface.Snapshot();

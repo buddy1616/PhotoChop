@@ -76,6 +76,116 @@ public sealed class GpuIntegrationTests
         }
     }
 
+    [EglFact]
+    public void ClippedTransformedLayerUsesBothMasksAndOrderedBevelAndStroke()
+    {
+        using var egl = new EglContext();
+        var renderer = new SkiaRenderer { Diagnostics = new() };
+        using var gpu = renderer.CreateGpuCompositor(egl.Skia);
+        var fixture = RenderBenchmarkWorkload.CreateDocument(256, 240) with { Width = 1024, Height = 1024 };
+        var basis = fixture.Layers[1] with { Effects = [] };
+        foreach (var alignment in Enum.GetValues<StrokeAlignment>())
+        {
+            var styled = fixture.Layers[2] with
+            {
+                Clipped = true, Transform = new(X: -22, Rotation: 5),
+                Mask = new(65, 65, Enumerable.Repeat((byte)200, 65 * 65).ToArray(), 60, 60),
+                VectorMask = new([new([new(new(49, 49)), new(new(160, 49)), new(new(160, 139)), new(new(49, 139))], true)]),
+                Effects = [
+                    new("stroke", EffectKind.Stroke, A: 3, B: 25, Ink: "#FF111111", Mode: Blend.Multiply,
+                        Alignment: StrokeAlignment.Center, Stops: [new(0, "#FFF00000"), new(1, "#FF002060")]),
+                    new("bevel", EffectKind.BevelEmboss, A: 38, B: 42, Size: 4, Alignment: alignment,
+                        Lighting: new(Technique: BevelTechnique.ChiselHard))
+                ]
+            };
+            var doc = fixture with { Layers = [fixture.Layers[0], basis, styled] };
+            var actual = Assert.IsType<Pixels>(gpu.Composite(doc));
+            var fidelity = EffectBenchmarkReport.Compare(new SkiaRenderer().Composite(doc), actual);
+            Assert.InRange(fidelity.MaxAlphaDelta, 0, 4);
+            Assert.InRange(fidelity.MaxPremultipliedColorDelta, 0, 30);
+        }
+        var metrics = renderer.Diagnostics.Snapshot().Metrics;
+        foreach (var metric in new[] { "GPU effect · Stroke", "GPU effect · BevelEmboss", "GPU vector mask application",
+            "GPU raster mask application", "GPU clipping stack" })
+            Assert.Contains(metrics, item => item.Name == metric);
+        Assert.DoesNotContain(metrics, item => item.Name is "Effect Stroke (CPU)" or "Effect BevelEmboss (CPU)");
+    }
+
+    [EglFact]
+    public void DirtyClippingStackMatchesFullRenderAfterTransformedMaskEdit()
+    {
+        using var egl = new EglContext();
+        var renderer = new SkiaRenderer { Diagnostics = new() };
+        using var gpu = renderer.CreateGpuCompositor(egl.Skia);
+        var fixture = RenderBenchmarkWorkload.CreateDocument(1024, 1024);
+        var basis = fixture.Layers[1] with { Effects = [], Transform = new(5, 9, Rotation: 3),
+            Mask = new(110, 105, Enumerable.Repeat((byte)255, 110 * 105).ToArray(), 104, 98) };
+        var prior = fixture with { Layers = [fixture.Layers[0], basis, fixture.Layers[2] with { Effects = [], Clipped = true }] };
+        var stroke = new StrokeArgs([new(130, 130), new(145, 135)], 12, .8, .7, "#FF000000", false);
+        var target = prior.ReplaceLayer(basis.Id, basis with { Mask = renderer.PaintMask(prior, basis, stroke) });
+        var owner = new object();
+        var first = Assert.IsType<Pixels>(gpu.Composite(prior, cacheOwner: owner));
+        var updated = Assert.IsType<Pixels>(gpu.Composite(target, cacheOwner: owner));
+        using var fresh = renderer.CreateGpuCompositor(egl.Skia);
+        Assert.NotEqual(first.Rgba, updated.Rgba);
+        Assert.Equal(fresh.Composite(target)!.Rgba, updated.Rgba);
+        Assert.Contains(renderer.Diagnostics.Snapshot().Metrics, item => item.Name == "GPU dirty region composite");
+    }
+
+    [EglFact]
+    public void LocalStrokeRespectsBlurPaddingAndBlendedGlowUsesBackdrop()
+    {
+        using var egl = new EglContext();
+        var renderer = new SkiaRenderer { Diagnostics = new() };
+        using var gpu = renderer.CreateGpuCompositor(egl.Skia);
+        var fixture = RenderBenchmarkWorkload.CreateDocument(1024, 1024);
+        var layer = fixture.Layers[1] with { Effects = [
+            new("blur", EffectKind.GaussianBlur, A: 3),
+            new("glow", EffectKind.Glow, Size: 12, Alignment: StrokeAlignment.Outside, Mode: Blend.Multiply, Ink: "#FFE36335")
+        ] };
+        var before = fixture with { Layers = [fixture.Layers[0], layer] };
+        var stroke = new StrokeArgs([new(155, 146), new(172, 150)], 15, .8, .7, "#FFFF0000", false);
+        var target = before.ReplaceLayer(layer.Id, layer with { Pixels = renderer.Stroke(before, layer, stroke) });
+        var owner = new object();
+        Assert.NotNull(gpu.Composite(before, cacheOwner: owner));
+        var patched = Assert.IsType<Pixels>(gpu.Composite(target, cacheOwner: owner));
+        using var fresh = renderer.CreateGpuCompositor(egl.Skia);
+        Assert.Equal(fresh.Composite(target)!.Rgba, patched.Rgba);
+        var cpu = new SkiaRenderer().Composite(target);
+        Assert.InRange(EffectBenchmarkReport.Compare(cpu, patched).MaxPremultipliedColorDelta, 0, 10);
+        var metrics = renderer.Diagnostics.Snapshot().Metrics;
+        Assert.Contains(metrics, item => item.Name == "GPU dirty region composite");
+        Assert.Contains(metrics, item => item.Name == "GPU effect · Glow");
+        Assert.DoesNotContain(metrics, item => item.Name == "Effect Glow (CPU)");
+    }
+
+    [EglFact]
+    public void MaskedStyledGroupKeepsChildAndGroupEffectsOnGpu()
+    {
+        using var egl = new EglContext();
+        var renderer = new SkiaRenderer { Diagnostics = new() };
+        using var gpu = renderer.CreateGpuCompositor(egl.Skia);
+        var fixture = RenderBenchmarkWorkload.CreateDocument(240, 240) with { Width = 1024, Height = 1024 };
+        var member = fixture.Layers[1] with { Effects = [new("stroke", EffectKind.Stroke, A: 3, Ink: "#FF7711D3")] };
+        var group = new Layer("group", "Group", LayerKind.Group)
+        {
+            Children = [member], Clipped = true, Opacity = .8, FillOpacity = .9,
+            Mask = new(120, 120, Enumerable.Repeat((byte)192, 120 * 120).ToArray(), 32, 32, 0),
+            VectorMask = new([new([new(new(30, 30)), new(new(155, 30)), new(new(155, 155)), new(new(30, 155))], true)]),
+            Effects = [new("center-glow", EffectKind.Glow, Size: 5, Alignment: StrokeAlignment.Center, Ink: "#FF0020EE")]
+        };
+        var document = fixture with { Layers = [fixture.Layers[0], fixture.Layers[2] with { Effects = [] }, group] };
+        var actual = Assert.IsType<Pixels>(gpu.Composite(document));
+        var fidelity = EffectBenchmarkReport.Compare(new SkiaRenderer().Composite(document), actual);
+        Assert.InRange(fidelity.MaxAlphaDelta, 0, 4);
+        Assert.InRange(fidelity.MaxPremultipliedColorDelta, 0, 12);
+        var metrics = renderer.Diagnostics.Snapshot().Metrics;
+        Assert.Contains(metrics, item => item.Name == "GPU isolated group");
+        Assert.Contains(metrics, item => item.Name == "GPU effect · Glow");
+        Assert.Contains(metrics, item => item.Name == "GPU effect · Stroke");
+        Assert.DoesNotContain(metrics, item => item.Name is "Effect Glow (CPU)" or "Effect Stroke (CPU)");
+    }
+
     private sealed class EglFactAttribute : FactAttribute
     {
         public EglFactAttribute()

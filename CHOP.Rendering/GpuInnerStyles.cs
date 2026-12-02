@@ -20,17 +20,25 @@ public sealed partial class SkiaRenderer
         """;
 
     private static readonly Lazy<SKRuntimeEffect?> InnerStyleShader = new(() => Compile(PointwiseSource
-        .Replace("uniform float4 paramsB;", "uniform float4 paramsB; uniform shader coverage;\n" + CoverageCurveSource, StringComparison.Ordinal)
+        .Replace("uniform float4 paramsB;", "uniform float4 paramsB; uniform shader coverage; uniform int centered; uniform int premultiplied;\n" + CoverageCurveSource, StringComparison.Ordinal)
         .Replace("if (operation == 0) {", """
             if (operation == 7) {
+                if (premultiplied != 0 && x.a > 0)
+                    x.rgb = floor(clamp(x.rgb/x.a,0,1)*255+.5)/255;
                 float a = coverage.eval(p + paramsB.xy).a;
                 int contour = int(paramsB.z);
                 float weight = paramsB.w == 1 ? curve(1-a, contour) : 1-curve(a, contour);
                 x.rgb = mix(x.rgb, overlay(x.rgb, paramsA.rgb), weight * paramsA.a);
             } else if (operation == 0) {
             """, StringComparison.Ordinal)
-        .Replace("return floor(clamp(x,0,1)*255+.5)/255;", "x = floor(clamp(x,0,1)*255+.5)/255; return float4(x.rgb*x.a,x.a);",
-            StringComparison.Ordinal)));
+        .Replace("return floor(clamp(x,0,1)*255+.5)/255;", """
+            if (centered != 0) {
+                float outer = curve(coverage.eval(p).a,int(paramsB.z)) * paramsA.a;
+                return float4(x.rgb*x.a,x.a) + float4(paramsA.rgb*outer,outer)*(1-x.a);
+            }
+            x = floor(clamp(x,0,1)*255+.5)/255;
+            return float4(x.rgb*x.a,x.a);
+            """, StringComparison.Ordinal)));
 
     private static readonly Lazy<SKRuntimeEffect?> OuterGlowShader = new(() => Compile(CoverageCurveSource + """
         uniform shader coverage;
@@ -54,12 +62,14 @@ public sealed partial class SkiaRenderer
             if (effect.ProfiledCmykStyle || !CanUseGpuBlur(sigma, feature) || spread > MaxMorphologyRadius ||
                 InnerStyleShader.Value is not { } shader) return false;
             int pad = (int)Math.Ceiling(3 * sigma);
+            int outputPad = effect.Kind == EffectKind.Glow && effect.Alignment == StrokeAlignment.Center
+                ? (int)Math.Ceiling(effect.Size * 3) + spread : 0;
             var ink = PixelValue.FromArgb(Format.Color(effect.Ink));
             double angle = effect.A * Math.PI / 180;
             int dx = shadow ? (int)Math.Round(Math.Cos(angle) * effect.B) : 0;
             int dy = shadow ? (int)Math.Round(Math.Sin(angle) * effect.B) : 0;
             return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect, stage,
-                pixels => new(0, 0, pixels.Width, pixels.Height),
+                pixels => new(-outputPad, -outputPad, pixels.Width + 2 * outputPad, pixels.Height + 2 * outputPad),
                 (image, region) =>
                 {
                     using var filtered = CreateBlurredAlpha(image, effect, spread, sigma, feature);
@@ -71,6 +81,7 @@ public sealed partial class SkiaRenderer
                     var uniforms = new SKRuntimeEffectUniforms(shader)
                     {
                         ["operation"] = 7, ["blendMode"] = (int)effect.Mode,
+                        ["centered"] = outputPad > 0 ? 1 : 0, ["premultiplied"] = image.AlphaType == SKAlphaType.Premul ? 1 : 0,
                         ["paramsA"] = new[] { (float)ink.R, (float)ink.G, (float)ink.B, (float)(ink.A * effect.Opacity) },
                         ["paramsB"] = new[] { (float)dx, (float)dy, (float)effect.Contour, shadow ? 1f : 0f }
                     };
@@ -78,6 +89,7 @@ public sealed partial class SkiaRenderer
                         { ["inputImage"] = source, ["coverage"] = alpha });
                     using var result = CreateSpatialSurface(region.Width, region.Height);
                     if (styled is null || result is null) return null;
+                    result.Canvas.Translate(-region.X, -region.Y);
                     DrawPointwiseShader(result.Canvas, styled);
                     return result.Snapshot();
                 });
@@ -111,7 +123,7 @@ public sealed partial class SkiaRenderer
                     using var result = CreateSpatialSurface(region.Width, region.Height);
                     if (styled is null || result is null) return null;
                     DrawPointwiseShader(result.Canvas, styled);
-                    result.Canvas.DrawImage(image, padding, padding);
+                    if (stage?.HaloOnly != true) result.Canvas.DrawImage(image, padding, padding);
                     return result.Snapshot();
                 });
         }

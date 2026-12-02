@@ -187,8 +187,17 @@ public sealed partial class SkiaRenderer
         }
         """));
 
+    private static (string Name, Lazy<SKRuntimeEffect?> Effect)[] RuntimeEffects =>
+    [
+        ("pointwise", PointwiseShader), ("gradient", GradientShader), ("pattern", PatternShader),
+        ("Gaussian", GaussianShader), ("morphology", MorphologyShader), ("stroke", StrokeCoverageShader),
+        ("shadow", ShadowCoverageShader), ("shadow contour", SoftShadowContourShader), ("inner style", InnerStyleShader),
+        ("outer glow", OuterGlowShader), ("bevel distance", BevelDistance), ("bevel relief", BevelBox),
+        ("bevel lighting", BevelLightingShader), ("mask", ApplyRasterMaskShader), ("clipping", RestoreClipAlpha)
+    ];
+
     public static string GpuRuntimeEffectStatus =>
-        $"Pointwise: {Status(PointwiseShader)}; gradient: {Status(GradientShader)}; pattern: {Status(PatternShader)}.";
+        string.Join("; ", RuntimeEffects.Select(item => $"{item.Name}: {Status(item.Effect)}")) + ".";
 
     private static string Status(Lazy<SKRuntimeEffect?> effect) =>
         !effect.IsValueCreated ? "cold" : effect.Value is null ? "unavailable" : "initialized";

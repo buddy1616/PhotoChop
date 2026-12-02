@@ -56,11 +56,30 @@ public sealed partial class SkiaRenderer
         private SKImageInfo retainedInfo;
         private Document? retainedDocument;
         private object? retainedDocumentOwner;
+        private string readbackWork = "steady frame";
         private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pixels, EffectTextureKeys> effectKeys = new();
         private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pixels, EffectTextureKeys> stackEffectKeys = new();
 
         private sealed record LayerRevision(Pixels Pixels, PixelShift[] Shifts, object Owner);
         private readonly Dictionary<object, Dictionary<string, LayerRevision>> revisionOwners = new(ReferenceEqualityComparer.Instance);
+        private sealed record MaskRevision(AlphaMask Mask, object Owner);
+        private readonly Dictionary<object, Dictionary<string, MaskRevision>> maskOwners = new(ReferenceEqualityComparer.Instance);
+
+        private object? MaskOwner(object? document, Layer layer, List<object> obsolete)
+        {
+            if (document is null) return null;
+            if (!maskOwners.TryGetValue(document, out var layers)) maskOwners.Add(document, layers = new());
+            if (layers.TryGetValue(layer.Id, out var prior))
+            {
+                if (ReferenceEquals(prior.Mask, layer.Mask) && layer.MaskEnabled) return prior.Owner;
+                obsolete.Add(prior.Owner);
+                layers.Remove(layer.Id);
+            }
+            if (layer.Mask is not { } mask || !layer.MaskEnabled) return null;
+            var owner = new object();
+            layers.Add(layer.Id, new(mask, owner));
+            return owner;
+        }
 
         private object? RevisionOwner(object? document, Layer layer, List<object> obsolete)
         {
@@ -92,19 +111,26 @@ public sealed partial class SkiaRenderer
             Pixels? pixels = null;
             Present(document, surface =>
             {
-                var diagnostics = renderer.Diagnostics;
-                if (diagnostics is not null) measureExecution?.Invoke(surface, diagnostics);
-                pixels = ReadIntoArray(document.Width, document.Height, (target, address) =>
-                {
-                    long start = diagnostics is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
-                    bool read = surface.ReadPixels(target, address, target.RowBytes, 0, 0);
-                    diagnostics?.RecordElapsed("GPU readback (includes flush and GPU wait)", start,
-                        read ? (long)target.RowBytes * target.Height : 0);
-                    return read;
-                });
+                pixels = ReadSurface(surface, document.Width, document.Height, measureExecution);
                 return true;
             }, cacheOwner);
             return pixels;
+        }
+
+        public Pixels ReadSurface(SKSurface surface, int width, int height, Action<SKSurface, RenderDiagnostics>? measureExecution = null)
+        {
+            var diagnostics = renderer.Diagnostics;
+            if (diagnostics is not null) measureExecution?.Invoke(surface, diagnostics);
+            return ReadIntoArray(width, height, (target, address) =>
+            {
+                long start = diagnostics is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
+                bool read = surface.ReadPixels(target, address, target.RowBytes, 0, 0);
+                long bytes = read ? (long)target.RowBytes * target.Height : 0;
+                diagnostics?.RecordElapsed("GPU readback (includes flush and GPU wait)", start, bytes);
+                if (diagnostics is not null && System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 20)
+                    diagnostics.RecordElapsed($"GPU slow readback · {readbackWork}", start, bytes);
+                return read;
+            });
         }
 
         /// <summary>Present the composited GPU surface on the context thread. The callback borrows the surface.</summary>
@@ -115,14 +141,13 @@ public sealed partial class SkiaRenderer
             if (!CanCompositeOnGpu(document)) return false;
             if (context.IsAbandoned) throw new InvalidOperationException("Skia lost the OpenGL context.");
             if (Math.Max(document.Width, document.Height) > context.MaxRenderTargetSize) return false;
-            if (cacheOwner is not null && revisionOwners.TryGetValue(cacheOwner, out var knownLayers))
+            if (cacheOwner is not null)
             {
                 var currentLayers = document.AllLayers().Select(layer => layer.Id).ToHashSet(StringComparer.Ordinal);
-                foreach (var id in knownLayers.Keys.Where(id => !currentLayers.Contains(id)).ToArray())
-                {
-                    textures.ReleaseOwner(knownLayers[id].Owner, diagnostics, "GPU deleted layer release");
-                    knownLayers.Remove(id);
-                }
+                if (revisionOwners.TryGetValue(cacheOwner, out var knownLayers))
+                    ReleaseDeleted(knownLayers, item => item.Owner, currentLayers);
+                if (maskOwners.TryGetValue(cacheOwner, out var knownMasks))
+                    ReleaseDeleted(knownMasks, item => item.Owner, currentLayers);
             }
             var region = new Area(0, 0, document.Width, document.Height);
             var info = new SKImageInfo(region.Width, region.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
@@ -149,10 +174,14 @@ public sealed partial class SkiaRenderer
             }
             if (surface is null) return false;
             using var temporary = retain ? null : surface;
+            var coldShaders = diagnostics is null ? [] : RuntimeEffects.Where(item => !item.Effect.IsValueCreated).ToArray();
+            long previousEvictions = textures.Evictions;
+            long previousAllocations = spatialAllocations;
             var obsolete = new List<object>();
             var canvas = surface.Canvas;
             var dirty = retain && retainedDocument is { } previous && document.Color == PixelBuffer.Rgba8 &&
-                ReferenceEquals(retainedDocumentOwner, cacheOwner) ? renderer.FindDirtyBrushBounds(previous, document) : null;
+                ReferenceEquals(retainedDocumentOwner, cacheOwner) ? renderer.FindDirtyBrushBounds(previous, document, allowAffine: true) : null;
+            var compositingBounds = dirty ?? region;
             retainedDocument = null;
             canvas.Save();
             try
@@ -182,9 +211,28 @@ public sealed partial class SkiaRenderer
                 retainedDocument = document;
                 retainedDocumentOwner = cacheOwner;
             }
+            if (diagnostics is not null)
+            {
+                var initialized = coldShaders.Where(item => item.Effect.IsValueCreated).ToArray();
+                foreach (var item in initialized) diagnostics.Count($"GPU first shader use · {item.Name}");
+                if (initialized.Length != 0) readbackWork = "first shader use";
+                else if (textures.Evictions != previousEvictions) readbackWork = "texture cache eviction";
+                else if (spatialAllocations != previousAllocations) readbackWork = "spatial target allocation";
+                else if (dirty is not null) readbackWork = "dirty region";
+                else readbackWork = "no new shader or spatial target";
+            }
             bool displayed = present(surface);
             RecordMemory();
             return displayed;
+
+            void ReleaseDeleted<T>(Dictionary<string, T> entries, Func<T, object> ownership, HashSet<string> current)
+            {
+                foreach (var id in entries.Keys.Where(id => !current.Contains(id)).ToArray())
+                {
+                    textures.ReleaseOwner(ownership(entries[id]), diagnostics, "GPU deleted layer release");
+                    entries.Remove(id);
+                }
+            }
 
             void DrawTierOnGpu(SKCanvas destination, Layer[] layers, SKMatrix parent)
             {
@@ -196,11 +244,28 @@ public sealed partial class SkiaRenderer
                     else if (layers[start].Visible && layers[start].Opacity > 0)
                     {
                         var stack = layers.AsSpan(start, end - start);
-                        if (!DrawGpuClippingStack(destination, stack, region, parent, DrawLayer))
-                            renderer.DrawClippingStack(destination, stack, region, parent, precision: null);
+                        // A smaller origin can shift fractional sample locations by one quantization step.
+                        // Resampled members retain whole-stack coordinates while the destination remains clipped.
+                        var stackBounds = compositingBounds;
+                        if (dirty is not null)
+                            foreach (var item in stack)
+                                if (!UsesIntegerSampling(item, parent))
+                                {
+                                    stackBounds = region;
+                                    break;
+                                }
+                        if (!DrawGpuClippingStack(destination, stack, stackBounds, parent, DrawLayer))
+                            renderer.DrawClippingStack(destination, stack, stackBounds, parent, precision: null);
                     }
                     start = end;
                 }
+            }
+
+            static bool UsesIntegerSampling(Layer layer, SKMatrix parent)
+            {
+                var world = SKMatrix.Concat(parent, LayerMatrix(layer, !layer.TransformsEnabled));
+                return SpatialMatrix(layer) == SKMatrix.Identity && layer.RasterGrid is null && IntegerTranslation(world) &&
+                    layer.Children.All(child => UsesIntegerSampling(child, world));
             }
 
             void DrawLayer(SKCanvas destination, Layer layer, SKMatrix parent,
@@ -209,10 +274,12 @@ public sealed partial class SkiaRenderer
                 if (!layer.Visible || layer.Opacity == 0) return;
                 if (layer.Kind != LayerKind.Group || !CanDrawGroupDirectly(layer))
                 {
+                    if (layer.Kind == LayerKind.Group && document.Color == PixelBuffer.Rgba8 && document.IccProfile is null &&
+                        TryDrawIsolatedGroup(destination, layer, region, parent, cacheOwner, obsolete, DrawTierOnGpu)) return;
                     var owner = RevisionOwner(cacheOwner, layer, obsolete);
                     renderer.Draw(destination, layer, region, parent, (c, frame, paint) => DrawGpuFrame(c, frame, paint, owner),
                         drawEffects: document.Color == PixelBuffer.Rgba8 && document.IccProfile is null
-                            ? (c, item, chain, bounds, paint) => DrawGpuEffects(c, item, chain, bounds, paint, owner) : null);
+                            ? (c, item, chain, bounds, paint, glow) => DrawGpuEffects(c, item, chain, bounds, paint, owner, glow) : null);
                     return;
                 }
                 using var timing = renderer.MeasureLayer(layer);
@@ -224,13 +291,23 @@ public sealed partial class SkiaRenderer
                 if (isolate) destination.Restore();
             }
 
-            bool DrawGpuEffects(SKCanvas target, Layer layer, Effect[] effects, Area? fillArea, SKPaint paint, object? owner)
+            bool DrawGpuEffects(SKCanvas target, Layer layer, Effect[] effects, Area? fillArea, SKPaint paint, object? owner, Effect? backdropGlow)
             {
                 if (layer.Kind == LayerKind.Path ||
                     layer.FillOpacity != 1 && !effectOptions.Allows(EffectKind.Opacity)) return false;
                 var ordered = OrderedEffects(effects).Where(ProcessesPixels).ToArray();
-                if (ordered.Length == 0 && layer.FillOpacity == 1 && layer.MaskEnabled && layer.Mask is { } mask &&
-                    TryDrawGpuMask(target, layer, mask, fillArea, paint, owner, cacheOwner)) return true;
+                var maskOwner = MaskOwner(cacheOwner, layer, obsolete);
+                if (backdropGlow is not null)
+                {
+                    if (TryDrawStyleStack(target, layer, fillArea, paint, owner, maskOwner, cacheOwner, ordered, backdropGlow))
+                        return true;
+                    diagnostics?.Count("GPU effect fallback · Glow · backdrop blend, kernel, or GPU surface");
+                    return false;
+                }
+                bool hasMask = layer.MaskEnabled && layer.Mask is not null || ActiveVectorMask(layer.VectorMask);
+                if (ordered.Length == 0 && layer.FillOpacity == 1 && hasMask &&
+                    TryDrawGpuMask(target, layer, fillArea, paint, owner, maskOwner)) return true;
+                if (TryDrawStyleStack(target, layer, fillArea, paint, owner, maskOwner, cacheOwner, ordered)) return true;
                 if (layer.FillOpacity == 1 && ordered is [{ Kind: EffectKind.Stroke } stroke] &&
                     effectOptions.Allows(stroke.Kind))
                 {
@@ -254,7 +331,7 @@ public sealed partial class SkiaRenderer
                     return false;
                 }
                 if (layer.FillOpacity == 1 && ordered is [var style] &&
-                    (style.Kind == EffectKind.InnerShadow || style.Kind == EffectKind.Glow && style.Alignment == StrokeAlignment.Inside) &&
+                    (style.Kind == EffectKind.InnerShadow || style.Kind == EffectKind.Glow && style.Alignment != StrokeAlignment.Outside) &&
                     effectOptions.Allows(style.Kind))
                 {
                     if (TryDrawInnerStyle(target, layer, fillArea, paint, owner, style)) return true;
@@ -279,8 +356,6 @@ public sealed partial class SkiaRenderer
                     diagnostics?.Count("GPU effect fallback · BevelEmboss · unsupported bevel settings or GPU surface");
                     return false;
                 }
-                if (TryDrawStyleStack(target, layer, fillArea, paint, owner, cacheOwner, ordered)) return true;
-
                 int start = ordered.Length;
                 while (start > 0 && effectOptions.Allows(ordered[start - 1].Kind) && CanRunPointwise(ordered[start - 1])) start--;
                 void Fallback(IEnumerable<Effect> items, string reason)
@@ -446,6 +521,8 @@ public sealed partial class SkiaRenderer
             textures.ReleaseOwner(owner, renderer.Diagnostics);
             if (revisionOwners.Remove(owner, out var layers))
                 foreach (var revision in layers.Values) textures.ReleaseOwner(revision.Owner, renderer.Diagnostics);
+            if (maskOwners.Remove(owner, out var masks))
+                foreach (var revision in masks.Values) textures.ReleaseOwner(revision.Owner, renderer.Diagnostics);
             ReleaseSurface();
             if (!context.IsAbandoned) context.PurgeUnlockedResources(false);
             RecordMemory();
@@ -453,6 +530,7 @@ public sealed partial class SkiaRenderer
 
         public void TrimResources()
         {
+            using var timing = renderer.Diagnostics?.Measure("GPU resource trim (CPU)");
             textures.Clear(renderer.Diagnostics, "GPU texture cache pressure eviction");
             ReleaseSurface();
             if (!context.IsAbandoned) context.PurgeUnlockedResources(false);
@@ -463,6 +541,8 @@ public sealed partial class SkiaRenderer
         {
             if (renderer.Diagnostics is not { } diagnostics || context.IsAbandoned) return;
             context.GetResourceCacheUsage(out _, out long skiaBytes);
+            if (skiaBytes >= budget.ResourceBytes * .9)
+                diagnostics.Count("GPU Skia resource cache near configured limit");
             diagnostics.GpuMemory(textures.Bytes, skiaBytes);
         }
 
@@ -516,6 +596,7 @@ public sealed partial class SkiaRenderer
         private readonly HashSet<SKImage> deferredDisposals = new(ReferenceEqualityComparer.Instance);
 
         public long Bytes => bytes;
+        public long Evictions { get; private set; }
 
         public void Use(Pixels pixels, Func<Pixels, SKImage> make, Action<SKImage> draw,
             RenderDiagnostics? diagnostics, string metric, object? owner = null, long? imageBytes = null)
@@ -536,6 +617,7 @@ public sealed partial class SkiaRenderer
                     var image = make(pixels);
                     while (bytes + size > capacity)
                     {
+                        Evictions++;
                         diagnostics?.Count(metric + " eviction", order.Last!.Value.Bytes);
                         Remove(order.Last!);
                     }

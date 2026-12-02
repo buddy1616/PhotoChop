@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Chop.Core;
+using SkiaSharp;
 
 namespace Chop.Rendering;
 
@@ -26,7 +27,7 @@ public sealed partial class SkiaRenderer
         return new(target.Width, target.Height, bytes);
     }
 
-    private Area? FindDirtyBrushBounds(Document prior, Document target)
+    private Area? FindDirtyBrushBounds(Document prior, Document target, bool allowAffine = false)
     {
         if (prior.Width != target.Width || prior.Height != target.Height ||
             prior.Color != target.Color || target.Color.Mode != ChannelColorMode.Rgb ||
@@ -35,28 +36,7 @@ public sealed partial class SkiaRenderer
             return null;
 
         Area? dirty = null;
-        for (int i = 0; i < target.Layers.Length; i++)
-        {
-            var layer = target.Layers[i];
-            var previous = prior.Layers[i];
-            // Flat sources with no spatial filters have no dependencies beyond the brush bounds.
-            if (layer.Kind is not (LayerKind.Raster or LayerKind.Fill) || layer.Clipped ||
-                layer.Effects.Any(ProcessesPixels) || ActiveVectorMask(layer.VectorMask) ||
-                layer.Transform != new Transform() || layer.Placement != new Placement() ||
-                layer.RasterGrid is not null || layer.ImagePlacement is not null)
-                return null;
-            if (ReferenceEquals(layer, previous)) continue;
-            if (dirty is not null || layer.Kind != LayerKind.Raster || layer.PixelShifts.Length != 0) return null;
-            if (layer.Pixels is { } pixels && (layer with { Pixels = previous.Pixels }) == previous &&
-                strokeDirtyAreas.TryGetValue(pixels, out var edit) && edit.Previous.TryGetTarget(out var source) &&
-                ReferenceEquals(previous.Pixels, source))
-                dirty = edit.Bounds;
-            else if (layer.Mask is { } mask && (layer with { Mask = previous.Mask }) == previous &&
-                maskDirtyAreas.TryGetValue(mask, out var maskEdit) && maskEdit.Previous.TryGetTarget(out var priorMask) &&
-                ReferenceEquals(previous.Mask, priorMask))
-                dirty = maskEdit.LocalBounds with { X = maskEdit.LocalBounds.X + mask.X, Y = maskEdit.LocalBounds.Y + mask.Y };
-            else return null;
-        }
+        if (!InspectTier(prior.Layers, target.Layers, SKMatrix.Identity)) return null;
         if (dirty is not { } bounds) return null;
         int x = Math.Max(0, bounds.X), y = Math.Max(0, bounds.Y);
         int width = Math.Min(target.Width, bounds.X + bounds.Width) - x;
@@ -65,6 +45,97 @@ public sealed partial class SkiaRenderer
         if ((long)width * height > (long)target.Width * target.Height / 3) return null;
 
         return new(x, y, width, height);
+
+        bool InspectTier(Layer[] before, Layer[] after, SKMatrix parent)
+        {
+            if (before.Length != after.Length) return false;
+            for (int i = 0; i < after.Length; i++)
+            {
+                var layer = after[i];
+                var previous = before[i];
+                if (layer.Kind == LayerKind.Group)
+                {
+                    // Isolated groups can depend on the entire group bounds.
+                    if (!CanDrawGroupDirectly(layer) || (layer with { Children = previous.Children }) != previous ||
+                        !InspectTier(previous.Children, layer.Children, SKMatrix.Concat(parent,
+                            LayerMatrix(layer, !layer.TransformsEnabled)))) return false;
+                    continue;
+                }
+
+                if (layer.Kind is not (LayerKind.Raster or LayerKind.Fill) ||
+                    layer.Kind == LayerKind.Fill && layer.Effects.Any(ProcessesPixels)) return false;
+                if (ReferenceEquals(layer, previous)) continue;
+                if (dirty is not null || layer.Kind != LayerKind.Raster || layer.PixelShifts.Length != 0 ||
+                    ActiveVectorMask(layer.VectorMask) ||
+                    layer.RasterGrid is not null || SpatialMatrix(layer) != SKMatrix.Identity)
+                    return false;
+                var world = SKMatrix.Concat(parent, LayerMatrix(layer, !layer.TransformsEnabled));
+                if (!allowAffine && !IntegerTranslation(world)) return false;
+                Area local;
+                if (layer.Pixels is { } pixels && (layer with { Pixels = previous.Pixels }) == previous &&
+                    strokeDirtyAreas.TryGetValue(pixels, out var edit) && edit.Previous.TryGetTarget(out var source) &&
+                    ReferenceEquals(previous.Pixels, source))
+                    local = edit.Bounds;
+                else if (layer.Mask is { } mask && (layer with { Mask = previous.Mask }) == previous &&
+                    maskDirtyAreas.TryGetValue(mask, out var maskEdit) && maskEdit.Previous.TryGetTarget(out var priorMask) &&
+                    ReferenceEquals(previous.Mask, priorMask))
+                    local = maskEdit.LocalBounds with { X = maskEdit.LocalBounds.X + mask.X, Y = maskEdit.LocalBounds.Y + mask.Y };
+                else return false;
+                int padding = 0;
+                if (layer.TransformsEnabled)
+                {
+                    if (layer.Pixels is not { } afterPixels || previous.Pixels is not { } beforePixels ||
+                        afterPixels.Width != beforePixels.Width || afterPixels.Height != beforePixels.Height)
+                    {
+                        if (layer.Effects.Any(ProcessesPixels)) return false;
+                    }
+                    foreach (var effect in layer.Effects.Where(ProcessesPixels))
+                    {
+                        if (EffectSupport(effect) is not { } reach || padding + reach > 16_384) return false;
+                        padding += (int)Math.Ceiling(reach);
+                    }
+                }
+                var localBounds = SKRect.Create(local.X - padding, local.Y - padding,
+                    local.Width + 2 * padding, local.Height + 2 * padding);
+                // Linear image sampling may draw from the pixels next to the changed source rectangle.
+                if (!IntegerTranslation(world)) localBounds.Inflate(2, 2);
+                var projected = world.MapRect(localBounds);
+                if (!float.IsFinite(projected.Left) || !float.IsFinite(projected.Top) ||
+                    !float.IsFinite(projected.Right) || !float.IsFinite(projected.Bottom)) return false;
+                var canvas = SKRect.Create(target.Width, target.Height);
+                if (!projected.IntersectsWith(canvas)) dirty = new(0, 0, 0, 0);
+                else
+                {
+                    projected.Intersect(canvas);
+                    int left = (int)MathF.Floor(projected.Left), top = (int)MathF.Floor(projected.Top);
+                    dirty = new(left, top, (int)MathF.Ceiling(projected.Right) - left, (int)MathF.Ceiling(projected.Bottom) - top);
+                }
+            }
+            return true;
+        }
+    }
+
+    private static bool IntegerTranslation(SKMatrix world) =>
+        world == SKMatrix.CreateTranslation(world.TransX, world.TransY) &&
+        world.TransX == MathF.Truncate(world.TransX) && world.TransY == MathF.Truncate(world.TransY);
+
+    private static double? EffectSupport(Effect effect)
+    {
+        // Allow only filters whose output at each pixel depends on a known local neighborhood.
+        double? reach = effect.Kind switch
+        {
+            EffectKind.GaussianBlur => 3 * effect.A + 2,
+            EffectKind.DropShadow => Math.Abs(effect.B) + 4 * effect.Size + 2,
+            EffectKind.InnerShadow => Math.Abs(effect.B) + 3 * effect.Size + 2,
+            EffectKind.Glow => 4 * effect.Size + 2,
+            EffectKind.Stroke => effect.A + 2,
+            EffectKind.BevelEmboss => 4 * effect.Size + 3 * (effect.Lighting?.Soften ?? 0) + 4,
+            EffectKind.GradientOverlay or EffectKind.PatternOverlay or EffectKind.ColorOverlay or
+                EffectKind.BrightnessContrast or EffectKind.HueSaturation or EffectKind.Grayscale or
+                EffectKind.Opacity or EffectKind.Burn or EffectKind.Dodge => 0,
+            _ => null
+        };
+        return reach is >= 0 and <= 16_384 ? reach : null;
     }
 
 }

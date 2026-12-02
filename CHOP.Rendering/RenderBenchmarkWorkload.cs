@@ -4,7 +4,7 @@ namespace Chop.Rendering;
 
 public sealed record RenderBenchmarkScenario(string Name, int Samples,
     Func<CommandEngine, Document, int, Document> Prepare, bool Cold = false, EffectKind[]? ExpectedEffects = null, bool ForceCpu = false,
-    Func<CommandEngine, Document, Document>? Start = null);
+    Func<CommandEngine, Document, Document>? Start = null, bool ShareViewport = false);
 
 public static partial class RenderBenchmarkWorkload
 {
@@ -18,6 +18,9 @@ public static partial class RenderBenchmarkWorkload
     {
         new("Cold render", 1, (_, doc, _) => doc),
         new("Cached renders", 5, (_, doc, _) => doc),
+        new("Shared viewport / cached frames", 4, (_, doc, _) => doc, ShareViewport: true),
+        new("Shared viewport / opacity edits", 4, (engine, doc, sample) =>
+            engine.Preview(doc, Command.Of("layer.opacity", .9 - sample * .08, "layer-1")), ShareViewport: true),
         new("Move layer", 3, (engine, doc, sample) => engine.Preview(doc,
             Command.Of("layer.move", new PointD(18 + sample * 14, 25), "layer-1"))),
         new("Opacity and blend edits", 3, (engine, doc, sample) =>

@@ -66,7 +66,11 @@ internal sealed class WindowsGpuCompositor : IDisposable
                 if (failure is not null && now < retryAfter) return new(null, failure);
                 try
                 {
-                    window ??= new GlWindow(textureOverrideMiB, resourceOverrideMiB);
+                    if (window is null)
+                    {
+                        using var timing = renderer.Diagnostics?.Measure("GPU OpenGL context initialization (CPU)");
+                        window = new GlWindow(textureOverrideMiB, resourceOverrideMiB);
+                    }
                     compositor ??= renderer.CreateGpuCompositor(window.Context, window.Budget, effectOptions);
                     if (Math.Max(document.Width, document.Height) > window.Context.MaxRenderTargetSize)
                         return new(null, "CPU · document exceeds GPU render target limits");
@@ -83,16 +87,24 @@ internal sealed class WindowsGpuCompositor : IDisposable
                     }
                     renderer.Diagnostics?.GpuConfiguration(window.Adapter, window.AvailableMiB, window.Budget);
                     if (!shareViewport && resources is not null) resources.NextThumbnailAt = 0;
-                    if (shareViewport && window.Presentation is { } presentation)
+                    var presentation = shareViewport ? window.Presentation : null;
+                    if (shareViewport && presentation is null)
+                        renderer.Diagnostics?.Count("GPU shared viewport unavailable on adapter");
+                    if (presentation is not null)
                     {
                         WindowsGpuPresentation.Frame? frame = null;
-                        Pixels? thumbnail = null;
+                        Pixels? thumbnail = null, readback = null;
                         try
                         {
                             if (compositor.Present(document, surface =>
                             {
                                 frame = presentation.Share(window.Context, surface, document.Width, document.Height, renderer.Diagnostics);
-                                if (frame is null) return false;
+                                if (frame is null)
+                                {
+                                    renderer.Diagnostics?.Count("GPU shared viewport readback fallback");
+                                    readback = compositor.ReadSurface(surface, document.Width, document.Height, window.MeasureExecution);
+                                    return true;
+                                }
                                 if (resources is null || now >= resources.NextThumbnailAt)
                                 {
                                     thumbnail = compositor.ReadThumbnail(surface, document.Width, document.Height, 144);
@@ -101,13 +113,13 @@ internal sealed class WindowsGpuCompositor : IDisposable
                                 return true;
                             }, resources))
                             {
+                                if (readback is not null) return new(readback, "GPU · Skia OpenGL");
                                 var result = new Result(null, "GPU · shared WPF surface", frame, thumbnail);
                                 frame = null;
                                 return result;
                             }
                         }
                         finally { frame?.Dispose(); }
-                        renderer.Diagnostics?.Count("GPU shared viewport readback fallback");
                     }
                     if (compositor.Composite(document, renderer.Diagnostics is null ? null : window.MeasureExecution, resources) is { } pixels)
                         return new(pixels, "GPU · Skia OpenGL");
