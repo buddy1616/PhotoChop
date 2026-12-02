@@ -1207,7 +1207,10 @@ public sealed partial class SkiaRenderer : IRasterBackend
             (alpha ??= (byte[])mask.Alpha.Clone())[index] = next;
         }
         Diagnostics?.Count("CPU mask brush region pixels", (long)area.Width * area.Height);
-        return alpha is null ? mask : mask with { Alpha = alpha };
+        if (alpha is null) return mask;
+        var painted = mask with { Alpha = alpha };
+        maskDirtyAreas.Add(painted, new(new(mask), area));
+        return painted;
     }
 
     private readonly ConditionalWeakTable<Layer, RasterEdit> resolved = new();

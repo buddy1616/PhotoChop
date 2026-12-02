@@ -54,12 +54,15 @@ public sealed partial class SkiaRenderer
         private readonly GpuEffectOptions effectOptions;
         private SKSurface? retainedSurface;
         private SKImageInfo retainedInfo;
+        private Document? retainedDocument;
+        private object? retainedDocumentOwner;
         private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pixels, EffectTextureKeys> effectKeys = new();
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pixels, EffectTextureKeys> stackEffectKeys = new();
 
         private sealed record LayerRevision(Pixels Pixels, PixelShift[] Shifts, object Owner);
         private readonly Dictionary<object, Dictionary<string, LayerRevision>> revisionOwners = new(ReferenceEqualityComparer.Instance);
 
-        private object? RevisionOwner(object? document, Layer layer)
+        private object? RevisionOwner(object? document, Layer layer, List<object> obsolete)
         {
             if (document is null || layer.Kind != LayerKind.Raster || layer.Pixels is not { } pixels) return document;
             if (!revisionOwners.TryGetValue(document, out var layers)) revisionOwners.Add(document, layers = new());
@@ -67,7 +70,7 @@ public sealed partial class SkiaRenderer
             {
                 if (ReferenceEquals(previous.Pixels, pixels) && ReferenceEquals(previous.Shifts, layer.PixelShifts))
                     return previous.Owner;
-                textures.ReleaseOwner(previous.Owner, renderer.Diagnostics, "GPU obsolete pixel revision release");
+                obsolete.Add(previous.Owner);
             }
             var owner = new object();
             layers[layer.Id] = new(pixels, layer.PixelShifts, owner);
@@ -86,11 +89,32 @@ public sealed partial class SkiaRenderer
 
         public Pixels? Composite(Document document, Action<SKSurface, RenderDiagnostics>? measureExecution = null, object? cacheOwner = null)
         {
+            Pixels? pixels = null;
+            Present(document, surface =>
+            {
+                var diagnostics = renderer.Diagnostics;
+                if (diagnostics is not null) measureExecution?.Invoke(surface, diagnostics);
+                pixels = ReadIntoArray(document.Width, document.Height, (target, address) =>
+                {
+                    long start = diagnostics is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
+                    bool read = surface.ReadPixels(target, address, target.RowBytes, 0, 0);
+                    diagnostics?.RecordElapsed("GPU readback (includes flush and GPU wait)", start,
+                        read ? (long)target.RowBytes * target.Height : 0);
+                    return read;
+                });
+                return true;
+            }, cacheOwner);
+            return pixels;
+        }
+
+        /// <summary>Present the composited GPU surface on the context thread. The callback borrows the surface.</summary>
+        public bool Present(Document document, Func<SKSurface, bool> present, object? cacheOwner = null)
+        {
             var diagnostics = renderer.Diagnostics;
             using var timing = diagnostics?.Measure("GPU document composite (CPU wall time)");
-            if (!CanCompositeOnGpu(document)) return null;
+            if (!CanCompositeOnGpu(document)) return false;
             if (context.IsAbandoned) throw new InvalidOperationException("Skia lost the OpenGL context.");
-            if (Math.Max(document.Width, document.Height) > context.MaxRenderTargetSize) return null;
+            if (Math.Max(document.Width, document.Height) > context.MaxRenderTargetSize) return false;
             if (cacheOwner is not null && revisionOwners.TryGetValue(cacheOwner, out var knownLayers))
             {
                 var currentLayers = document.AllLayers().Select(layer => layer.Id).ToHashSet(StringComparer.Ordinal);
@@ -123,22 +147,44 @@ public sealed partial class SkiaRenderer
                     }
                 }
             }
-            if (surface is null) return null;
+            if (surface is null) return false;
             using var temporary = retain ? null : surface;
+            var obsolete = new List<object>();
             var canvas = surface.Canvas;
-            canvas.Clear(SKColors.Transparent);
-            DrawTierOnGpu(canvas, document.Layers, SKMatrix.Identity);
-            if (diagnostics is not null) measureExecution?.Invoke(surface, diagnostics);
-            var pixels = ReadIntoArray(region.Width, region.Height, (target, address) =>
+            var dirty = retain && retainedDocument is { } previous && document.Color == PixelBuffer.Rgba8 &&
+                ReferenceEquals(retainedDocumentOwner, cacheOwner) ? renderer.FindDirtyBrushBounds(previous, document) : null;
+            retainedDocument = null;
+            canvas.Save();
+            try
             {
-                long start = diagnostics is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
-                bool read = surface.ReadPixels(target, address, target.RowBytes, 0, 0);
-                diagnostics?.RecordElapsed("GPU readback (includes flush and GPU wait)", start,
-                    read ? (long)target.RowBytes * target.Height : 0);
-                return read;
-            });
+                if (dirty is { } area)
+                {
+                    canvas.ClipRect(SKRect.Create(area.X, area.Y, area.Width, area.Height));
+                    using var patch = diagnostics?.Measure("GPU dirty region submission (CPU)");
+                    diagnostics?.Count("GPU dirty region composite", (long)area.Width * area.Height * 4);
+                    canvas.DrawColor(SKColors.Transparent, SKBlendMode.Src);
+                    if (area.Width > 0 && area.Height > 0) DrawTierOnGpu(canvas, document.Layers, SKMatrix.Identity);
+                }
+                else
+                {
+                    canvas.Clear(SKColors.Transparent);
+                    DrawTierOnGpu(canvas, document.Layers, SKMatrix.Identity);
+                }
+            }
+            finally
+            {
+                canvas.Restore();
+                foreach (var owner in obsolete)
+                    textures.ReleaseOwner(owner, diagnostics, "GPU obsolete pixel revision release");
+            }
+            if (retain)
+            {
+                retainedDocument = document;
+                retainedDocumentOwner = cacheOwner;
+            }
+            bool displayed = present(surface);
             RecordMemory();
-            return pixels;
+            return displayed;
 
             void DrawTierOnGpu(SKCanvas destination, Layer[] layers, SKMatrix parent)
             {
@@ -163,7 +209,7 @@ public sealed partial class SkiaRenderer
                 if (!layer.Visible || layer.Opacity == 0) return;
                 if (layer.Kind != LayerKind.Group || !CanDrawGroupDirectly(layer))
                 {
-                    var owner = RevisionOwner(cacheOwner, layer);
+                    var owner = RevisionOwner(cacheOwner, layer, obsolete);
                     renderer.Draw(destination, layer, region, parent, (c, frame, paint) => DrawGpuFrame(c, frame, paint, owner),
                         drawEffects: document.Color == PixelBuffer.Rgba8 && document.IccProfile is null
                             ? (c, item, chain, bounds, paint) => DrawGpuEffects(c, item, chain, bounds, paint, owner) : null);
@@ -233,6 +279,8 @@ public sealed partial class SkiaRenderer
                     diagnostics?.Count("GPU effect fallback · BevelEmboss · unsupported bevel settings or GPU surface");
                     return false;
                 }
+                if (TryDrawStyleStack(target, layer, fillArea, paint, owner, cacheOwner, ordered)) return true;
+
                 int start = ordered.Length;
                 while (start > 0 && effectOptions.Allows(ordered[start - 1].Kind) && CanRunPointwise(ordered[start - 1])) start--;
                 void Fallback(IEnumerable<Effect> items, string reason)
@@ -248,7 +296,7 @@ public sealed partial class SkiaRenderer
                     Fallback([effect], !effectOptions.Allows(effect.Kind) ? "disabled in Preferences" :
                         CanRunPointwise(effect) ? "later effect needs its CPU output" :
                         effect.Kind is EffectKind.PatternOverlay or EffectKind.GradientOverlay
-                            ? "style parameters unsupported by the shader" : "no GPU implementation");
+                            ? "style parameters unsupported by the shader" : ordered.Length > 1 ? "style stack could not stay GPU-resident" : "no GPU implementation");
                 }
                 if (start == ordered.Length) return false;
 
@@ -311,17 +359,81 @@ public sealed partial class SkiaRenderer
             }
 
             void DrawGpuFrame(SKCanvas target, Frame frame, SKPaint? paint, object? owner) =>
-                textures.Use(frame.Pixels, Upload, image =>
+                textures.Use(frame.Pixels, dirty is null ? Upload : pixels => UploadRasterPatch(frame, pixels), image =>
                 {
                     using var timing = diagnostics?.Measure("GPU DrawImage submission (CPU)");
                     target.DrawImage(image, frame.X, frame.Y, new SKSamplingOptions(SKFilterMode.Linear), paint);
                 }, diagnostics, "GPU texture cache", owner);
         }
 
+        public Pixels? ReadPixel(Document expected, object owner, int x, int y)
+        {
+            if (retainedSurface is not { } surface || !ReferenceEquals(retainedDocument, expected) ||
+                !ReferenceEquals(retainedDocumentOwner, owner) || x < 0 || y < 0 || x >= expected.Width || y >= expected.Height)
+                return null;
+            using var timing = renderer.Diagnostics?.Measure("GPU viewport pixel sample readback (CPU)");
+            return ReadIntoArray(1, 1, (target, address) => surface.ReadPixels(target, address, target.RowBytes, x, y));
+        }
+
+        public Pixels? ReadThumbnail(SKSurface source, int width, int height, int maxSide)
+        {
+            double scale = Math.Min(1, (double)maxSide / Math.Max(width, height));
+            int w = Math.Max(1, (int)Math.Round(width * scale)), h = Math.Max(1, (int)Math.Round(height * scale));
+            using var preview = CreateSpatialSurface(w, h);
+            if (preview is null) return null;
+            using var snapshot = source.Snapshot();
+            preview.Canvas.DrawImage(snapshot, SKRect.Create(w, h), new SKSamplingOptions(SKFilterMode.Linear));
+            using var timing = renderer.Diagnostics?.Measure("GPU viewport thumbnail readback (CPU)");
+            return ReadIntoArray(w, h, (target, address) => preview.ReadPixels(target, address, target.RowBytes, 0, 0));
+        }
+
+        private SKImage UploadRasterPatch(Frame frame, Pixels pixels)
+        {
+            if (pixels.Native is not null || !renderer.strokeDirtyAreas.TryGetValue(pixels, out var edit) ||
+                !edit.Previous.TryGetTarget(out var previous) || previous.Width != pixels.Width ||
+                previous.Height != pixels.Height) return Upload(pixels);
+            var patch = edit.Bounds with { X = edit.Bounds.X - frame.X, Y = edit.Bounds.Y - frame.Y };
+            if (patch.X < 0 || patch.Y < 0 || patch.X + patch.Width > pixels.Width || patch.Y + patch.Height > pixels.Height)
+                return Upload(pixels);
+            return UploadTexturePatch(previous, pixels.Width, pixels.Height, patch, CopyPatch, "raster") ?? Upload(pixels);
+
+            Pixels CopyPatch()
+            {
+                var bytes = new byte[checked(patch.Width * patch.Height * 4)];
+                for (int row = 0; row < patch.Height; row++)
+                    pixels.Rgba.AsSpan(((patch.Y + row) * pixels.Width + patch.X) * 4, patch.Width * 4)
+                        .CopyTo(bytes.AsSpan(row * patch.Width * 4));
+                return new(patch.Width, patch.Height, bytes);
+            }
+        }
+
+        private SKImage? UploadTexturePatch(Pixels previousKey, int width, int height, Area region,
+            Func<Pixels> copyPatch, string kind)
+        {
+            SKImage? updated = null;
+            var diagnostics = renderer.Diagnostics;
+            textures.TryUse(previousKey, previous =>
+            {
+                using var timing = diagnostics?.Measure($"GPU {kind} texture patch submission (CPU)");
+                using var surface = CreateSpatialSurface(width, height);
+                if (surface is null) return;
+                var pixels = copyPatch();
+                using var patch = Upload(pixels);
+                using var replace = new SKPaint { BlendMode = SKBlendMode.Src };
+                surface.Canvas.DrawImage(previous, 0, 0);
+                surface.Canvas.DrawImage(patch, region.X, region.Y, replace);
+                updated = surface.Snapshot();
+                diagnostics?.Count($"GPU partial {kind} texture upload", pixels.Rgba.LongLength);
+            });
+            return updated;
+        }
+
         private SKImage Upload(Pixels pixels)
         {
             var diagnostics = renderer.Diagnostics;
-            using var image = CreateFrameImage(pixels);
+            SKImage prepared;
+            using (diagnostics?.Measure("GPU upload bitmap preparation (CPU)")) prepared = CreateFrameImage(pixels);
+            using var image = prepared;
             long start = diagnostics is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
             var texture = image.ToTextureImage(context) ??
                 throw new InvalidOperationException("Skia could not upload a layer texture.");
@@ -358,6 +470,8 @@ public sealed partial class SkiaRenderer
         {
             retainedSurface?.Dispose();
             retainedSurface = null;
+            retainedDocument = null;
+            retainedDocumentOwner = null;
         }
 
         public void Dispose()
@@ -398,6 +512,8 @@ public sealed partial class SkiaRenderer
         private readonly LinkedList<Entry> order = new();
         private readonly Dictionary<Pixels, LinkedListNode<Entry>> lookup = new(ReferenceEqualityComparer.Instance);
         private long bytes;
+        private readonly HashSet<SKImage> inUse = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<SKImage> deferredDisposals = new(ReferenceEqualityComparer.Instance);
 
         public long Bytes => bytes;
 
@@ -434,7 +550,31 @@ public sealed partial class SkiaRenderer
                     order.AddFirst(node);
                 }
                 if (owner is not null) node.Value.Owners?.Add(owner);
-                draw(node.Value.Image);
+                Borrow(node.Value.Image, draw);
+            }
+        }
+
+        public bool TryUse(Pixels pixels, Action<SKImage> draw)
+        {
+            lock (order)
+            {
+                if (!lookup.TryGetValue(pixels, out var node)) return false;
+                Borrow(node.Value.Image, draw);
+                return true;
+            }
+        }
+
+        private void Borrow(SKImage image, Action<SKImage> draw)
+        {
+            bool firstBorrow = inUse.Add(image);
+            try { draw(image); }
+            finally
+            {
+                if (firstBorrow)
+                {
+                    inUse.Remove(image);
+                    if (deferredDisposals.Remove(image)) image.Dispose();
+                }
             }
         }
 
@@ -444,7 +584,8 @@ public sealed partial class SkiaRenderer
             order.Remove(node);
             lookup.Remove(item.Source);
             bytes -= item.Bytes;
-            item.Image.Dispose();
+            if (inUse.Contains(item.Image)) deferredDisposals.Add(item.Image);
+            else item.Image.Dispose();
         }
 
         public void RemoveExpiredEffect(Pixels key, RenderDiagnostics? diagnostics)

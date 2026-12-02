@@ -45,7 +45,7 @@ public sealed partial class SkiaRenderer
 
     public sealed partial class GpuCompositor
     {
-        private bool TryDrawInnerStyle(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect)
+        private bool TryDrawInnerStyle(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect, StyleStage? stage = null)
         {
             bool shadow = effect.Kind == EffectKind.InnerShadow;
             int spread = shadow ? 0 : (int)Math.Round(effect.Size * effect.Spread / 100);
@@ -58,7 +58,7 @@ public sealed partial class SkiaRenderer
             double angle = effect.A * Math.PI / 180;
             int dx = shadow ? (int)Math.Round(Math.Cos(angle) * effect.B) : 0;
             int dy = shadow ? (int)Math.Round(Math.Sin(angle) * effect.B) : 0;
-            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect,
+            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect, stage,
                 pixels => new(0, 0, pixels.Width, pixels.Height),
                 (image, region) =>
                 {
@@ -82,7 +82,7 @@ public sealed partial class SkiaRenderer
                     return result.Snapshot();
                 });
         }
-        private bool TryDrawOuterGlow(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect)
+        private bool TryDrawOuterGlow(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect, StyleStage? stage = null)
         {
             int spread = (int)Math.Round(effect.Size * effect.Spread / 100);
             double sigma = Math.Max(.1, (effect.Size - spread) / 3) * (effect.PreciseGlow ? .75 : 1);
@@ -93,7 +93,7 @@ public sealed partial class SkiaRenderer
                 OuterGlowShader.Value is not { } shader) return false;
             int padding = spread + (int)Math.Ceiling(3 * sigma);
             var ink = PixelValue.FromArgb(Format.Color(effect.Ink));
-            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect,
+            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect, stage,
                 pixels => new(-padding, -padding, pixels.Width + 2 * padding, pixels.Height + 2 * padding),
                 (image, region) =>
                 {

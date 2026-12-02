@@ -3,7 +3,8 @@ using Chop.Core;
 namespace Chop.Rendering;
 
 public sealed record RenderBenchmarkScenario(string Name, int Samples,
-    Func<CommandEngine, Document, int, Document> Prepare, bool Cold = false, EffectKind[]? ExpectedEffects = null, bool ForceCpu = false);
+    Func<CommandEngine, Document, int, Document> Prepare, bool Cold = false, EffectKind[]? ExpectedEffects = null, bool ForceCpu = false,
+    Func<CommandEngine, Document, Document>? Start = null);
 
 public static partial class RenderBenchmarkWorkload
 {
@@ -48,6 +49,11 @@ public static partial class RenderBenchmarkWorkload
             var masked = engine.Preview(clean, Command.Of("mask.add", 0, "layer-1"));
             return engine.Preview(masked, Command.Of("mask.paintStroke", Stroke(doc, sample, TonalStroke.None) with { Erase = true }, "layer-1"));
         }),
+        new("Consecutive raster strokes", 3, (engine, doc, sample) => Paint(engine, doc, sample, TonalStroke.None),
+            Start: (_, doc) => IsolateEffect(doc)),
+        new("Consecutive mask strokes", 3, (engine, doc, sample) => engine.Preview(doc,
+                Command.Of("mask.paintStroke", Stroke(doc, sample, TonalStroke.None) with { Erase = true }, "layer-1")),
+            Start: (engine, doc) => engine.Preview(IsolateEffect(doc), Command.Of("mask.add", 0, "layer-1"))),
         new("Render without effects", 3, (_, doc, _) => IsolateEffect(doc)),
         new("Isolated Color Overlay", 5, (_, doc, sample) => IsolateEffect(doc,
             doc.Layers[1].Effects[1] with { Opacity = .3 + sample * .08 })),

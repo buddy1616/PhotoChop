@@ -80,18 +80,18 @@ public sealed partial class SkiaRenderer
             return surface.Snapshot();
         }
 
-        private bool TryDrawGaussian(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect)
+        private bool TryDrawGaussian(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect, StyleStage? stage = null)
         {
             if (!CanUseGpuBlur(effect.A, GpuApproximateEffect.GaussianBlur)) return false;
             int pad = (int)Math.Ceiling(3 * effect.A);
-            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect,
+            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect, stage,
                 pixels =>
                 {
                     int width = pixels.Width + 2 * pad, height = pixels.Height + 2 * pad;
                     return width > 16384 || height > 16384 || (long)width * height > 32_000_000
                         ? new(0, 0, pixels.Width, pixels.Height) : new(-pad, -pad, width, height);
                 },
-                (image, region) => RenderConfiguredBlur(image, region, effect.A, GpuApproximateEffect.GaussianBlur));
+                (image, region) => RenderConfiguredBlur(image, region, effect.A, GpuApproximateEffect.GaussianBlur, straightSource: image.AlphaType != SKAlphaType.Premul));
         }
     }
 
