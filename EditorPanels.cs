@@ -235,6 +235,7 @@ public partial class MainWindow
         panelContent.Add("Channels", BuildChannels());
         panelContent.Add("History", history);
         panelContent.Add("Command Log", logPanel);
+        panelContent.Add(TimelinePaneName, BuildTimelinePane());
     }
 
     private static bool IsButton(object original)

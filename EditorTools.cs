@@ -108,6 +108,8 @@ public partial class MainWindow
     private void CanvasDown(object sender, MouseButtonEventArgs e)
     {
         if (active?.Engine.Current is not { } doc || gesture is not null || guideDrag is not null) return;
+        StopTimeline();
+        SnapTimelineToKey();
         var view = e.GetPosition(canvas);
         var point = canvas.FromView(view);
         canvas.Focus();

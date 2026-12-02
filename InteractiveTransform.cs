@@ -46,6 +46,8 @@ public partial class MainWindow
 
     private void BeginTransform(SpatialKind kind)
     {
+        StopTimeline();
+        SnapTimelineToKey();
         if (active?.Engine.Current is not { } doc || ActiveLayer() is not { } layer) return;
         if (layer.PuppetPart is not null && kind == SpatialKind.Skew) { Say("Puppet joints support affine transforms."); return; }
         if (layer.IsLayoutObject || layer.IsLayoutGroup && kind == SpatialKind.Skew) { EditLayout(layer); return; }
@@ -89,17 +91,20 @@ public partial class MainWindow
     private void TransformOptions(TransformInteraction state)
     {
         OptionLabel(state.Kind switch { SpatialKind.FreeTransform => "Free Transform", _ => state.Kind.ToString() });
-        if (state.Kind == SpatialKind.Skew)
+        var live = new CheckBox { Content = "Live preview", IsChecked = state.Live, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 8, 0) };
+        live.Click += (_, _) =>
         {
-            var live = new CheckBox { Content = "Live preview", IsChecked = state.Live, VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(10, 0, 8, 0) };
-            live.Click += (_, _) =>
+            state.Live = live.IsChecked == true;
+            if (state.Live) PreviewTransform(force: true);
+            else
             {
-                state.Live = live.IsChecked == true;
-                PreviewTransform(force: true);
-            };
-            ToolOptions.Children.Add(live);
-        }
+                state.Session.View.TransformedPreview = null;
+                preview = null;
+                UpdateCanvas();
+            }
+        };
+        ToolOptions.Children.Add(live);
         ToolOptions.Children.Add(Button("Apply", ApplyTransform, "Apply transform (Enter)"));
         ToolOptions.Children.Add(Button("Cancel", CancelTransform, "Cancel transform (Esc)"));
     }
@@ -132,19 +137,19 @@ public partial class MainWindow
 
     private async Task PreviewCompositeTransform(TransformInteraction state)
     {
-        if (state.RenderingPreview || state.PreparingImage || !state.Changed ||
+        if (!state.Live || state.RenderingPreview || state.PreparingImage || !state.Changed ||
             state.Session.Engine.Current is not { } snapshot) return;
 
         state.RenderingPreview = true;
         try
         {
-            while (ReferenceEquals(interactiveTransform, state) && ReferenceEquals(active, state.Session) &&
+            while (state.Live && ReferenceEquals(interactiveTransform, state) && ReferenceEquals(active, state.Session) &&
                 ReferenceEquals(snapshot, state.Session.Engine.Current))
             {
                 var corners = state.Corners;
                 var command = state.Command;
                 var next = await Task.Run(() => state.Session.Engine.Preview(snapshot, command));
-                if (!ReferenceEquals(interactiveTransform, state) || !ReferenceEquals(active, state.Session) ||
+                if (!state.Live || !ReferenceEquals(interactiveTransform, state) || !ReferenceEquals(active, state.Session) ||
                     !ReferenceEquals(snapshot, state.Session.Engine.Current)) return;
                 preview = next;
                 UpdateCanvas();
@@ -158,7 +163,7 @@ public partial class MainWindow
 
     private void PreviewTransform(bool force)
     {
-        if (interactiveTransform is not { } state) return;
+        if (interactiveTransform is not { Live: true } state) return;
         if (state.Kind != SpatialKind.Skew)
         {
             if (state.Image is { } ghost && state.Changed)

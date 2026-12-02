@@ -21,6 +21,10 @@ public static class ProjectFile
     public static void Save(string path, Document document)
     {
         if (document.Floating is not null) throw new InvalidDataException("Resolve the floating pixels before saving the document.");
+        document = document.Timeline is null
+            ? document with { Timeline = new(new(), [AnimationTimeline.Capture(document)]) }
+            : AnimationTimeline.AtKeyFrame(document, 0);
+        AnimationTimeline.Validate(document.Timeline!);
         var full = Path.GetFullPath(path);
         var temp = Path.Combine(Path.GetDirectoryName(full)!, $".{Guid.NewGuid():N}.tmp");
         try
@@ -102,7 +106,7 @@ public static class ProjectFile
                     using var output = archive.CreateEntry(ProfilePath).Open();
                     output.Write(profile);
                 }
-                var json = JsonSerializer.SerializeToUtf8Bytes(new Manifest(14, document, resources, masks, shifts, layerChannels,
+                var json = JsonSerializer.SerializeToUtf8Bytes(new Manifest(15, document, resources, masks, shifts, layerChannels,
                     extraChannels, document.IccProfile is not null), Format.Json);
                 if (json.Length > MaxManifestBytes) throw new InvalidDataException("CHOP manifest exceeds the supported size.");
                 using var manifest = archive.CreateEntry("manifest.json").Open();
@@ -130,7 +134,7 @@ public static class ProjectFile
         using var stream = entry.Open();
         var manifest = JsonSerializer.Deserialize<Manifest>(stream, Format.Json)
             ?? throw new InvalidDataException("Invalid CHOP manifest.");
-        if (manifest.Version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12 or 13 or 14)) throw new InvalidDataException($"Unsupported CHOP version {manifest.Version}.");
+        if (manifest.Version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12 or 13 or 14 or 15)) throw new InvalidDataException($"Unsupported CHOP version {manifest.Version}.");
         var doc = manifest.Document ?? throw new InvalidDataException("Missing document.");
         if (manifest.Resources is null || doc.Layers is null || doc.Metadata is null ||
             !Format.ValidId(doc.Id) || doc.ColorSpace != "sRGB" || doc.PixelsPerInch is < 1 or > 100000 ||
@@ -338,6 +342,11 @@ public static class ProjectFile
         }
         var result = doc with { Channels = extra, Layers = doc.Layers.Select(Restore).ToArray(), IccProfile = profile };
         CheckLayoutTree(result.Layers);
+        if (result.Timeline is { } timeline)
+        {
+            AnimationTimeline.Validate(timeline);
+            result = AnimationTimeline.AtKeyFrame(result, 0);
+        }
         if (manifest.Resources.Keys.Any(id => !ids.Contains(id)) || manifest.Masks?.Keys.Any(id => !ids.Contains(id)) == true ||
             manifest.Shifts?.Keys.Any(id => !ids.Contains(id)) == true || manifest.LayerChannels?.Keys.Any(id => !ids.Contains(id)) == true)
             throw new InvalidDataException("Unreferenced raster resource.");

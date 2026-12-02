@@ -53,6 +53,8 @@ public partial class MainWindow : Window
         public bool Recording { get; set; } = true;
         public bool HistoryEdited { get; set; }
         public string? ActiveId { get; set; }
+        public Document? TimelineTween { get; set; }
+        public int TimelineDisplayFrame { get; set; }
         public (string LayerId, bool Mask, PointD End)? LastPaintStroke { get; set; }
         public HashSet<string> Collapsed { get; } = [];
         public string? MaskTarget { get; set; }
@@ -255,6 +257,7 @@ public partial class MainWindow : Window
             bool toolsRestored = false;
             serializer.LayoutSerializationCallback += (_, args) =>
             {
+                if (args.Model.ContentId == TimelinePaneName) { args.Cancel = true; return; }
                 if (args.Model.ContentId == "Tools" || args.Model.ContentId == "More Tools" ||
                     ToolSections.Any(section => section.Title == args.Model.ContentId))
                 {
@@ -604,6 +607,9 @@ public partial class MainWindow : Window
         var window = Menu("Window");
         foreach (string title in new[] { "Tools", PalettePane, "Navigation", "Info", "Layers", "Channels", "History", "Command Log" })
             Item(window, title, () => TogglePanel(title));
+        var timelineItem = new MenuItem { Header = TimelinePaneName, IsCheckable = true };
+        timelineItem.Click += (_, _) => ShowTimeline(timelineItem.IsChecked);
+        window.Items.Add(timelineItem);
         Item(window, "Split document to the right", SplitDocument);
         Item(window, "Float document", () => FloatDocument(WindowState.Normal));
         Item(window, "Maximize document window", () => FloatDocument(WindowState.Maximized));
@@ -613,6 +619,7 @@ public partial class MainWindow : Window
         window.SubmenuOpened += (_, e) =>
         {
             if (!ReferenceEquals(e.Source, window)) return;
+            timelineItem.IsChecked = timelineDock?.Root == Dock.Layout && timelineDock.IsVisible;
             openDocuments.Items.Clear();
             openDocuments.IsEnabled = sessions.Count > 0;
             foreach (var session in sessions) Item(openDocuments, session.Title, () => SelectTab(session));
@@ -817,6 +824,7 @@ public partial class MainWindow : Window
         pane.Children.Add(session.Tab);
         if (workspace?.Parent is { } parent) parent.RemoveChild(workspace);
         SelectTab(session);
+        ShowTimeline(session.Engine.Current?.Timeline?.Settings.KeyFrames > 1);
     }
 
     private void SelectTab(Session session)
@@ -835,6 +843,7 @@ public partial class MainWindow : Window
     private void Activate(Session? session)
     {
         if (ReferenceEquals(active, session)) return;
+        StopTimeline();
         FinishTextEdit();
         CancelTransform();
         CancelPathEditing();
@@ -1043,6 +1052,8 @@ public partial class MainWindow : Window
         Action<Session>? beforeRefresh = null, bool updateProperties = true)
     {
         if (active is not { } session) return false;
+        StopTimeline();
+        SnapTimelineToKey();
         if (interactiveTransform is not null) CancelTransform();
         var ok = Guard(() =>
         {
@@ -1098,6 +1109,7 @@ public partial class MainWindow : Window
         finally { syncing = false; }
         RefreshTools();
         RefreshPathOverlay();
+        RefreshTimeline();
         UpdateGuideMenu();
         if (updateCanvas) UpdateCanvas();
         RefreshNavigation();
@@ -1132,7 +1144,7 @@ public partial class MainWindow : Window
             active.MaskOnly is null && !active.VectorMaskOnly && active.ChannelView is null or "composite") canvas.Frame = active.Frame is { } priorFrame &&
             priorFrame.PixelWidth == doc.Width && priorFrame.PixelHeight == doc.Height ? priorFrame : null;
         canvas.Guides = preferences.ShowGuides ? doc.Guides : [];
-        RefreshPuppetOverlay(puppetDrag is not null ? preview ?? doc : doc);
+        RefreshPuppetOverlay(preview ?? active.TimelineTween ?? doc);
         var visibleSelection = interactiveTransform is not null ? preview ?? doc : doc;
         canvas.Selection = visibleSelection.Selection;
         canvas.SelectionMask = visibleSelection.SelectionMask;
@@ -1153,7 +1165,8 @@ public partial class MainWindow : Window
         canvas.InvalidateVisual();
         if (rendering) return;
         rendering = true;
-        bool modalRender = !LiveComboNavigation.IsNavigating && active.CommittedTonalFrame is null && canvas.PendingBrush.Count == 0 && canvas.MovingText is null && canvas.FloatingMoveImage is null && !active.KeepTextFrame && !active.KeepMoveFrame && gesture is null && preview is null && editingText is null && paintGesture is null && effectDialog is not { IsVisible: true };
+        bool modalRender = timelinePlaying is null && !seekingTimeline && active.TimelineTween is null &&
+            !puppetPropertiesPreviewOpen && !LiveComboNavigation.IsNavigating && active.CommittedTonalFrame is null && canvas.PendingBrush.Count == 0 && canvas.MovingText is null && canvas.FloatingMoveImage is null && !active.KeepTextFrame && !active.KeepMoveFrame && gesture is null && preview is null && editingText is null && paintGesture is null && effectDialog is not { IsVisible: true };
         blockRenderInput = modalRender;
         if (modalRender)
         {
@@ -1169,7 +1182,7 @@ public partial class MainWindow : Window
                 var textDraft = ReferenceEquals(textEdit?.Session, session) && ReferenceEquals(textEdit?.DraftSource, snapshot) &&
                     preview is null ? textEdit?.Draft : null;
                 var textCommand = textDraft is null ? null : textEdit?.DraftCommand;
-                var target = preview ?? textDraft ?? snapshot;
+                var target = preview ?? textDraft ?? session.TimelineTween ?? snapshot;
                 var move = gesture == "Move" ? moveOriginal : null;
                 var shift = selectionDragDelta;
                 string? targetId = moveId;
@@ -1177,7 +1190,7 @@ public partial class MainWindow : Window
                 var channel = (channelList.SelectedItem as ChannelRow) is { Key: not "composite" } component ? component : null;
                 var paintCommand = paintPreview;
                 var paintId = paintGesture;
-                bool isPreview = preview is not null || textDraft is not null || shift is not null || paintCommand is not null;
+                bool isPreview = preview is not null || textDraft is not null || session.TimelineTween is not null || shift is not null || paintCommand is not null;
                 var maskLayer = session.MaskOnly is { } maskId
                     ? target.AllLayers().FirstOrDefault(layer => layer.Id == maskId && layer.Mask is not null) : null;
                 var vectorLayer = session.VectorMaskOnly && session.VectorMaskTarget is { } vectorId
