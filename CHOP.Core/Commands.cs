@@ -5,6 +5,9 @@ namespace Chop.Core;
 /// <summary>Serializable command envelope. Stable IDs are supplied when creating objects.</summary>
 public sealed record Command(string Name, string? Target, JsonElement Args)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? KeyFrame { get; init; }
+
     public static Command Of<T>(string name, T args, string? target = null) =>
         new(name, target, JsonSerializer.SerializeToElement(args, Format.Json));
 
@@ -15,16 +18,16 @@ public sealed record VectorShapeArgs(string Id, string Name, PointD[] Points, st
 public sealed record NewArgs(string Id, int Width, int Height, string? Background = null, double PixelsPerInch = 72, bool StarterLayers = false, ColorSettings? Color = null);
 public sealed record LayerArgs(string Id, string Name, LayerKind Kind, string? Parent = null,
     Transform? Transform = null, string Text = "Text", string Font = "Liberation Sans", double Size = 48,
-    string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null);
+    string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null, bool CanvasAlignedText = false, double CornerRadius = 0);
 public sealed record ImportArgs(string Id, string Name, byte[]? Png = null, string? Parent = null, string? Path = null);
 public sealed record PathArgs(string Path);
-public enum ImageExportFormat { Png, Jpeg, WebP, Svg }
-public sealed record ExportArgs(string Path, ImageExportFormat Format = ImageExportFormat.Png);
+public enum ImageExportFormat { Png, Jpeg, WebP, Svg, Ico, Psd, AnimatedWebP }
+public sealed record ExportArgs(string Path, ImageExportFormat Format = ImageExportFormat.Png, bool FlattenLayers = true, bool KeepLayersSeparate = true, bool Loop = false);
 public sealed record ImageImportArgs(string Id, string Name, byte[]? Data = null, string? Path = null,
     string? Parent = null, string? DocumentId = null);
 public sealed record OpenArgs(string Path, byte[]? Data = null);
 public sealed record TextArgs(string Text, string Font, double Size, string Color, double Bend = 0, RichText? Typography = null);
-public sealed record ShapeArgs(int Width, int Height, string Color);
+public sealed record ShapeArgs(int Width, int Height, string Color, double? CornerRadius = null);
 public enum TonalStroke { None, Burn, Dodge }
 public sealed record StrokeArgs(PointD[] Points, double Size, double Hardness, double Opacity, string Color, bool Erase, bool Pencil = false, TonalStroke Tone = TonalStroke.None);
 public sealed record ReorderArgs(string? Parent, string? Before);
@@ -50,10 +53,39 @@ public sealed class CommandEngine(IRasterBackend backend)
     public int HistoryBase { get; private set; }
     private Document? saved;
     private Document? savedFloating;
-    public Document? Current => history.Count == 0 ? null : history[cursor].Document;
-    public bool Dirty => Current is { } doc && !ReferenceEquals(doc, savedFloating) && (saved is null || doc.Width != saved.Width ||
+    private int keyFrame;
+    private Document? cachedTimelineSource;
+    private Document? cachedTimelineFrame;
+    private int cachedKeyFrame;
+    private Document? Stored => history.Count == 0 ? null : history[cursor].Document;
+    public int KeyFrame => Math.Min(keyFrame, (Stored?.Timeline?.KeyFrames.Length ?? 1) - 1);
+    public Document? Current
+    {
+        get
+        {
+            var document = Stored;
+            int key = KeyFrame;
+            if (document is null || key == 0) return document;
+            if (!ReferenceEquals(cachedTimelineSource, document) || cachedKeyFrame != key)
+            {
+                cachedTimelineFrame = AnimationTimeline.AtKeyFrame(document, key);
+                cachedTimelineSource = document;
+                cachedKeyFrame = key;
+            }
+            return cachedTimelineFrame;
+        }
+    }
+
+    public void SeekKeyFrame(int index)
+    {
+        if (Stored is not { } doc || index < 0 || index >= (doc.Timeline?.KeyFrames.Length ?? 1))
+            throw new InvalidDataException("Choose an existing keyframe.");
+        if (doc.Floating is not null) throw new InvalidDataException("Commit floating pixels before changing keyframes.");
+        keyFrame = index;
+    }
+    public bool Dirty => Stored is { } doc && !ReferenceEquals(doc, savedFloating) && (saved is null || doc.Width != saved.Width ||
         doc.Height != saved.Height || doc.PixelsPerInch != saved.PixelsPerInch || !ReferenceEquals(doc.Layers, saved.Layers) ||
-        !ReferenceEquals(doc.Metadata, saved.Metadata) || !ReferenceEquals(doc.Guides, saved.Guides) || doc.GuidesLocked != saved.GuidesLocked || doc.Floating != saved.Floating || doc.ImageOrientation != saved.ImageOrientation ||
+        !ReferenceEquals(doc.Metadata, saved.Metadata) || !ReferenceEquals(doc.Timeline, saved.Timeline) || !ReferenceEquals(doc.Guides, saved.Guides) || doc.GuidesLocked != saved.GuidesLocked || doc.Floating != saved.Floating || doc.ImageOrientation != saved.ImageOrientation ||
         doc.ImageFlip != saved.ImageFlip || doc.Color != saved.Color || !ReferenceEquals(doc.Channels, saved.Channels));
     public IReadOnlyList<string> LastImportWarnings { get; private set; } = [];
     public string? Path { get; private set; }
@@ -72,7 +104,8 @@ public sealed class CommandEngine(IRasterBackend backend)
         LastImportWarnings = [];
         try
         {
-            command = CaptureFileInputs(command);
+            command = CaptureFileInputs(command) with { KeyFrame = command.KeyFrame };
+            if (command.KeyFrame is null && Stored?.Timeline is not null && IsTimelineEdit(command)) command = command with { KeyFrame = KeyFrame };
             Dispatch(command);
         }
         catch (Exception error)
@@ -92,19 +125,37 @@ public sealed class CommandEngine(IRasterBackend backend)
         await ExecuteEditAsync(command);
     }
 
+    public Task ExecutePixelTransformAsync(WarpArgs args, string target) =>
+        ExecuteTransformAsync(Command.Of("layer.warpPixels", args, target));
+
+    public Task ExecuteTransformAsync(Command command)
+    {
+        if (command.Name is not ("layer.warp" or "layer.warpPixels"))
+            throw new ArgumentException("Expected a layer transform.", nameof(command));
+        return ExecuteEditAsync(command);
+    }
+
     public Task ExecuteImageImportAsync(ImageImportArgs args) => ExecuteEditAsync(Command.Of("layer.importImage", args));
 
     public Task ExecuteContentAwareFillAsync(ContentAwareFillArgs args, string target) =>
         ExecuteEditAsync(Command.Of("layer.contentAwareFill", args, target));
 
+    public Task ExecuteInvertAsync(string command, string target)
+    {
+        if (command is not ("layer.invertPixels" or "mask.invert" or "vectorMask.invert"))
+            throw new ArgumentException("Expected an invert command.", nameof(command));
+        return ExecuteEditAsync(Command.Of(command, 0, target));
+    }
+
     private async Task ExecuteEditAsync(Command command)
     {
         var snapshot = Current ?? throw new InvalidOperationException("Open a document first.");
+        if (Stored?.Timeline is not null) command = command with { KeyFrame = KeyFrame };
         try
         {
             var edit = await Task.Run(() =>
             {
-                var captured = CaptureFileInputs(command);
+                var captured = CaptureFileInputs(command) with { KeyFrame = command.KeyFrame };
                 return (Command: captured, Result: Apply(snapshot, captured));
             });
             command = edit.Command;
@@ -206,7 +257,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 if (psd.Data is null || psd.Path is not null)
                     throw new InvalidDataException("PSD import requires either embedded PSD bytes or a file path.");
                 var importedPsd = PsdImport.Read(psd.Data, psd.Id, psd.Flattened);
-                Reset(importedPsd.Document, null);
+                Reset(importedPsd.Document, null, "Imported PSD");
                 LastImportWarnings = importedPsd.Warnings;
                 return;
             case "document.importImage":
@@ -219,7 +270,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var imageLayer = new Layer(startImage.Id, Name(startImage.Name), LayerKind.Raster)
                     { Width = imported.Width, Height = imported.Height, Pixels = PixelBuffer.Convert(imported, imageColor) };
                 Reset(new Document(startImage.DocumentId ?? startImage.Id + "-document", imported.Width, imported.Height)
-                    { Color = imageColor, Layers = [imageLayer] }, null);
+                    { Color = imageColor, Layers = [imageLayer] }, null, "Imported image");
                 return;
             case "document.open":
                 var open = command.Read<OpenArgs>();
@@ -231,18 +282,21 @@ public sealed class CommandEngine(IRasterBackend backend)
         var current = Current ?? throw new InvalidOperationException("Create or open a document first.");
         switch (command.Name)
         {
+            case "timeline.seek":
+                SeekKeyFrame(command.Read<int>());
+                return;
             case "document.save":
                 var path = command.Read<PathArgs>().Path;
-                var committed = backend.ResolveFloating(current);
+                var committed = current.Floating is null ? Stored! :
+                    StoreFrame(backend.ResolveFloating(current), KeyFrame, "selection.commitFloating");
                 ProjectFile.Save(path, committed);
                 Path = path;
                 saved = committed;
-                savedFloating = current.Floating is null ? null : current;
+                savedFloating = current.Floating is null ? null : Stored;
                 return;
             case "document.export":
                 var output = command.Read<ExportArgs>();
-                if (!Enum.IsDefined(output.Format)) throw new InvalidDataException("Unknown export format.");
-                WriteExport(output.Path, backend.ExportImage(current, output.Format));
+                Export(current, output);
                 return;
             case "history.undo": cursor = Math.Max(0, cursor - 1); return;
             case "history.redo": cursor = Math.Min(history.Count - 1, cursor + 1); return;
@@ -256,6 +310,11 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return;
         }
 
+        if (command.KeyFrame is { } requested && requested != KeyFrame)
+        {
+            SeekKeyFrame(requested);
+            current = Current!;
+        }
         CommitEdit(current, Apply(current, command), command);
     }
 
@@ -263,13 +322,33 @@ public sealed class CommandEngine(IRasterBackend backend)
     {
         if (ReferenceEquals(result, current)) return;
         history.RemoveRange(cursor + 1, history.Count - cursor - 1);
-        history.Add(new(HistoryLabel(command), result, command));
+        history.Add(new(HistoryLabel(command), StoreFrame(result, KeyFrame, command.Name), command));
         cursor = history.Count - 1;
+        keyFrame = KeyFrame;
         TrimHistory();
+    }
+
+    private static bool IsTimelineEdit(Command command) =>
+        !(command.Name.StartsWith("history.", StringComparison.Ordinal) ||
+          command.Name is "timeline.seek" or "document.open" or "document.create" or "document.save" or
+              "document.export" or "document.importPsd" or "document.importImage");
+
+    private static Document StoreFrame(Document document, int key, string command)
+    {
+        if (document.Timeline is null) return document;
+        if (command != "timeline.configure") document = AnimationTimeline.Record(document, key);
+        return AnimationTimeline.AtKeyFrame(document, 0);
     }
 
     private static string HistoryLabel(Command command) => command.Name switch
     {
+        "timeline.configure" => "Configure Timeline",
+        "layout.createGroup" => "Create Layout Group",
+        "layout.createObject" => "Create Layout Object",
+        "layout.crop" => "Crop Canvas to Layout",
+        "layout.line" => "Move Layout Line Endpoint",
+        "layer.bakeNew" => "Bake into New Layer",
+        "layout.update" => "Update Layout Properties",
         "layer.createChop" => "Create Chop Layer",
         "layer.rebakeChop" => "Re-bake Chop Layer",
         "layer.createPath" => "Create Path",
@@ -290,13 +369,22 @@ public sealed class CommandEngine(IRasterBackend backend)
         "effect.update" => $"Edit {EffectLabel(command.Read<Effect>().Kind)}",
         "layer.scale" => "Scale",
         "layer.contentAwareFill" => "Content-Aware Fill",
+        "layer.warpPixels" => "Transform layer pixels",
         "layer.move" => "Move layer",
+        "layer.moveContent" => "Move layer pixels",
         "layer.moveSelection" => "Move floating pixels",
         "selection.wand" => "Magic Wand",
         "document.orient" => $"Image {command.Read<OrientationAction>()}",
         "layer.warp" => command.Read<WarpArgs>().Kind.ToString(),
         "layer.bucket" => "Paint Bucket",
         "selection.lasso" => "Lasso Selection",
+        "selection.all" => "Select All",
+        "selection.invert" => "Invert Selection",
+        "layer.invertPixels" => "Invert Pixels",
+        "mask.invert" => "Invert Layer Mask",
+        "vectorMask.invert" => "Invert Vector Mask",
+        "selection.smooth" => "Smooth Selection",
+        "selection.feather" => "Feather Selection",
         "mask.maskerStroke" => "Masker Stroke",
         "layer.flip" => command.Read<FlipArgs>().Horizontal ? "Flip horizontal" : "Flip vertical",
         "document.color" or "document.settings" => "Change Document Settings",
@@ -312,6 +400,17 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layers.move" => "Move Layers",
         "layers.delete" => "Delete Layers",
         "layers.duplicate" => "Duplicate Layers",
+        "puppet.create" => "Create Puppet",
+        "puppet.wrap" => "Create Puppet Part",
+        "puppet.joint" => "Transform Puppet Joint",
+        "puppet.configure" => "Configure Puppet Joint",
+        "puppet.reparent" => "Reparent Puppet Joint",
+        "puppet.pose" => "Manage Puppet Pose",
+        "puppet.variant" => "Switch Puppet Artwork",
+        "puppet.addVariant" => "Add Puppet Artwork",
+        "puppet.options" => "Set Puppet Mode",
+        "effect.paste" => "Paste Layer Effects",
+        "layer.pasteTransform" => "Paste Transform",
         "layer.mergeDown" => "Merge Down",
         "guide.set" => $"Set {command.Read<Guide>().Axis.ToString().ToLowerInvariant()} guide",
         "guide.remove" => "Remove guide",
@@ -320,13 +419,40 @@ public sealed class CommandEngine(IRasterBackend backend)
         _ => command.Name
     };
 
-    private static void WriteExport(string path, byte[] data)
+    public async Task ExportAnimatedWebPAsync(string path, bool loop)
+    {
+        var snapshot = Current ?? throw new InvalidOperationException("Open a document first.");
+        var output = new ExportArgs(path, ImageExportFormat.AnimatedWebP, Loop: loop);
+        var command = Command.Of("document.export", output);
+        try { await Task.Run(() => Export(snapshot, output)); }
+        catch (Exception error)
+        {
+            Executed?.Invoke(new(DateTimeOffset.Now, snapshot.Id, command, false, error.Message));
+            throw;
+        }
+        Executed?.Invoke(new(DateTimeOffset.Now, snapshot.Id, command, true, null));
+    }
+
+    private void Export(Document document, ExportArgs output)
+    {
+        if (!Enum.IsDefined(output.Format)) throw new InvalidDataException("Unknown export format.");
+        WriteExport(output.Path, stream =>
+        {
+            if (output.Format == ImageExportFormat.Psd)
+                backend.ExportPsd(document, stream, output.FlattenLayers, output.KeepLayersSeparate);
+            else if (output.Format == ImageExportFormat.AnimatedWebP)
+                backend.ExportAnimatedWebP(document, stream, output.Loop);
+            else stream.Write(backend.ExportImage(document, output.Format));
+        });
+    }
+
+    private static void WriteExport(string path, Action<Stream> write)
     {
         string target = System.IO.Path.GetFullPath(path);
         string temporary = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(target)!, $".{Guid.NewGuid():N}.tmp");
         try
         {
-            File.WriteAllBytes(temporary, data);
+            using (var stream = File.Create(temporary)) write(stream);
             File.Move(temporary, target, overwrite: true);
         }
         finally
@@ -496,7 +622,11 @@ public sealed class CommandEngine(IRasterBackend backend)
             string? error = null;
             if (next.Enabled && next.Command is { } command)
             {
-                try { doc = Apply(doc, command); }
+                try
+                {
+                    int key = command.KeyFrame ?? 0;
+                    doc = StoreFrame(Apply(AnimationTimeline.AtKeyFrame(doc, key), command), key, command.Name);
+                }
                 catch (Exception failure) { error = failure.Message; }
             }
             history[i] = next with { Document = doc, Error = error };
@@ -526,17 +656,21 @@ public sealed class CommandEngine(IRasterBackend backend)
                 }
             }
             if (i == history.Count - 1 || (size <= limit && history.Count - i <= 250)) continue;
-            history.RemoveRange(0, i + 1);
-            HistoryBase += i + 1;
+            // Keep the current document and the immediate undo state, even for large imports.
+            int remove = Math.Min(i + 1, history.Count - 2);
+            history.RemoveRange(0, remove);
+            HistoryBase += remove;
             cursor = history.Count - 1;
             break;
         }
     }
 
-    private void Reset(Document document, string? path)
+    private void Reset(Document document, string? path, string? label = null)
     {
         history.Clear();
-        history.Add(new(path is null ? "New document" : "Opened document", document));
+        keyFrame = 0;
+        cachedTimelineFrame = cachedTimelineSource = null;
+        history.Add(new(label ?? (path is null ? "New document" : "Opened document"), document));
         cursor = 0;
         HistoryBase = 0;
         Path = path;
@@ -552,21 +686,68 @@ public sealed class CommandEngine(IRasterBackend backend)
             ?? throw new InvalidDataException("The target layer does not exist.");
         Document With(Layer[] value)
         {
-            Layer Normalize(Layer layer)
+            Layer Normalize(Layer layer, bool inLayout, bool inPuppet = false)
             {
+                if (layer.IsLayoutObject != inLayout)
+                    throw new InvalidDataException("Layout objects must stay inside a layout group.");
+                if ((layer.PuppetPart is not null) != inPuppet)
+                    throw new InvalidDataException("Puppet parts must stay directly inside a puppet group.");
+                if (layer.Puppet is not null) layer = PuppetRig.Synchronize(layer);
+                var layout = layer.IsLayoutObject && layer.Layout!.Label != layer.Name
+                    ? layer.Layout with { Label = layer.Name } : layer.Layout;
                 var pixels = layer.Pixels is { } source ? PixelBuffer.Convert(source, doc.Color) : null;
-                var children = layer.Children.Select(Normalize).ToArray();
-                if (ReferenceEquals(pixels, layer.Pixels) && children.SequenceEqual(layer.Children, ReferenceEqualityComparer.Instance))
+                var children = layer.Children.Select(child => Normalize(child, layer.IsLayoutGroup, layer.Puppet is not null)).ToArray();
+                if (ReferenceEquals(pixels, layer.Pixels) && ReferenceEquals(layout, layer.Layout) && children.SequenceEqual(layer.Children, ReferenceEqualityComparer.Instance))
                     return layer;
-                return layer with { Pixels = pixels, Children = children };
+                return layer with { Pixels = pixels, Children = children, Layout = layout };
             }
-            return doc with { Layers = value.Select(Normalize).ToArray() };
+            return doc with { Layers = value.Select(layer => Normalize(layer, false)).ToArray() };
         }
         Document Edit(Func<Layer, Layer> edit, bool checkLock = true)
         {
             var layer = Wanted();
             if (checkLock) EnsureEditable(layers, layer.Id);
             return With(Update(layers, layer.Id, edit));
+        }
+        Layer LayoutParent(string? id) => doc.AllLayers().FirstOrDefault(layer => layer.Id == id && layer.IsLayoutGroup)
+            ?? throw new InvalidDataException("Select a layout group.");
+        Layer ConfigureLayout(Layer layer, LayoutSettings settings, string? parent)
+        {
+            if (settings is null) throw new InvalidDataException("Layout settings are required.");
+            settings.Validate();
+            if (layer.IsLayoutObject)
+            {
+                var label = string.IsNullOrWhiteSpace(settings.Label) ? layer.Name : Name(settings.Label);
+                var group = LayoutParent(parent);
+                var updatedObject = layer with { Layout = settings with { Label = label, Rotation = null }, Name = label,
+                    Opacity = settings.Opacity, Transform = layer.Transform with { Rotation = settings.Rotation ?? layer.Transform.Rotation } };
+                if (layer.Layout?.Shape != LayoutShape.Line || settings.Shape != LayoutShape.Line ||
+                    !doc.AllLayers().Any(item => item.Id == layer.Id)) return LayoutGeometry.SizeObject(group, updatedObject);
+                LayoutGeometry.ValidateBuffer(updatedObject);
+                return LayoutGeometry.FitObject(group, updatedObject, updatedObject.Transform);
+            }
+            if (!layer.IsLayoutGroup) throw new InvalidDataException("Select a layout layer.");
+            if (settings.Shape is not (LayoutShape.Rectangle or LayoutShape.RoundedRectangle or LayoutShape.Ellipse or LayoutShape.Circle or LayoutShape.Polygon))
+                throw new InvalidDataException("Choose a supported layout boundary.");
+            double width = settings.Inches(settings.Width);
+            if (settings.Shape == LayoutShape.Circle) settings = settings with { Height = settings.Width };
+            double height = settings.Inches(settings.Height);
+            double stroke = settings.StrokeWidth;
+            var shadow = settings.Shadow;
+            double spread = (shadow?.Blur ?? 0) * 3;
+            double left = stroke + 1 + Math.Max(0, spread - (shadow?.X ?? 0));
+            double right = stroke + 1 + Math.Max(0, spread + (shadow?.X ?? 0));
+            double top = stroke + 1 + Math.Max(0, spread - (shadow?.Y ?? 0));
+            double bottom = stroke + 1 + Math.Max(0, spread + (shadow?.Y ?? 0));
+            if (left + right >= doc.Width || top + bottom >= doc.Height)
+                throw new InvalidDataException("The layout stroke and shadow exceed the canvas.");
+            double availableWidth = doc.Width - left - right, availableHeight = doc.Height - top - bottom;
+            double scale = Math.Min(availableWidth / width, availableHeight / height);
+            int w = Math.Max(1, (int)Math.Floor(width * scale)), h = Math.Max(1, (int)Math.Floor(height * scale));
+            var updated = layer with { Layout = settings, Width = w, Height = h, Opacity = settings.Opacity,
+                Placement = new(), ImagePlacement = null,
+                Transform = new(left + (availableWidth - w) / 2, top + (availableHeight - h) / 2) };
+            return updated with { Children = layer.Children.Select(child => LayoutGeometry.SizeObject(updated, child)).ToArray() };
         }
         static Document SetLight(Document target, double angle)
         {
@@ -613,13 +794,53 @@ public sealed class CommandEngine(IRasterBackend backend)
             return path with { Transform = new Transform(Warp: backend.ParentCoordinates(staged, path).Inverse()) };
         }
 
+        Projective PuppetParentCoordinates(Layer part, PuppetPart joint)
+        {
+            var parent = backend.ParentCoordinates(doc, part);
+            if (joint.ParentId is not { } parentId) return parent;
+            var puppet = doc.AllLayers().Single(item => item.Children.Any(child => child.Id == part.Id));
+            return PuppetRig.Matrices(puppet)[parentId].Then(parent);
+        }
+
         Document ApplySpatial(Projective transform)
         {
             var layer = Wanted();
             EnsureEditable(layers, layer.Id);
-            if (layer.Kind == LayerKind.Effect) throw new InvalidDataException("Effect layers do not have transforms.");
+            if (layer.Kind is LayerKind.Effect or LayerKind.Fill) throw new InvalidDataException("This layer type does not have transforms.");
             if (transform == Projective.Identity) return doc;
-            if (layer.Kind is not (LayerKind.Chop or LayerKind.Path) && doc.Selection is { } area)
+            if (layer.PuppetPart is { } joint)
+            {
+                var parent = PuppetParentCoordinates(layer, joint);
+                var jointSpace = parent.Then(transform).Then(parent.Inverse());
+                return Edit(item => item with { PuppetPart = PuppetRig.ApplyAffine(joint, jointSpace) });
+            }
+            if (layer.IsLayoutGroup)
+            {
+                var mappedX = Math.Sqrt(transform.A * transform.A + transform.D * transform.D);
+                var mappedY = Math.Sqrt(transform.B * transform.B + transform.E * transform.E);
+                if (Math.Abs(mappedX - mappedY) > 1e-6 ||
+                    Math.Abs(transform.A * transform.B + transform.D * transform.E) > 1e-6 ||
+                    Math.Abs(transform.G) + Math.Abs(transform.H) > 1e-8)
+                    throw new InvalidDataException("Layout scaling must preserve proportions.");
+            }
+            if (layer.IsLayoutObject)
+            {
+                var localTransform = backend.ToParentSpace(doc, layer, transform);
+                var current = layer.Transform;
+                double angle = current.Rotation * Math.PI / 180, c = Math.Cos(angle), s = Math.Sin(angle);
+                var combinedTransform = new Projective(c * current.ScaleX, -s * current.ScaleY, current.X,
+                    s * current.ScaleX, c * current.ScaleY, current.Y).Then(localTransform);
+                double scaleX = Math.Sqrt(combinedTransform.A * combinedTransform.A + combinedTransform.D * combinedTransform.D);
+                double determinant = combinedTransform.A * combinedTransform.E - combinedTransform.B * combinedTransform.D;
+                if (scaleX < 1e-6 || Math.Abs(combinedTransform.G) > 1e-8 || Math.Abs(combinedTransform.H) > 1e-8 ||
+                    Math.Abs(combinedTransform.A * combinedTransform.B + combinedTransform.D * combinedTransform.E) > 1e-5)
+                    throw new InvalidDataException("Layout objects support rotation and scale without skew.");
+                var result = new Transform(combinedTransform.C, combinedTransform.F, scaleX, determinant / scaleX,
+                    Math.Atan2(combinedTransform.D, combinedTransform.A) * 180 / Math.PI);
+                CheckTransform(result);
+                return Edit(item => LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, item.Id)), item, result));
+            }
+            if (layer.Layout is null && layer.Puppet is null && layer.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } area)
                 return TransformSelected(doc, layer, area, transform);
             var local = backend.ToParentSpace(doc, layer, transform);
             var combined = (layer.Transform.Warp ?? Projective.Identity).Then(local);
@@ -629,6 +850,8 @@ public sealed class CommandEngine(IRasterBackend backend)
 
         switch (command.Name)
         {
+            case "timeline.configure":
+                return AnimationTimeline.Configure(doc, command.Read<TimelineSettings>(), command.KeyFrame ?? KeyFrame);
             case "document.color":
                 var colorSettings = command.Read<ColorSettings>();
                 return ChangeSettings(doc, new(colorSettings, doc.PixelsPerInch));
@@ -692,11 +915,23 @@ public sealed class CommandEngine(IRasterBackend backend)
             case "document.selection":
                 var selection = command.Args.Deserialize<Area?>(Format.Json);
                 return doc with { Selection = selection is { } area ? Clip(area, doc) : null, SelectionMask = null };
+            case "selection.all":
+                return WithSelection(doc, (new Area(0, 0, doc.Width, doc.Height), null));
+            case "selection.invert":
+                var fullCanvas = new Area(0, 0, doc.Width, doc.Height);
+                if (doc.Selection is null) return WithSelection(doc, (fullCanvas, null));
+                if (doc.Selection == fullCanvas && doc.SelectionMask is null) return WithSelection(doc, (null, null));
+                return SelectCoverage(doc, (x, y) => (byte)(255 - doc.SelectionAmount(x, y)));
+            case "selection.smooth":
+            case "selection.feather":
+                int radius = command.Read<int>();
+                Range(radius, 1, 128);
+                return WithSelection(doc, PixelSelection.Filter(doc, radius, command.Name == "selection.feather"));
             case "selection.rectangle":
                 var rect = command.Read<RectangleSelection>();
                 if (rect.Mode == SelectionMode.Replace && !rect.Ellipse)
-                    return WithSelection(doc, (Clip(rect.Area, doc), null));
-                return SelectPixels(doc, (x, y) =>
+                    return WithSelection(doc, (rect.Area.Width > 0 && rect.Area.Height > 0 && Intersects(rect.Area, doc) ? Clip(rect.Area, doc) : null, null));
+                return SelectCoverage(doc, (x, y) =>
                 {
                     bool hit = Contains(rect.Area, x, y);
                     if (hit && rect.Ellipse)
@@ -705,24 +940,14 @@ public sealed class CommandEngine(IRasterBackend backend)
                         double dy = (y + .5 - rect.Area.Y) * 2 / rect.Area.Height - 1;
                         hit = dx * dx + dy * dy <= 1;
                     }
-                    return rect.Mode switch
-                    {
-                        SelectionMode.Add => hit || doc.Selected(x, y),
-                        SelectionMode.Subtract => !hit && doc.Selected(x, y),
-                        _ => hit
-                    };
+                    return PixelSelection.Combine(doc, rect.Mode, hit, x, y);
                 });
             case "selection.wand":
                 var wand = command.Read<WandArgs>();
                 Range(wand.Tolerance, 0, 255);
                 if (!Enum.IsDefined(wand.Mode)) throw new InvalidDataException("Invalid selection mode.");
                 var region = backend.BucketRegion(doc, Wanted(), new BucketArgs(wand.Point, "#FF000000", wand.Tolerance), false);
-                return SelectPixels(doc, (x, y) => wand.Mode switch
-                {
-                    SelectionMode.Add => doc.Selected(x, y) || region?.Contains(x, y) == true,
-                    SelectionMode.Subtract => doc.Selected(x, y) && region?.Contains(x, y) != true,
-                    _ => region?.Contains(x, y) == true
-                });
+                return SelectCoverage(doc, (x, y) => PixelSelection.Combine(doc, wand.Mode, region?.Contains(x, y) == true, x, y));
             case "selection.lasso":
                 var lasso = command.Read<LassoArgs>();
                 return Lasso(doc, lasso);
@@ -833,6 +1058,191 @@ public sealed class CommandEngine(IRasterBackend backend)
                     result = Insert(result, conversionGroup, beforePath, extracted);
                 }
                 return ReferenceEquals(result, layers) ? doc : With(result);
+            case "puppet.create":
+            {
+                var args = command.Read<PuppetCreate>();
+                NewId(args.Id);
+                CheckParent(args.Parent);
+                return With(Insert(layers, args.Parent, null, new Layer(args.Id, Name(args.Name), LayerKind.Group) { Puppet = new() }));
+            }
+            case "puppet.wrap":
+            {
+                var args = command.Read<PuppetWrap>();
+                var art = Wanted();
+                NewId(args.Id);
+                EnsureEditable(layers, art.Id);
+                EnsureEditable(layers, args.GroupId);
+                var rigGroup = doc.AllLayers().FirstOrDefault(item => item.Id == args.GroupId && item.Puppet is not null)
+                    ?? throw new InvalidDataException("Select a puppet group.");
+                if (art.Kind is LayerKind.Group or LayerKind.Fill or LayerKind.Effect || art.Layout is not null)
+                    throw new InvalidDataException("Select raster, shape, path, text, or CHOP artwork.");
+                var previousParent = backend.ParentCoordinates(doc, art);
+                var part = new Layer(args.Id, Name(args.Name ?? art.Name), LayerKind.Group)
+                {
+                    PuppetPart = new(ActiveVariant: art.Id), Children = [art with { Visible = true }],
+                    Visible = art.Visible, PassThrough = true
+                };
+                var staged = Update(Remove(layers, art.Id), rigGroup.Id, item => item with { Children = [.. item.Children, part] });
+                var groupInverse = backend.ParentCoordinates(doc with { Layers = staged }, part).Inverse();
+                var pivot = args.CanvasPivot is { } point ? groupInverse.Map(point.X, point.Y) : default;
+                return With(Update(staged, part.Id, item => item with
+                {
+                    PuppetPart = item.PuppetPart! with
+                    {
+                        Binding = previousParent.Then(groupInverse),
+                        Pivot = new(pivot.X, pivot.Y), Attachment = new(pivot.X, pivot.Y)
+                    }
+                }));
+            }
+            case "puppet.variant":
+            {
+                var part = Wanted();
+                EnsureEditable(layers, part.Id);
+                var artworkId = command.Read<string>();
+                if (part.PuppetPart is not { } joint || !part.Children.Any(item => item.Id == artworkId))
+                    throw new InvalidDataException("Choose artwork from this puppet part.");
+                return Edit(item => PuppetRig.ActivateVariant(item, artworkId));
+            }
+            case "puppet.addVariant":
+            {
+                var part = Wanted();
+                EnsureEditable(layers, part.Id);
+                var artworkId = command.Read<string>();
+                var art = doc.AllLayers().FirstOrDefault(item => item.Id == artworkId);
+                if (part.PuppetPart is not { } joint || art is null ||
+                    art.Kind is LayerKind.Group or LayerKind.Fill or LayerKind.Effect || art.Layout is not null || part.Children.Any(item => item.Id == artworkId))
+                    throw new InvalidDataException("Choose artwork for this puppet part.");
+                EnsureEditable(layers, art.Id);
+                return With(Update(Remove(layers, art.Id), part.Id, item =>
+                    PuppetRig.ActivateVariant(item with { Children = [.. item.Children, art] }, art.Id)));
+            }
+            case "puppet.options":
+            {
+                var rigOptions = command.Read<PuppetOptions>();
+                if (!Enum.IsDefined(rigOptions.Mode)) throw new InvalidDataException("Unknown puppet mode.");
+                return Edit(item => item.Puppet is { } rigGroup ? item with { Puppet = rigGroup with
+                { Mode = rigOptions.Mode, ShowRig = rigOptions.ShowRig } } : throw new InvalidDataException("Select a puppet group."));
+            }
+            case "puppet.joint":
+            case "puppet.configure":
+            case "puppet.reparent":
+            {
+                var layer = Wanted();
+                EnsureEditable(layers, layer.Id);
+                var part = layer.PuppetPart ?? throw new InvalidDataException("Select a puppet part.");
+                var rigGroup = doc.AllLayers().Single(item => item.Puppet is not null && item.Children.Any(child => child.Id == layer.Id));
+                var next = part;
+                if (command.Name == "puppet.joint")
+                    next = part with { Local = PuppetRig.Constrain(part, command.Read<PuppetJoint>(), honorLocks: true) };
+                else if (command.Name == "puppet.configure")
+                {
+                    var args = command.Read<PuppetPart>();
+                    next = part with { Pivot = args.Pivot, Attachment = args.Attachment, Minimum = args.Minimum, Maximum = args.Maximum,
+                        LockPosition = args.LockPosition, LockRotation = args.LockRotation, LockScale = args.LockScale };
+                    PuppetRig.Validate(next);
+                    // Change pivot coordinates without moving the existing artwork.
+                    var before = part.Joint.Matrix(part.Pivot, part.Attachment);
+                    var after = next.Joint.Matrix(next.Pivot, part.Attachment);
+                    var compensation = after.Map(part.Pivot.X, part.Pivot.Y);
+                    var previous = before.Map(part.Pivot.X, part.Pivot.Y);
+                    next = next with { Local = PuppetRig.Constrain(next, next.Joint with { Position = new(
+                        next.Joint.Position.X + previous.X - compensation.X,
+                        next.Joint.Position.Y + previous.Y - compensation.Y) }, honorLocks: false) };
+                }
+                else
+                {
+                    var parent = command.Read<PuppetReparent>().ParentId;
+                    var matrices = PuppetRig.Matrices(rigGroup);
+                    if (parent is not null && !matrices.ContainsKey(parent))
+                        throw new InvalidDataException("The parent joint must belong to the same puppet.");
+                    next = PuppetRig.Rebind(part, parent, matrices[layer.Id],
+                        parent is null ? Projective.Identity : matrices[parent]);
+                }
+                return Edit(item => item with { PuppetPart = next });
+            }
+            case "puppet.pose":
+            {
+                var args = command.Read<PuppetPoseAction>();
+                return Edit(item =>
+                {
+                    var rigGroup = item.Puppet ?? throw new InvalidDataException("Select a puppet group.");
+                    var poses = new Dictionary<string, PuppetPose>(rigGroup.Poses ?? [], StringComparer.OrdinalIgnoreCase);
+                    string name = args.Name ?? "";
+                    if (args.Action == "setRest") return item with { Puppet = rigGroup with { Rest = PuppetRig.Capture(item) } };
+                    if (args.Action == "reset")
+                    {
+                        var rest = rigGroup.Rest ?? new PuppetPose(item.Children.Select(part =>
+                            new PuppetPosePart(part.Id, new(), part.Children.FirstOrDefault()?.Id, true, 1)).ToArray());
+                        return PuppetRig.Restore(item, rest, args.PartId);
+                    }
+                    if (args.Action == "save") poses[Name(name)] = PuppetRig.Capture(item);
+                    else
+                    {
+                        if (!poses.TryGetValue(name, out var pose)) throw new InvalidDataException("Choose a saved pose.");
+                        switch (args.Action)
+                        {
+                            case "recall": return PuppetRig.Restore(item, pose, null);
+                            case "delete": poses.Remove(name); break;
+                            case "duplicate":
+                            case "rename":
+                                if (!poses.TryAdd(Name(args.Destination ?? ""), pose)) throw new InvalidDataException("That pose name is already used.");
+                                if (args.Action == "rename") poses.Remove(name);
+                                break;
+                            default: throw new InvalidDataException("Unknown pose action.");
+                        }
+                    }
+                    return item with { Puppet = rigGroup with { Poses = poses } };
+                });
+            }
+            case "layout.createGroup":
+            case "layout.createObject":
+                var layout = command.Read<LayoutLayerArgs>();
+                NewId(layout.Id);
+                CheckParent(layout.Parent);
+                var layoutLayer = new Layer(layout.Id, Name(layout.Name),
+                    command.Name == "layout.createGroup" ? LayerKind.Group : LayerKind.Rectangle) { Layout = layout.Settings };
+                return With(Insert(layers, layout.Parent, null, ConfigureLayout(layoutLayer, layout.Settings, layout.Parent)));
+            case "layout.line":
+                var endpoints = command.Read<LayoutLineArgs>();
+                return Edit(layer =>
+                {
+                    if (!layer.IsLayoutObject || layer.Layout!.Shape != LayoutShape.Line)
+                        throw new InvalidDataException("Select a layout line.");
+                    var group = LayoutParent(ParentOf(layers, layer.Id));
+                    double dx = endpoints.End.X - endpoints.Start.X, dy = endpoints.End.Y - endpoints.Start.Y;
+                    double length = Math.Sqrt(dx * dx + dy * dy);
+                    Range(length, 1, Format.MaxDimension);
+                    int w = (int)Math.Ceiling(length);
+                    int h = Math.Min(layer.Height, Math.Max(1, (int)Math.Floor(Math.Min(group.Width, group.Height) / 5d)));
+                    double angle = Math.Atan2(dy, dx);
+                    double pixelsPerUnit = LayoutGeometry.PixelsPerUnit(group, layer.Layout);
+                    var line = layer with { Width = w, Height = h,
+                        Layout = layer.Layout with { Width = length / pixelsPerUnit, Height = h / pixelsPerUnit } };
+                    LayoutGeometry.ValidateBuffer(line);
+                    return LayoutGeometry.FitObject(group, line,
+                        new(endpoints.Start.X + Math.Sin(angle) * h / 2, endpoints.Start.Y - Math.Cos(angle) * h / 2,
+                            length / w, 1, angle * 180 / Math.PI));
+                });
+            case "layout.crop":
+            {
+                var room = Wanted();
+                if (!room.IsLayoutGroup) throw new InvalidDataException("Select a layout group.");
+                var p = room.Placement;
+                var roomMatrix = room.ActiveTransform.NativeMatrix().Then(new Projective(p.ScaleX, 0, p.X, 0, p.ScaleY, p.Y))
+                    .Then(room.ActiveTransform.Warp ?? Projective.Identity).Then(room.ImagePlacement ?? Projective.Identity);
+                if (ParentOf(layers, room.Id) is not null) throw new InvalidDataException("Crop requires a top-level layout.");
+                var cropStroke = room.Layout!.StrokeWidth;
+                var corners = new[] { roomMatrix.Map(-cropStroke, -cropStroke), roomMatrix.Map(room.Width + cropStroke, -cropStroke),
+                    roomMatrix.Map(-cropStroke, room.Height + cropStroke), roomMatrix.Map(room.Width + cropStroke, room.Height + cropStroke) };
+                int left = (int)Math.Floor(corners.Min(point => point.X)), top = (int)Math.Floor(corners.Min(point => point.Y));
+                int width = (int)Math.Ceiling(corners.Max(point => point.X)) - left;
+                int height = (int)Math.Ceiling(corners.Max(point => point.Y)) - top;
+                Format.Dimensions(width, height);
+                return Reframe(doc, width, height, -left, -top, 1, 1) with { Selection = null, SelectionMask = null };
+            }
+            case "layout.update":
+                var options = command.Read<LayoutSettings>();
+                return Edit(layer => ConfigureLayout(layer, options, ParentOf(layers, layer.Id)));
             case "layer.create":
                 var create = command.Read<LayerArgs>();
                 NewId(create.Id);
@@ -840,15 +1250,29 @@ public sealed class CommandEngine(IRasterBackend backend)
                 CheckTransform(create.Transform ?? new());
                 if (!Enum.IsDefined(create.Kind) || create.Kind == LayerKind.Chop) throw new InvalidDataException("Unknown layer type.");
                 Format.Color(create.Color);
+                Range(create.CornerRadius, 0, Format.MaxDimension);
                 Format.Dimensions(create.Width, create.Height);
                 Range(create.Size, 1, 512);
                 Range(create.TextBend, -1, 1);
                 RichText.Check(create.Typography);
                 if (create.Text is null || string.IsNullOrWhiteSpace(create.Font)) throw new InvalidDataException("Invalid text settings.");
-                return With(Insert(layers, create.Parent, null, new(create.Id, Name(create.Name), create.Kind)
-                { Transform = create.Transform ?? new(), Text = create.Typography?.PlainText ?? create.Text, Typography = create.Typography, Font = create.Font, Size = create.Size, TextBend = create.TextBend,
-                    Color = create.Color, Width = create.Kind is LayerKind.Raster or LayerKind.Fill ? doc.Width : create.Width,
-                    Height = create.Kind is LayerKind.Raster or LayerKind.Fill ? doc.Height : create.Height }));
+                var createdLayer = new Layer(create.Id, Name(create.Name), create.Kind)
+                {
+                    Transform = create.Transform ?? new(), Text = create.Typography?.PlainText ?? create.Text, Typography = create.Typography,
+                    Font = create.Font, Size = create.Size, TextBend = create.TextBend, Color = create.Color, CornerRadius = create.CornerRadius,
+                    Width = create.Kind is LayerKind.Raster or LayerKind.Fill ? doc.Width : create.Width,
+                    Height = create.Kind is LayerKind.Raster or LayerKind.Fill ? doc.Height : create.Height
+                };
+                var createdDocument = With(Insert(layers, create.Parent, null, createdLayer));
+                if (create.CanvasAlignedText && create.Kind == LayerKind.Text && create.Parent is not null)
+                {
+                    var textLocation = createdLayer.Transform;
+                    var grid = new Projective(1, 0, textLocation.X, 0, 1, textLocation.Y);
+                    var local = grid.Then(backend.ParentCoordinates(createdDocument, createdLayer).Inverse());
+                    return createdDocument.ReplaceLayer(createdLayer.Id, createdLayer with
+                    { Transform = textLocation with { X = 0, Y = 0 }, RasterGrid = local });
+                }
+                return createdDocument;
             case "layer.importImage":
                 var genericImport = command.Read<ImageImportArgs>();
                 NewId(genericImport.Id);
@@ -946,20 +1370,37 @@ public sealed class CommandEngine(IRasterBackend backend)
             case "layer.delete":
                 var deleted = Wanted();
                 RequireEditableSubtree(layers, [deleted]);
-                return With(Remove(layers, deleted.Id));
+                var retained = Remove(layers, deleted.Id);
+                var owner = doc.AllLayers().FirstOrDefault(item => item.Children.Any(child => child.Id == deleted.Id));
+                if (deleted.PuppetPart is { } removedJoint && owner?.Puppet is not null)
+                {
+                    var matrices = PuppetRig.Matrices(owner);
+                    var parent = removedJoint.ParentId is { } jointParentId ? matrices[jointParentId] : Projective.Identity;
+                    retained = Update(retained, owner.Id, item => item with { Children = item.Children.Select(child =>
+                        child.PuppetPart is { } joint && joint.ParentId == deleted.Id ? child with
+                        { PuppetPart = PuppetRig.Rebind(joint, removedJoint.ParentId, matrices[child.Id], parent) } : child).ToArray() });
+                }
+                else if (owner?.PuppetPart is { } ownerJoint && ownerJoint.ActiveVariant == deleted.Id)
+                    retained = Update(retained, owner.Id, item => PuppetRig.ActivateVariant(item, item.Children.FirstOrDefault()?.Id));
+                return With(retained);
             case "layer.duplicate":
                 var source = Wanted();
                 var duplicateId = command.Read<string>();
                 int suffix = 0;
+                var copyIds = new Dictionary<string, string>();
                 Layer Copy(Layer item, string id)
                 {
                     NewId(id);
+                    copyIds.Add(item.Id, id);
                     return item with { Id = id, Children = item.Children.Select(child => Copy(child, $"{duplicateId}-{++suffix}")).ToArray() };
                 }
                 var duplicateParent = ParentOf(layers, source.Id);
                 CheckParent(duplicateParent);
-                return With(Insert(layers, duplicateParent, source.Id, Copy(source, duplicateId) with { Name = source.Name + " (copy)" }));
-            case "layer.rename": return Edit(layer => layer with { Name = Name(command.Read<string>()) });
+                return With(Insert(layers, duplicateParent, source.Id, PuppetRig.Remap(Copy(source, duplicateId), copyIds) with { Name = source.Name + " (copy)" }));
+            case "layer.rename":
+                var renamed = Name(command.Read<string>());
+                return Edit(layer => layer with { Name = renamed,
+                    Layout = layer.IsLayoutObject ? layer.Layout! with { Label = renamed } : layer.Layout });
             case "layer.visibility": return Edit(layer => layer with { Visible = command.Read<bool>() }, false);
             case "layer.lock":
                 CheckParent(ParentOf(layers, Wanted().Id));
@@ -977,23 +1418,97 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return Edit(layer => layer with { Blend = blend });
             case "layer.transformsEnabled":
                 return Edit(layer => layer with { TransformsEnabled = command.Read<bool>() });
+            case "layer.moveContent":
+                var contentDelta = command.Read<PointD>();
+                Range(contentDelta.X, -1_000_000, 1_000_000);
+                Range(contentDelta.Y, -1_000_000, 1_000_000);
+                if (contentDelta == default) return doc;
+                return Edit(layer =>
+                {
+                    if (layer.PuppetPart is { } puppetPart)
+                    {
+                        if (puppetPart.LockPosition) return layer;
+                        var parent = PuppetParentCoordinates(layer, puppetPart);
+                        var local = parent.Then(PuppetRig.Translation(contentDelta.X, contentDelta.Y)).Then(parent.Inverse());
+                        return layer with { PuppetPart = puppetPart with { Local = puppetPart.Joint with
+                        { Position = new(puppetPart.Joint.Position.X + local.C, puppetPart.Joint.Position.Y + local.F) } } };
+                    }
+                    if (layer.IsLayoutGroup || layer.Puppet is not null)
+                    {
+                        var local = backend.ToParentSpace(doc, layer, new Projective(1, 0, contentDelta.X, 0, 1, contentDelta.Y));
+                        if (layer.Puppet is not null && layer.TransformsEnabled && layer.Placement == new Placement() &&
+                            layer.Transform.Warp is null && !layer.Effects.Any(effect => effect.Enabled && effect.Kind == EffectKind.Transform))
+                            return layer with { Transform = layer.Transform with { X = layer.Transform.X + local.C, Y = layer.Transform.Y + local.F } };
+                        return layer.TranslatePlacement(new(local.C / layer.Placement.ScaleX, local.F / layer.Placement.ScaleY));
+                    }
+                    if (layer.Layout is not null || layer.Kind is LayerKind.Effect or LayerKind.Fill)
+                        throw new InvalidDataException("Select a layer with movable content.");
+                    RequireEditableSubtree(layers, [layer]);
+                    return backend.MoveLayerContent(doc, layer, contentDelta);
+                });
             case "layer.move":
-                if (Wanted().Kind == LayerKind.Effect) throw new InvalidDataException("Effect layers do not have transforms.");
+                if (Wanted().Kind is LayerKind.Effect or LayerKind.Fill) throw new InvalidDataException("This layer type cannot be moved.");
                 var movement = command.Read<PointD>();
                 Range(movement.X, -1000000, 1000000);
                 Range(movement.Y, -1000000, 1000000);
                 return Edit(layer =>
                 {
-                    var moved = layer.TranslatePlacement(movement);
-                    if (layer.Kind != LayerKind.Raster || layer.PixelShifts.Length == 0 ||
-                        backend.ResolveRaster(layer) is not { } raster) return moved;
-                    return moved with { Pixels = raster.Pixels, RasterX = raster.X, RasterY = raster.Y, PixelShifts = [] };
+                    if (layer.IsLayoutObject)
+                        return LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, layer.Id)), layer,
+                            layer.Transform with { X = layer.Transform.X + movement.X, Y = layer.Transform.Y + movement.Y });
+                    return layer.TranslatePlacement(movement);
                 });
+            case "layer.pasteTransform":
+            {
+                var copied = command.Read<TransformClipboard>();
+                return Edit(layer =>
+                {
+                    if (!copied.CanPasteTo(layer))
+                        throw new InvalidDataException("Paste puppet joint transforms onto puppet parts, or layer transforms onto compatible layers.");
+                    if (layer.PuppetPart is { } part)
+                    {
+                        var requested = copied.Joint!;
+                        var joint = PuppetRig.Constrain(part, requested, honorLocks: true);
+                        if (joint != requested || part.LockPosition || part.LockRotation || part.LockScale)
+                            joint = joint with { Affine = part.Joint.Affine };
+                        var updated = part with { Local = joint };
+                        PuppetRig.Validate(updated);
+                        return layer with { PuppetPart = updated };
+                    }
+
+                    var transform = copied.Transform!;
+                    var placement = copied.Placement!;
+                    CheckTransform(transform);
+                    CheckTransform(new Transform(placement.X, placement.Y, placement.ScaleX, placement.ScaleY));
+                    if (layer.IsLayoutGroup)
+                    {
+                        var combined = transform.NativeMatrix()
+                            .Then(new Projective(placement.ScaleX, 0, placement.X, 0, placement.ScaleY, placement.Y))
+                            .Then(transform.Warp ?? Projective.Identity);
+                        double x = Math.Sqrt(combined.A * combined.A + combined.D * combined.D);
+                        double y = Math.Sqrt(combined.B * combined.B + combined.E * combined.E);
+                        if (Math.Abs(x - y) > 1e-6 || Math.Abs(combined.A * combined.B + combined.D * combined.E) > 1e-6 ||
+                            Math.Abs(combined.G) + Math.Abs(combined.H) > 1e-8)
+                            throw new InvalidDataException("Layout scaling must preserve proportions.");
+                    }
+                    if (layer.IsLayoutObject)
+                    {
+                        if (placement != new Placement() || transform.Warp is not null)
+                            throw new InvalidDataException("Layout objects require a local position, scale and rotation.");
+                        return LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, layer.Id)), layer, transform);
+                    }
+                    return layer with { Transform = transform, Placement = placement };
+                });
+            }
             case "layer.transform":
                 var transform = command.Read<Transform>();
                 CheckTransform(transform);
-                return Edit(layer => layer.Kind == LayerKind.Effect
-                    ? throw new InvalidDataException("Effect layers do not have transforms.") : layer with { Transform = transform });
+                if (Wanted().IsLayoutGroup && Math.Abs(Math.Abs(transform.ScaleX) - Math.Abs(transform.ScaleY)) > 1e-8)
+                    throw new InvalidDataException("Layout scaling must preserve proportions.");
+                return Edit(layer => layer.IsLayoutObject
+                    ? LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, layer.Id)), layer, transform)
+                    : layer.Kind is LayerKind.Effect or LayerKind.Fill
+                        ? throw new InvalidDataException("This layer type does not have transforms.") : layer with { Transform = transform });
             case "layer.text":
                 var text = command.Read<TextArgs>();
                 Format.Color(text.Color);
@@ -1013,9 +1528,10 @@ public sealed class CommandEngine(IRasterBackend backend)
             case "layer.shape":
                 var shape = command.Read<ShapeArgs>();
                 Format.Color(shape.Color);
+                if (shape.CornerRadius is { } cornerRadius) Range(cornerRadius, 0, Format.MaxDimension);
                 Format.Dimensions(shape.Width, shape.Height);
                 return Edit(layer => layer.Kind is LayerKind.Rectangle or LayerKind.Ellipse ? layer with
-                    { Width = shape.Width, Height = shape.Height, Color = shape.Color }
+                    { Width = shape.Width, Height = shape.Height, Color = shape.Color, CornerRadius = shape.CornerRadius ?? layer.CornerRadius }
                     : throw new InvalidDataException("Select a shape layer."));
             case "layer.scale":
                 var scale = command.Read<ScaleArgs>();
@@ -1023,19 +1539,54 @@ public sealed class CommandEngine(IRasterBackend backend)
                 Range(scale.Y, .001, 1000);
                 if (scale.AnchorX is < 0 or > 2 || scale.AnchorY is < 0 or > 2)
                     throw new InvalidDataException("Choose a transform anchor.");
-                var scaleArea = (Wanted().Kind is LayerKind.Chop or LayerKind.Path ? null : doc.Selection)
+                var scaleArea = (Wanted().Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text ? null : doc.Selection)
                     ?? new Area(0, 0, doc.Width, doc.Height);
                 return ApplySpatial(Projective.Anchored(scale.X, scale.Y,
                     scaleArea.X + scaleArea.Width * scale.AnchorX / 2d, scaleArea.Y + scaleArea.Height * scale.AnchorY / 2d));
             case "layer.flip":
                 bool horizontal = command.Read<FlipArgs>().Horizontal;
-                var flipArea = (Wanted().Kind is LayerKind.Chop or LayerKind.Path ? null : doc.Selection)
+                var flipArea = (Wanted().Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text ? null : doc.Selection)
                     ?? new Area(0, 0, doc.Width, doc.Height);
                 return ApplySpatial(Projective.Anchored(horizontal ? -1 : 1, horizontal ? 1 : -1,
                         flipArea.X + flipArea.Width / 2d, flipArea.Y + flipArea.Height / 2d));
+            case "layer.warpPixels":
+            {
+                var target = Wanted();
+                EnsureEditable(layers, target.Id);
+                if (target.Layout is not null || target.Puppet is not null || target.PuppetPart is not null || target.Kind is LayerKind.Effect or LayerKind.Fill)
+                    throw new InvalidDataException("This layer cannot be transformed as pixels.");
+                var args = command.Read<WarpArgs>();
+                var matrix = Projective.FromQuad(args.Source, args.Corners);
+                if (matrix == Projective.Identity) return doc;
+                var working = doc;
+                if (target.Kind != LayerKind.Raster)
+                {
+                    if (doc.Selection is not null) throw new InvalidDataException("Select a raster layer to transform selected pixels.");
+                    RequireEditableSubtree(layers, [target]);
+                    var raster = backend.RasterizeLayer(doc, target with { Opacity = 1, Blend = Blend.Normal,
+                        Effects = target.Effects.Where(effect => effect.Kind != EffectKind.BlendMode).ToArray() });
+                    target = new Layer(target.Id, target.Name, LayerKind.Raster)
+                    {
+                        Pixels = raster.Pixels, RasterX = raster.X, RasterY = raster.Y, Width = raster.Pixels.Width,
+                        Height = raster.Pixels.Height, Opacity = target.Opacity, Visible = target.Visible,
+                        Blend = CommandEngine.EffectiveBlend(target), Clipped = target.Clipped
+                    };
+                    working = doc.ReplaceLayer(target.Id, target);
+                }
+                var editable = backend.PrepareRasterEditing(working, target);
+                working = working.ReplaceLayer(target.Id, editable);
+                if (doc.Selection is { } rasterSelection)
+                    return TransformSelected(working, editable, rasterSelection, matrix);
+                working = working with { Selection = args.Source, SelectionMask = null };
+                var transformed = backend.TransformPixels(working, editable, args.Source, matrix);
+                return transformed?.Shift is null ? doc : doc.ReplaceLayer(target.Id, editable with
+                {
+                    Pixels = transformed.Pixels, RasterX = transformed.X, RasterY = transformed.Y, PixelShifts = []
+                });
+            }
             case "layer.warp":
                 var warp = command.Read<WarpArgs>();
-                if (warp.Kind is not (SpatialKind.FreeTransform or SpatialKind.Rotate or SpatialKind.Skew))
+                if (warp.Kind is not (SpatialKind.FreeTransform or SpatialKind.Scale or SpatialKind.Rotate or SpatialKind.Skew))
                     throw new InvalidDataException("Unknown transform.");
                 return ApplySpatial(Projective.FromQuad(warp.Source, warp.Corners));
             case "layer.resetTransform":
@@ -1061,13 +1612,13 @@ public sealed class CommandEngine(IRasterBackend backend)
                     if (layer.Kind != LayerKind.Raster) throw new InvalidDataException("Select a raster layer for the paint bucket.");
                     var editable = backend.PrepareRasterEditing(doc, layer);
                     var working = With(Update(layers, layer.Id, _ => editable));
-                    if (backend.BucketRegion(working, editable, bucket) is not { } region) return layer;
+                    if (backend.BucketRegion(working, editable, bucket, sealMatchingEdges: true) is not { } region) return layer;
                     return ApplyInk(working, editable, region.Bounds, region.Contains, bucketColor);
                 });
             case "layer.fillPixels":
                 var fillInk = Format.Color(command.Read<string>());
                 var fillBounds = new Area(0, 0, doc.Width, doc.Height);
-                return Edit(layer => ApplyInk(doc, layer, fillBounds, (_, _) => true, fillInk));
+                return Edit(layer => ApplyInk(doc with { SelectionMask = null }, layer, fillBounds, (_, _) => true, fillInk));
             case "layer.crushSelection":
                 int block = (int)Range(command.Read<int>(), 1, 512);
                 return Edit(layer => doc.Selection is not null && layer.Kind == LayerKind.Raster
@@ -1086,8 +1637,18 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var outer = ResizeSelection(doc, outside);
                 var inner = ResizeSelection(doc, -inside);
                 return outer.Selection is { } outlineBounds
-                    ? Edit(layer => ApplyInk(doc, layer, outlineBounds, (x, y) => outer.Selected(x, y) && !inner.Selected(x, y), strokeInk))
+                    ? Edit(layer => ApplyInk(doc with { SelectionMask = null }, layer, outlineBounds, (x, y) => outer.Selected(x, y) && !inner.Selected(x, y), strokeInk))
                     : doc;
+            case "layer.invertPixels":
+                return Edit(layer => layer.Kind == LayerKind.Raster ? backend.InvertPixels(doc, layer)
+                    : throw new InvalidDataException("Select a raster layer to invert its pixels."));
+            case "mask.invert":
+                return Edit(layer => layer.Mask is not null ? layer with { Mask = backend.InvertMask(doc, layer) }
+                    : throw new InvalidDataException("Select a raster mask to invert."));
+            case "vectorMask.invert":
+                if (doc.Selection is not null) throw new InvalidDataException("Pixel selections can invert part of a raster mask. Deselect to invert a vector mask.");
+                return Edit(layer => layer.VectorMask is { } vector ? layer with { VectorMask = vector with { Inverted = !vector.Inverted } }
+                    : throw new InvalidDataException("Select a vector mask to invert."));
             case "layer.clearSelection":
             case "layer.moveSelection":
                 bool movingSelection = command.Name == "layer.moveSelection";
@@ -1147,6 +1708,59 @@ public sealed class CommandEngine(IRasterBackend backend)
                     Width = merged.Pixels.Width, Height = merged.Pixels.Height, Clipped = lower.Clipped
                 };
                 return With(ReplaceItems(layers, downParent, [lower, upper], [mergedLayer]));
+            case "layer.bakeNew":
+            {
+                var bakeNew = command.Read<BakeNewArgs>();
+                NewId(bakeNew.Id);
+                var bakedIds = bakeNew.Layers?.ToHashSet(StringComparer.Ordinal);
+                if (bakedIds is null || bakedIds.Count == 0 || bakedIds.Count != bakeNew.Layers!.Length ||
+                    !bakedIds.IsSubsetOf(doc.AllLayers().Select(layer => layer.Id)))
+                    throw new InvalidDataException("Select valid layers to bake.");
+                if (bakedIds.Select(id => ParentOf(layers, id)).Distinct().Skip(1).Any())
+                {
+                    Layer[] Isolate(Layer[] tier)
+                    {
+                        var result = new List<Layer>();
+                        foreach (var layer in tier)
+                        {
+                            if (bakedIds.Contains(layer.Id))
+                            {
+                                if (layer.Kind == LayerKind.Effect) throw new InvalidDataException("Bake the containing group to include effect layers.");
+                                RequireEditableSubtree(layers, [layer]);
+                                result.Add(layer);
+                            }
+                            else
+                            {
+                                var children = Isolate(layer.Children);
+                                if (children.Length > 0) result.Add(layer with { Children = children, Layout = null });
+                            }
+                        }
+                        return result.ToArray();
+                    }
+                    var isolated = Isolate(layers);
+                    var composite = backend.Composite(doc with { Layers = isolated });
+                    var joined = new Layer(bakeNew.Id, "Baked Layers", LayerKind.Raster)
+                        { Pixels = composite, Width = composite.Width, Height = composite.Height };
+                    return With(Insert(layers, null, NextSibling(layers, isolated[^1].Id), joined));
+                }
+                var sources = Siblings(layers, bakeNew.Layers, out var bakeParent);
+                RequireEditableSubtree(layers, sources);
+                if (sources.Any(layer => layer.Kind == LayerKind.Effect))
+                    throw new InvalidDataException("Bake the containing group to include effect layers.");
+                var bakeSource = new Layer(sources[0].Id, sources.Length == 1 ? sources[0].Name : "Baked Layers", LayerKind.Group)
+                    { Children = sources };
+                if (bakeParent is not null && doc.AllLayers().First(layer => layer.Id == bakeParent) is { IsLayoutGroup: true } roomParent)
+                {
+                    var withoutBackground = roomParent with { Layout = null, Children = sources };
+                    var layoutOutput = backend.RasterizeLayer(doc, withoutBackground);
+                    return With(Insert(layers, ParentOf(layers, roomParent.Id), NextSibling(layers, roomParent.Id), BakedCopy(layoutOutput)));
+                }
+                var bakedCopy = backend.RasterizeLayer(doc, bakeSource);
+                return With(Insert(layers, bakeParent, NextSibling(layers, sources[^1].Id), BakedCopy(bakedCopy)));
+
+                Layer BakedCopy(RasterEdit raster) => new(bakeNew.Id, bakeSource.Name + " (baked)", LayerKind.Raster)
+                    { Pixels = raster.Pixels, RasterX = raster.X, RasterY = raster.Y, Width = raster.Pixels.Width, Height = raster.Pixels.Height };
+            }
             case "layer.bake":
             case "mask.bake":
                 return Edit(layer =>
@@ -1240,22 +1854,41 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return With([new(flat, "Flattened", LayerKind.Raster) { Pixels = backend.CompositeForStorage(doc) }]);
             case "document.globalLight":
                 return SetLight(doc, command.Read<double>());
+            case "effect.paste":
+            {
+                var incoming = command.Read<Effect[]>();
+                var target = Wanted();
+                EnsureEditable(layers, target.Id);
+                var compatible = incoming.Where(effect => SupportsEffect(target, effect.Kind)).ToArray();
+                if (compatible.Length == 0) return doc;
+                var used = target.Effects.Select(effect => effect.Id).ToHashSet(StringComparer.Ordinal);
+                int index = 0;
+                var pastedEffects = compatible.Select(effect =>
+                {
+                    string effectId;
+                    do { effectId = $"pasted-effect-{++index}"; } while (!used.Add(effectId));
+                    var copy = effect with
+                    {
+                        Id = effectId,
+                        A = effect.UseGlobalLight ? Effect.LightAngle(effect.Kind, doc.GlobalLightAngle) : effect.A
+                    };
+                    CheckEffect(copy);
+                    return copy;
+                }).ToArray();
+                return Edit(layer => layer with { Effects = [.. layer.Effects, .. pastedEffects] });
+            }
             case "effect.add":
                 var effect = command.Read<Effect>();
                 CheckEffect(effect);
-                if (effect.Kind == EffectKind.PathFill && Wanted().Kind != LayerKind.Path)
-                    throw new InvalidDataException("The Fill effect requires a Path layer.");
-                if (Wanted().Kind == LayerKind.Effect && effect.Kind == EffectKind.Transform)
-                    throw new InvalidDataException("Effect layers do not have transforms.");
+                if (!SupportsEffect(Wanted(), effect.Kind))
+                    throw new InvalidDataException("This effect is incompatible with the target layer.");
                 return UpdateLightForEffect(Edit(layer => layer.Effects.Any(item => item.Id == effect.Id)
                     ? throw new InvalidDataException("Effect ID already exists.") : layer with { Effects = [.. layer.Effects, effect] }), effect);
             case "effect.update":
                 var update = command.Read<Effect>();
                 CheckEffect(update);
-                if (update.Kind == EffectKind.PathFill && Wanted().Kind != LayerKind.Path)
-                    throw new InvalidDataException("The Fill effect requires a Path layer.");
-                if (Wanted().Kind == LayerKind.Effect && update.Kind == EffectKind.Transform)
-                    throw new InvalidDataException("Effect layers do not have transforms.");
+                if (!SupportsEffect(Wanted(), update.Kind))
+                    throw new InvalidDataException("This effect is incompatible with the target layer.");
                 return UpdateLightForEffect(Edit(layer => layer with { Effects = UpdateEffects(layer.Effects, update.Id, list =>
                     list[list.FindIndex(item => item.Id == update.Id)] = update) }), update);
             case "effect.remove":
@@ -1302,7 +1935,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 layer.Placement.ScaleX * sx, layer.Placement.ScaleY * sy) }).ToArray()
         };
         if (doc.Selection is null) return result;
-        return SelectPixels(result, (px, py) => doc.Selected((int)Math.Floor((px - x + .5) / sx),
+        return SelectCoverage(result, (px, py) => doc.SelectionAmount((int)Math.Floor((px - x + .5) / sx),
             (int)Math.Floor((py - y + .5) / sy)));
     }
 
@@ -1373,11 +2006,11 @@ public sealed class CommandEngine(IRasterBackend backend)
             ? doc with { Layers = Update(doc.Layers, layer.Id, item => item with { PixelShifts = [.. item.PixelShifts, patch] }) }
             : doc;
         var inverse = transform.Inverse();
-        return SelectPixels(changed, (x, y) =>
+        return SelectCoverage(changed, (x, y) =>
         {
             var previous = inverse.Map(x + .5, y + .5);
-            return double.IsFinite(previous.X) && double.IsFinite(previous.Y) &&
-                doc.Selected((int)Math.Floor(previous.X), (int)Math.Floor(previous.Y));
+            return double.IsFinite(previous.X) && double.IsFinite(previous.Y)
+                ? doc.SelectionAmount((int)Math.Floor(previous.X), (int)Math.Floor(previous.Y)) : (byte)0;
         });
     }
 
@@ -1390,7 +2023,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         var crossings = new List<double>();
         int row = -1, edge = 0;
         bool inside = false;
-        return SelectPixels(doc, (x, y) =>
+        return SelectCoverage(doc, (x, y) =>
         {
             if (row != y)
             {
@@ -1405,12 +2038,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 crossings.Sort();
             }
             while (edge < crossings.Count && x + .5 >= crossings[edge]) { inside = !inside; edge++; }
-            return args.Mode switch
-            {
-                SelectionMode.Add => inside || doc.Selected(x, y),
-                SelectionMode.Subtract => !inside && doc.Selected(x, y),
-                _ => inside
-            };
+            return PixelSelection.Combine(doc, args.Mode, inside, x, y);
         });
     }
 
@@ -1430,9 +2058,14 @@ public sealed class CommandEngine(IRasterBackend backend)
 
     private Layer PaintRaster(Document doc, Layer layer, StrokeArgs stroke)
     {
-        var pixels = backend.Stroke(doc, layer, stroke);
-        if (layer.PixelShifts.Length == 0) return layer with { Pixels = pixels };
+        var painted = backend.StrokeRaster(doc, layer, stroke);
+        var pixels = painted.Pixels;
+        if (layer.PixelShifts.Length == 0)
+            return layer with { Pixels = pixels, RasterX = painted.X, RasterY = painted.Y };
         var effective = backend.ResolveRaster(layer)!;
+        if (painted.X != effective.X || painted.Y != effective.Y ||
+            pixels.Width != effective.Pixels.Width || pixels.Height != effective.Pixels.Height)
+            return layer with { Pixels = pixels, RasterX = painted.X, RasterY = painted.Y, PixelShifts = [] };
         if (stroke.Tone != TonalStroke.None)
             return layer with { Pixels = pixels, RasterX = effective.X, RasterY = effective.Y, PixelShifts = [] };
         var prior = effective.Pixels;
@@ -1468,10 +2101,20 @@ public sealed class CommandEngine(IRasterBackend backend)
     private static Document SelectPixels(Document doc, Func<int, int, bool> test) =>
         WithSelection(doc, PixelSelection.Create(doc.Width, doc.Height, test));
 
+    private static Document SelectCoverage(Document doc, Func<int, int, byte> sample) =>
+        WithSelection(doc, PixelSelection.CreateCoverage(new Area(0, 0, doc.Width, doc.Height), sample));
+
     private static Document TranslateSelection(Document doc, int dx, int dy)
     {
         if (doc.Selection is not { } selection || (dx == 0 && dy == 0)) return doc;
-        if (doc.SelectionMask is not null) return SelectPixels(doc, (x, y) => doc.Selected(x - dx, y - dy));
+        if (doc.SelectionMask is { } mask)
+        {
+            var bounds = mask.Bounds with { X = checked(mask.Bounds.X + dx), Y = checked(mask.Bounds.Y + dy) };
+            if (!Intersects(bounds, doc)) return WithSelection(doc, (null, null));
+            var clipped = Clip(bounds, doc);
+            if (clipped == bounds) return WithSelection(doc, (bounds, mask with { Bounds = bounds }));
+            return WithSelection(doc, PixelSelection.CreateCoverage(clipped, (x, y) => mask.Amount(x - dx, y - dy)));
+        }
         var shifted = selection with { X = selection.X + dx, Y = selection.Y + dy };
         return WithSelection(doc, (Intersects(shifted, doc) ? Clip(shifted, doc) : null, null));
     }
@@ -1563,17 +2206,35 @@ public sealed class CommandEngine(IRasterBackend backend)
 
     private static Layer[] Insert(Layer[] layers, string? parent, string? before, Layer item)
     {
-        Layer[] Add(Layer[] items)
+        Layer[] Add(Layer[] items, Layer? inserted = null)
         {
             int index = before is null ? items.Length : Array.FindIndex(items, layer => layer.Id == before);
             if (index < 0) throw new InvalidDataException("The insertion target is not a sibling.");
-            return [.. items.Take(index), item, .. items.Skip(index)];
+            return [.. items.Take(index), inserted ?? item, .. items.Skip(index)];
         }
-        if (parent is null) return Add(layers);
-        var updated = Update(layers, parent, layer => layer.Kind == LayerKind.Group
-            ? layer with { Children = Add(layer.Children) } : throw new InvalidDataException("Destination is not a group."));
+        if (parent is null)
+        {
+            if (item.IsLayoutObject) throw new InvalidDataException("A layout object must stay in a layout group.");
+            return Add(layers);
+        }
+        var updated = Update(layers, parent, layer =>
+        {
+            if (layer.Kind != LayerKind.Group) throw new InvalidDataException("Destination is not a group.");
+            if (layer.IsLayoutGroup != item.IsLayoutObject)
+                throw new InvalidDataException("Layout groups can contain only layout objects, and layout objects must stay inside layout groups.");
+            return layer with { Children = Add(layer.Children, layer.IsLayoutGroup ? LayoutGeometry.SizeObject(layer, item) : item) };
+        });
         if (ReferenceEquals(updated, layers)) throw new InvalidDataException("Group does not exist or is inside the moved layer.");
         return updated;
+    }
+
+    private static string? NextSibling(Layer[] layers, string id)
+    {
+        string? parent = ParentOf(layers, id);
+        var siblings = parent is null ? layers : new Document("", 1, 1) { Layers = layers }.AllLayers()
+            .Single(layer => layer.Id == parent).Children;
+        int index = Array.FindIndex(siblings, layer => layer.Id == id) + 1;
+        return index < siblings.Length ? siblings[index].Id : null;
     }
 
     private static string? ParentOf(Layer[] layers, string id) => new Document("", 1, 1) { Layers = layers }
@@ -1658,6 +2319,13 @@ public sealed class CommandEngine(IRasterBackend backend)
         Range(t.Rotation, -360_000, 360_000);
         t.Warp?.Inverse();
     }
+
+    public static bool SupportsEffect(Layer layer, EffectKind kind) => kind switch
+    {
+        EffectKind.PathFill => layer.Kind == LayerKind.Path,
+        EffectKind.Transform => layer.Kind is not (LayerKind.Effect or LayerKind.Fill),
+        _ => Enum.IsDefined(kind)
+    };
 
     internal static void CheckEffect(Effect effect)
     {

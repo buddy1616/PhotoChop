@@ -19,7 +19,7 @@ public partial class MainWindow
     private static string ResolveEditorFamily(string font) => EditorFamilies.GetOrAdd(font,
         name => RichText.ResolveFamily(name, InstalledFonts.Value.Select(family => family.Source)));
 
-    private void AddTypographyTools()
+    private void AddTypographyTools(Panel options)
     {
         var current = CurrentTextStyle();
         var font = new ComboBox { Width = 162, MaxDropDownHeight = 380, ItemsSource = InstalledFonts.Value,
@@ -55,7 +55,7 @@ public partial class MainWindow
         {
             if (updating || font.SelectedItem is not FontFamily family) return;
             updating = true;
-            SetTextProperty(TextElement.FontFamilyProperty, family, s => s with { Font = family.Source });
+            SetTextProperty(TextElement.FontFamilyProperty, family, s => s with { Font = family.Source }, applyToAllWhenNoSelection: true);
             Faces(family);
             updating = false;
         };
@@ -63,8 +63,8 @@ public partial class MainWindow
         {
             if (updating || face.SelectedItem is not FontChoice choice) return;
             updating = true;
-            SetTextProperty(TextElement.FontWeightProperty, FontWeight.FromOpenTypeWeight(choice.Weight), s => s with { Weight = choice.Weight });
-            SetTextProperty(TextElement.FontStyleProperty, choice.Italic ? FontStyles.Italic : FontStyles.Normal, s => s with { Italic = choice.Italic });
+            SetTextProperty(TextElement.FontWeightProperty, FontWeight.FromOpenTypeWeight(choice.Weight), s => s with { Weight = choice.Weight }, applyToAllWhenNoSelection: true);
+            SetTextProperty(TextElement.FontStyleProperty, choice.Italic ? FontStyles.Italic : FontStyles.Normal, s => s with { Italic = choice.Italic }, applyToAllWhenNoSelection: true);
             updating = false;
         };
         var size = TypographyNumber(current.Size, 1, 512, value =>
@@ -73,16 +73,17 @@ public partial class MainWindow
         var chip = StyleFields.ColorChip(current.Color);
         var swatch = Button("", () =>
         {
-            if (ColorPickerDialog.Show(EditorOwner, "Text color", CurrentTextStyle().Color) is not { } value) return;
+            if (ColorPickerDialog.Show(editingText?.Window ?? EditorOwner, "Text color", CurrentTextStyle().Color) is not { } value) return;
             SetTextProperty(TextElement.ForegroundProperty, Ink(value), s => s with { Color = value });
             chip.Background = Ink(value);
         }, "Text color");
         swatch.Content = chip;
-        ToolOptions.Children.Add(font);
-        ToolOptions.Children.Add(face);
-        ToolOptions.Children.Add(size);
-        ToolOptions.Children.Add(align);
-        ToolOptions.Children.Add(swatch);
+        foreach (var combo in new[] { font, face, align }) LiveComboNavigation.Enable(combo);
+        options.Children.Add(font);
+        options.Children.Add(face);
+        options.Children.Add(size);
+        options.Children.Add(align);
+        options.Children.Add(swatch);
         CharacterStyle? lastStyle = null;
         syncTypographyToolbar = () =>
         {
@@ -100,12 +101,8 @@ public partial class MainWindow
             align.SelectedItem = editingText?.Editor.Selection.Start.Paragraph?.TextAlignment ?? TextAlignment.Left;
             updating = false;
         };
-        ToolOptions.Children.Add(Button("Warp…", EditTextWarp));
-        if (editingText is not null)
-        {
-            ToolOptions.Children.Add(Button("Apply", () => FinishTextEdit(), "Apply text (numpad Enter or Ctrl+Enter)"));
-            ToolOptions.Children.Add(Button("Cancel", () => FinishTextEdit(cancel: true), "Cancel text edit (Esc)"));
-        }
+        options.Children.Add(Button("Warp…", EditTextWarp));
+
     }
 
     private sealed record FontChoice(string Label, int Weight, bool Italic);
@@ -134,7 +131,7 @@ public partial class MainWindow
         var range = edit.Editor.Selection;
         foreach (var p in edit.Editor.Document.Blocks.OfType<Paragraph>())
             if (p.ContentEnd.CompareTo(range.Start) >= 0 && p.ContentStart.CompareTo(range.End) <= 0) update(p);
-        edit.Modified = true;
+        TextEditChanged(edit);
     }
 
     private static void TypographyRow(Panel body, string label, FrameworkElement control)
@@ -211,13 +208,20 @@ public partial class MainWindow
             Number("First line indent", p?.TextIndent ?? 0, -4096, (q, v) => q.TextIndent = v);
             Number("Space before", p?.Margin.Top ?? 0, 0, (q, v) => q.Margin = new Thickness(q.Margin.Left, v, q.Margin.Right, q.Margin.Bottom));
             Number("Space after", p?.Margin.Bottom ?? 0, 0, (q, v) => q.Margin = new Thickness(q.Margin.Left, q.Margin.Top, q.Margin.Right, v));
-            TypographyRow(body, "Text box width", TypographyNumber(editingText?.Width ?? 0, 0, 16384, v =>
+            if (editingText is { Shape: null } edit)
             {
-                if (editingText is not { } edit) return;
-                edit.Width = v;
-                edit.Modified = true;
-                PositionTextEditor();
-            }));
+                TypographyRow(body, "Text box width", TypographyNumber(edit.Width, 0, RichText.MaxBoxSide, v =>
+                {
+                    edit.Width = v;
+                    if (v == 0) edit.Height = 0;
+                    TextEditChanged(edit);
+                }));
+                TypographyRow(body, "Text box height", TypographyNumber(edit.Height, 0, RichText.MaxBoxSide, v =>
+                {
+                    edit.Height = edit.Width > 0 ? v : 0;
+                    TextEditChanged(edit);
+                }));
+            }
         }
         view.IsVisibleChanged += (_, _) => { if (view.IsVisible) RefreshFields(); };
         RefreshFields();
@@ -229,7 +233,7 @@ public partial class MainWindow
         if (editingText is null && ActiveLayer() is { Kind: LayerKind.Text } layer) EditText(layer);
         if (editingText is not { } edit) return;
         var initial = edit.Warp ?? new();
-        var dialog = new Window { Owner = EditorOwner, Title = "Warp Text", Width = 405, SizeToContent = SizeToContent.Height,
+        var dialog = new Window { Owner = edit.Window, Title = "Warp Text", Width = 405, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
         var body = new StackPanel { Margin = new Thickness(12) };
         var styles = new ComboBox { ItemsSource = Enum.GetValues<TextWarpStyle>(), SelectedItem = initial.Style };
@@ -248,16 +252,7 @@ public partial class MainWindow
         }
         TextWarp Read() => new((TextWarpStyle)styles.SelectedItem, bend.Slider.Value / 100, vertical.IsChecked == true,
             horizontal.Slider.Value / 100, perpendicular.Slider.Value / 100);
-        void PreviewWarp()
-        {
-            if (edit.Session.Engine.Current is not { } doc) return;
-            var rich = ReadRichText(edit) with { Warp = Read() };
-            var style = CurrentTextStyle();
-            var command = edit.Create is { } create ? Command.Of("layer.create", create with { Typography = rich }) :
-                Command.Of("layer.text", new TextArgs(rich.PlainText, style.Font, style.Size, style.Color, Typography: rich), edit.Layer!.Id);
-            try { preview = edit.Session.Engine.Preview(doc, command); UpdateCanvas(); }
-            catch (InvalidDataException) { }
-        }
+        void PreviewWarp() => RefreshTextPreview(edit, Read());
         styles.SelectionChanged += (_, _) => PreviewWarp();
         vertical.Click += (_, _) => PreviewWarp();
         bend.Slider.ValueChanged += (_, _) => PreviewWarp();
@@ -268,12 +263,10 @@ public partial class MainWindow
         body.Children.Add(apply);
         body.Children.Add(new Button { Content = "Cancel", IsCancel = true, Margin = new Thickness(2) });
         dialog.Content = body;
-        edit.Editor.Visibility = Visibility.Hidden;
         dialog.Loaded += (_, _) => PreviewWarp();
-        if (dialog.ShowDialog() == true) { edit.Warp = Read(); edit.Modified = true; }
-        edit.Editor.Visibility = Visibility.Visible;
-        preview = null;
-        UpdateCanvas();
+        if (dialog.ShowDialog() == true) { edit.Warp = Read(); TextEditChanged(edit); }
+        RefreshTextPreview(edit);
+        edit.Window.Activate();
         edit.Editor.Focus();
     }
 }

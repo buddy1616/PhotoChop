@@ -42,6 +42,30 @@ public sealed class ContentAwareFillTests
     }
 
     [Fact]
+    public void ExemplarFillContinuesAnAlternatingTextureUsingOnlySourceColors()
+    {
+        const int width = 20, height = 12;
+        var pixels = new Pixels(width, height, new byte[width * height * 4]);
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            int offset = (y * width + x) * 4;
+            pixels.Rgba[offset + ((x + y) % 2 == 0 ? 0 : 2)] = 255;
+            pixels.Rgba[offset + 3] = 255;
+        }
+        var area = new Area(8, 4, 4, 4);
+        var doc = new Document("test", width, height) { Selection = area };
+        var result = ContentAwareFill.Synthesize(doc, pixels, new("fill")).Pixels;
+        for (int y = 0; y < area.Height; y++)
+        for (int x = 0; x < area.Width; x++)
+        {
+            int original = ((area.Y + y) * width + area.X + x) * 4;
+            int filled = (y * area.Width + x) * 4;
+            Assert.Equal(pixels.Rgba.AsSpan(original, 4).ToArray(), result.Rgba.AsSpan(filled, 4).ToArray());
+        }
+    }
+
+    [Fact]
     public void RemovingPaintedSourcesRejectsAnEmptySamplingArea()
     {
         var source = new Pixels(3, 1, [ 20, 30, 40, 255, 20, 30, 40, 255, 20, 30, 40, 255 ]);

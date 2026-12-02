@@ -26,18 +26,23 @@ public partial class MainWindow
         public Brush? MaskBorder => EditingMask ? Brushes.DeepSkyBlue : null;
         public string? TypeIcon => Layer.Kind switch
         {
+            LayerKind.Group when Layer.Puppet is not null => "M 8,1 L 10,3 8,5 6,3 Z M 8,5 L 8,9 M 2,7 L 8,6 14,7 M 8,9 L 4,14 M 8,9 L 12,14",
+            LayerKind.Group when Layer.PuppetPart is not null => "M 3,2 L 5,4 3,6 1,4 Z M 5,5 L 11,11 M 12,9 L 15,12 12,15 9,12 Z",
             LayerKind.Group => "M 1,4 L 1,13 15,13 15,5 8,5 6,3 1,3 Z",
             LayerKind.Effect => "M 9,1 C 5,1 6,12 2,13 M 3,6 L 10,6 M 10,7 L 15,13 M 15,7 L 10,13",
             LayerKind.Rectangle or LayerKind.Ellipse => "M 8,1 L 15,14 1,14 Z",
             LayerKind.Path => "M 2,13 C 14,12 2,4 14,3 M 1,12 L 3,12 3,14 1,14 Z M 13,2 L 15,2 15,4 13,4 Z",
             LayerKind.Chop => "M 3,1 L 10,1 14,5 14,14 3,14 Z M 10,1 L 10,5 14,5 M 5,9 L 12,9",
             LayerKind.Fill => "M 2,2 L 14,2 14,14 2,14 Z",
+            LayerKind.Text => "M 1,1 L 15,1 15,15 1,15 Z M 4,6 L 4,4 12,4 12,6 M 8,4 L 8,12 M 6,12 L 10,12",
             _ => null
         };
-        public Visibility TypeVisibility => TypeIcon is null ? Visibility.Collapsed : Visibility.Visible;
-        public Brush? TypeFill => Layer.Kind == LayerKind.Fill ? new SolidColorBrush(Color.FromArgb(
-            (byte)(Format.Color(Layer.Color) >> 24), (byte)(Format.Color(Layer.Color) >> 16),
-            (byte)(Format.Color(Layer.Color) >> 8), (byte)Format.Color(Layer.Color))) : null;
+        public Visibility TypeVisibility => Layer.IsLayoutGroup || TypeIcon is null ? Visibility.Collapsed : Visibility.Visible;
+        public Brush? TypeFill => (Layer.IsLayoutObject ? Layer.Layout!.Fill : Layer.Kind == LayerKind.Fill ? Layer.Color : null) is { } ink
+            ? LayoutColor(Format.Color(ink)) : null;
+        private static SolidColorBrush LayoutColor(uint ink) =>
+            new(Color.FromArgb((byte)(ink >> 24), (byte)(ink >> 16), (byte)(ink >> 8), (byte)ink));
+        public Visibility LayoutIconVisibility => Layer.IsLayoutGroup ? Visibility.Visible : Visibility.Collapsed;
         public Thickness Indent => new(Depth * 13, 0, 3, 0);
         public Visibility EffectsVisibility => Layer.Effects.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         public Visibility ClippingVisibility => Layer.Clipped ? Visibility.Visible : Visibility.Collapsed;
@@ -76,8 +81,8 @@ public partial class MainWindow
 
     private void BuildPanels()
     {
-        var layerButtons = new WrapPanel { Margin = new Thickness(5) };
-        var rasterButton = LayerIconButton("+", "New Raster Layer", () => CreateLayer(LayerKind.Raster), glyph: false);
+        var layerButtons = new WrapPanel { Margin = new Thickness(3, 1, 3, 1) };
+        var rasterButton = LayerIconButton("+", "New Layer", () => { if (SelectedLayoutGroup() is not null) CreateLayoutObject(); else CreateLayer(LayerKind.Raster); }, glyph: false);
         var groupButton = LayerArtButton("New Group", () =>
         {
             if (SelectedLayers().Length == 0) CreateLayer(LayerKind.Group);
@@ -100,10 +105,9 @@ public partial class MainWindow
         BindLayerDrop(maskButton, "Add mask here", rows => Run("mask.add", 0, rows[0].Layer.Id, rows[0].Layer.Id), copy: false, single: true);
         layerButtons.Children.Add(maskButton);
         layerButtons.Children.Add(deleteButton);
-        var propertyScroll = new ScrollViewer { Content = properties, Height = 218, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        DockPanel.SetDock(propertyScroll, System.Windows.Controls.Dock.Top);
+        DockPanel.SetDock(properties, System.Windows.Controls.Dock.Top);
         DockPanel.SetDock(layerButtons, System.Windows.Controls.Dock.Bottom);
-        layersPanel.Children.Add(propertyScroll);
+        layersPanel.Children.Add(properties);
         layersPanel.Children.Add(layerButtons);
         layers.ItemTemplate = (DataTemplate)FindResource("LayerRowTemplate");
         var itemStyle = new Style(typeof(ListBoxItem));
@@ -138,10 +142,10 @@ public partial class MainWindow
         {
             if (RowAt(e.OriginalSource) is not { Layer: var clicked } || IsButton(e.OriginalSource) || active is null) return;
             active.ActiveId = clicked.Id;
-            if (clicked is { Kind: LayerKind.Fill } fill && ColorPickerDialog.Show(this, "Fill layer color", fill.Color) is { } color)
-                Run("layer.fill", color, fill.Id);
+            if (clicked.Puppet is not null || clicked.PuppetPart is not null) EditPuppet(clicked);
+            else if (clicked.Layout is not null) EditLayout(clicked);
             else if (clicked.Kind == LayerKind.Text) EditText(clicked);
-            else if (clicked.Kind != LayerKind.Fill) Rename();
+            else Rename();
             e.Handled = true;
         };
         layers.PreviewMouseLeftButtonDown += (_, e) =>
@@ -227,12 +231,11 @@ public partial class MainWindow
         panelContent.Add(PalettePane, toolColors);
         panelContent.Add("Navigation", BuildNavigation());
         panelContent.Add("Info", BuildInfo());
-        panelContent.Add("Character", BuildCharacterTypography());
-        panelContent.Add("Paragraph", BuildParagraphTypography());
         panelContent.Add("Layers", layersPanel);
         panelContent.Add("Channels", BuildChannels());
         panelContent.Add("History", history);
         panelContent.Add("Command Log", logPanel);
+        panelContent.Add(TimelinePaneName, BuildTimelinePane());
     }
 
     private static bool IsButton(object original)
@@ -300,6 +303,9 @@ public partial class MainWindow
     private string? DestinationGroup()
     {
         if (ActiveLayer() is not { } layer || active?.Engine.Current is not { } doc) return null;
+        var puppet = ActivePuppet(doc, layer.Id);
+        if (puppet is not null)
+            return doc.AllLayers().FirstOrDefault(group => group.Children.Any(child => child.Id == puppet.Id))?.Id;
         return layer.Kind == LayerKind.Group ? layer.Id :
             doc.AllLayers().FirstOrDefault(group => group.Children.Any(child => child.Id == layer.Id))?.Id;
     }
@@ -335,7 +341,7 @@ public partial class MainWindow
 
     private Layer? ActiveLayer() => active?.Engine.Current?.AllLayers().FirstOrDefault(layer => layer.Id == active.ActiveId);
 
-    private void CreateLayer(LayerKind kind, PointD? point = null, int width = 100, int height = 100)
+    private void CreateLayer(LayerKind kind, PointD? point = null, int width = 100, int height = 100, RichText? typography = null, double cornerRadius = 0)
     {
         var origin = point ?? new PointD(0, 0);
         string id = Format.Id();
@@ -351,7 +357,7 @@ public partial class MainWindow
         if (parent is not null)
         {
             active.Collapsed.Remove(parent);
-            if (point is not null && Chop.Rendering.SkiaRenderer.WorldMatrix(doc.Layers, parent, SkiaSharp.SKMatrix.Identity) is { } matrix &&
+            if (typography is null && point is not null && Chop.Rendering.SkiaRenderer.WorldMatrix(doc.Layers, parent, SkiaSharp.SKMatrix.Identity) is { } matrix &&
                 matrix.TryInvert(out var inverse))
             {
                 var local = inverse.MapPoint((float)origin.X, (float)origin.Y);
@@ -360,7 +366,8 @@ public partial class MainWindow
         }
         string name = kind switch { LayerKind.Raster => NextLayerName("Layer"), LayerKind.Fill => NextLayerName("Fill"), LayerKind.Group => NextLayerName("Group"), LayerKind.Effect => NextLayerName("Effect"), _ => kind.ToString() };
         var args = new LayerArgs(id, name, kind, Parent: parent, Transform: new(origin.X, origin.Y),
-            Width: width, Height: height, Text: text, Font: font, Size: size, Color: color);
+            Width: width, Height: height, Text: text, Font: font, Size: size, Color: color, Typography: typography,
+            CanvasAlignedText: typography is not null, CornerRadius: cornerRadius);
         if (kind == LayerKind.Text) { BeginTextEdit(args, null); return; }
         Run("layer.create", args, selectId: id);
     }
@@ -373,16 +380,18 @@ public partial class MainWindow
         Run("layer.duplicate", id, source, id);
     }
 
-    private void Rename()
+    private void Rename(bool returnToText = false)
     {
         if (ActiveLayer() is not { } layer) return;
-        var dialog = new Window { Owner = this, Title = "Layer Properties", Width = 440, Height = 480,
+        var session = active;
+        var dialog = new Window { Owner = EditorOwner, Title = "Layer Properties", Width = 440, Height = 480,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
         var shell = new DockPanel { Margin = new Thickness(14) };
         var header = new StackPanel();
         var name = new TextBox { Text = layer.Name, Margin = new Thickness(2, 2, 2, 6) };
         header.Children.Add(new Label { Content = "Name", Target = name });
         header.Children.Add(name);
+        if (layer.Kind == LayerKind.Group) header.Children.Add(GroupPassThrough(layer));
         var done = Button("Rename and close", () =>
         {
             if (name.Text == ActiveLayer()?.Name || Run("layer.rename", name.Text, layer.Id)) dialog.DialogResult = true;
@@ -400,6 +409,9 @@ public partial class MainWindow
         effectDialog = dialog;
         try { dialog.ShowDialog(); }
         finally { effectEditor = null; effectDialog = null; }
+        if (returnToText && ReferenceEquals(active, session) && ActiveLayer() is { Kind: LayerKind.Text } text &&
+            text.Id == layer.Id)
+            BeginTextEdit(null, text);
     }
 
     private string NextLayerName(string prefix)
@@ -471,51 +483,83 @@ public partial class MainWindow
         Run("document.flatten", id, selectId: id);
     }
 
+    private CheckBox GroupPassThrough(Layer layer)
+    {
+        var check = new CheckBox { Content = "Pass through", IsChecked = layer.PassThrough,
+            Margin = new Thickness(0, 6, 0, 6),
+            ToolTip = "Blend children with layers below when the group is fully opaque and has no active masks or effects." };
+        check.Click += (_, _) =>
+        {
+            if (!Run("layer.passThrough", check.IsChecked == true, layer.Id))
+                check.IsChecked = ActiveLayer()?.PassThrough ?? layer.PassThrough;
+        };
+        return check;
+    }
+
     private void RefreshProperties()
     {
         properties.Children.Clear();
-        if (ActiveLayer() is not { } layer)
+        if (ActiveLayer() is not { } layer) return;
+
+        void AddLabel(DockPanel row, string text)
         {
-            Caption("Select a layer to edit its properties.");
-            return;
+            var label = new TextBlock { Text = text, Width = 48, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(label, System.Windows.Controls.Dock.Left);
+            row.Children.Add(label);
         }
 
-        Caption(layer.Name + (active?.VectorMaskTarget == layer.Id
-            ? active.VectorMaskOnly ? " · Vector mask selected (mask only)" : " · Vector mask selected"
-            : active?.MaskTarget == layer.Id ? " · Mask selected" : ""));
-        var modes = new ComboBox { ItemsSource = Enum.GetValues<Blend>(), SelectedItem = layer.Blend, Margin = new Thickness(2) };
-        modes.SelectionChanged += (_, _) => { if (modes.SelectedItem is Blend blend) RunLayer("layer.blend", blend); };
-        Caption("Blend mode");
-        properties.Children.Add(modes);
-        if (layer.Kind == LayerKind.Group)
+        var blendRow = new DockPanel { Margin = new Thickness(0, 0, 0, 2) };
+        AddLabel(blendRow, "Blend");
+        var modes = new ComboBox { ItemsSource = Enum.GetValues<Blend>(), SelectedItem = layer.Blend,
+            MinHeight = 0, Padding = new Thickness(4, 1, 4, 1), ToolTip = "Blend mode" };
+        System.Windows.Automation.AutomationProperties.SetName(modes, "Blend mode");
+        LiveComboNavigation.Enable(modes);
+        modes.SelectionChanged += (_, _) =>
         {
-            var pass = new CheckBox { Content = "Pass through", IsChecked = layer.PassThrough, Margin = new Thickness(2),
-                ToolTip = "Blend the group's children through to layers below when the group has no masks or effects and is fully opaque." };
-            pass.Click += (_, _) => RunLayer("layer.passThrough", pass.IsChecked == true);
-            properties.Children.Add(pass);
-        }
+            if (modes.SelectedItem is Blend blend && ActiveLayer()?.Id == layer.Id)
+                Run("layer.blend", blend, layer.Id, updateProperties: false);
+        };
+        blendRow.Children.Add(modes);
+        properties.Children.Add(blendRow);
 
-        void AddOpacity(string label, string command, double value)
+        var opacityRow = new Grid { Margin = new Thickness(0, 0, 0, 2) };
+        opacityRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        opacityRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        void AddOpacity(string label, string name, string command, double value, int column)
         {
-            Caption(label);
+            var row = new DockPanel { Margin = new Thickness(column == 0 ? 0 : 8, 0, 0, 0), ToolTip = name };
+            row.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 0, 4, 0),
+                VerticalAlignment = VerticalAlignment.Center });
             var control = StyleFields.Range(value * 100, 0, 100);
+            control.Row.Margin = new Thickness(0);
+            control.Input.Width = 52;
+            control.Input.MinHeight = 0;
+            control.Input.Padding = new Thickness(3, 1, 3, 1);
+            control.Input.TextAlignment = TextAlignment.Right;
+            control.Slider.MinHeight = 0;
+            System.Windows.Automation.AutomationProperties.SetName(control.Input, name);
+            System.Windows.Automation.AutomationProperties.SetName(control.Slider, name);
             void Save()
             {
                 var selected = ActiveLayer();
                 if (selected?.Id != layer.Id) return;
                 double current = command == "layer.opacity" ? selected.Opacity : selected.FillOpacity;
                 if (Math.Abs(control.Slider.Value / 100 - current) > 1e-8)
-                    RunLayer(command, control.Slider.Value / 100);
+                    Run(command, control.Slider.Value / 100, layer.Id, updateProperties: false);
             }
             control.Slider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => Save()));
             control.Slider.PreviewKeyUp += (_, _) => Save();
             control.Slider.PreviewMouseLeftButtonUp += (_, _) => Save();
             control.Input.LostKeyboardFocus += (_, _) => Save();
             control.Input.AddHandler(UIElement.PreviewMouseWheelEvent, new System.Windows.Input.MouseWheelEventHandler((_, _) => Save()), true);
-            properties.Children.Add(control.Row);
+            row.Children.Add(control.Row);
+            Grid.SetColumn(row, column);
+            opacityRow.Children.Add(row);
         }
-        AddOpacity("Fill opacity (%)", "layer.fillOpacity", layer.FillOpacity);
-        AddOpacity("Opacity (%)", "layer.opacity", layer.Opacity);
+        AddOpacity("Opacity", "Opacity (%)", "layer.opacity", layer.Opacity, 0);
+        AddOpacity("Fill", "Fill opacity (%)", "layer.fillOpacity", layer.FillOpacity, 1);
+        properties.Children.Add(opacityRow);
         if (effectEditor is not null) PopulateEffects(layer);
     }
 
@@ -524,19 +568,26 @@ public partial class MainWindow
         if (effectEditor is not { } panel) return;
         panel.Children.Clear();
         AddChopProperties(layer, panel);
+        if (layer.Layout is not null) panel.Children.Add(Button("Layout Properties…", () => EditLayout(layer)));
+        if (layer.Kind == LayerKind.Fill)
+            panel.Children.Add(Button("Fill color…", () =>
+            {
+                if (ColorPickerDialog.Show(effectDialog ?? EditorOwner, "Fill layer color", layer.Color) is { } color)
+                    Run("layer.fill", color, layer.Id);
+            }));
         var transformRow = new WrapPanel();
         transformRow.Children.Add(Button("Transform…", EditTransform, "Edit the layer’s combined transform"));
         transformRow.Children.Add(Button("Reset Transform", () =>
         {
             if (Confirm("Reset the layer transform to its defaults?")) RunLayer("layer.resetTransform", 0);
         }));
-        if (layer.Kind != LayerKind.Effect) panel.Children.Add(transformRow);
+        if (layer.Kind is not (LayerKind.Effect or LayerKind.Fill)) panel.Children.Add(transformRow);
         panel.Children.Add(new TextBlock { Text = "Effects", FontWeight = FontWeights.SemiBold, Margin = new Thickness(2, 8, 2, 4) });
         var effectKinds = new ComboBox
         {
             ItemsSource = Enum.GetValues<EffectKind>()
                 .Where(kind => kind != EffectKind.BlendMode && (kind != EffectKind.PathFill || layer.Kind == LayerKind.Path) &&
-                    (kind != EffectKind.Transform || layer.Kind != LayerKind.Effect))
+                    (kind != EffectKind.Transform || layer.Kind is not (LayerKind.Effect or LayerKind.Fill)))
                 .Select(kind => new { Kind = kind, Name = EffectName(kind) })
                 .OrderBy(effect => effect.Name, StringComparer.CurrentCultureIgnoreCase).ToArray(),
             DisplayMemberPath = "Name", SelectedValuePath = "Kind", SelectedIndex = 0, Margin = new Thickness(2)
@@ -566,12 +617,10 @@ public partial class MainWindow
         }
     }
 
-    private void Caption(string text) => properties.Children.Add(new TextBlock
-        { Text = text, Margin = new Thickness(2, 7, 2, 3), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-
     private void EditTransform()
     {
-        if (ActiveLayer() is not { } layer || layer.Kind == LayerKind.Effect) return;
+        if (ActiveLayer() is not { } layer || layer.Kind is LayerKind.Effect or LayerKind.Fill) return;
+        if (layer.Layout is not null) { EditLayout(layer); return; }
         var p = layer.Placement;
         var placement = new Projective(p.ScaleX, 0, p.X, 0, p.ScaleY, p.Y);
         var matrix = layer.Transform.NativeMatrix().Then(placement)
@@ -627,14 +676,42 @@ public partial class MainWindow
             if (active?.ActiveId != text.Id) SelectLayer(text.Id);
             EditText(text);
         }
+        else if (doc.Selection is { } bounds && doc.Selected((int)Math.Floor(point.X), (int)Math.Floor(point.Y)))
+        {
+            Guard(() =>
+            {
+                if (doc.SelectionMask is null) { CreateBoundedText(bounds); return; }
+                var regions = SelectionContours.Trace(doc);
+                if (regions.Length == 1)
+                {
+                    var shape = regions[0].Select(contour => contour.Nodes.Select(node =>
+                        new PointD(node.Point.X - bounds.X, node.Point.Y - bounds.Y)).ToArray()).ToArray();
+                    CreateBoundedText(bounds, shape);
+                }
+                else Say("Text wrapping requires a single connected selection.");
+            });
+        }
         else CreateLayer(LayerKind.Text, new PointD(Math.Floor(point.X), Math.Floor(point.Y)));
+    }
+
+    private void CreateBoundedText(Area area, PointD[][]? shape = null)
+    {
+        var typography = RichText.FromPlain("", textDefaults) with { Width = area.Width, Height = area.Height, Shape = shape };
+        Guard(() =>
+        {
+            RichText.Check(typography);
+            CreateLayer(LayerKind.Text, new PointD(area.X, area.Y), typography: typography);
+        });
     }
 
     private void EditShape()
     {
         if (ActiveLayer() is not { } layer) return;
-        var v = Form("Edit shape", ("Width", layer.Width.ToString()), ("Height", layer.Height.ToString()), ("Fill #AARRGGBB", layer.Color));
-        if (v is not null) Guard(() => RunLayer("layer.shape", new ShapeArgs(Int(v[0]), Int(v[1]), v[2])));
+        if (layer.IsLayoutObject) { EditLayout(layer); return; }
+        var fields = new List<(string, string)> { ("Width", layer.Width.ToString()), ("Height", layer.Height.ToString()), ("Fill #AARRGGBB", layer.Color) };
+        if (layer.Kind == LayerKind.Rectangle) fields.Add(("Corner radius (px)", layer.CornerRadius.ToString()));
+        var v = Form("Edit shape", fields.ToArray());
+        if (v is not null) Guard(() => RunLayer("layer.shape", new ShapeArgs(Int(v[0]), Int(v[1]), v[2], v.Length > 3 ? double.Parse(v[3]) : null)));
     }
 
     private void AddEffect(EffectKind kind)

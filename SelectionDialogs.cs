@@ -8,6 +8,17 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
+    private void SelectAllPixels() => Run("selection.all", 0);
+    private void InvertSelection() => Run("selection.invert", 0);
+
+    private void FilterSelection(bool feather)
+    {
+        if (active?.Engine.Current?.Selection is null) return;
+        string title = feather ? "Feather Selection" : "Smooth Selection";
+        if (Form(title, ("Radius (pixels)", "3")) is { } values)
+            Guard(() => Run(feather ? "selection.feather" : "selection.smooth", Int(values[0])));
+    }
+
     private void ModifySelection(bool expand)
     {
         if (active?.Engine.Current?.Selection is null) return;
@@ -33,7 +44,7 @@ public partial class MainWindow
         if (active is not { } session || session.Engine.Current is not { } document) return;
         Guard(() =>
         {
-            var pixels = ReferenceEquals(document, session.Rendered) ? session.Composite! : renderer.Composite(document);
+            var pixels = ReferenceEquals(document, session.Rendered) && session.Composite is { } cached ? cached : renderer.Composite(document);
             ShowColorRange(session, pixels);
         });
     }
@@ -111,7 +122,7 @@ public partial class MainWindow
             Guard(() =>
             {
                 var current = session.Engine.Current!;
-                pixels = ReferenceEquals(current, session.Rendered) ? session.Composite! : renderer.Composite(current);
+                pixels = ReferenceEquals(current, session.Rendered) && session.Composite is { } cached ? cached : renderer.Composite(current);
                 int x = (int)Math.Floor(point.X), y = (int)Math.Floor(point.Y);
                 if (x < 0 || y < 0 || x >= pixels.Width || y >= pixels.Height) return;
                 int i = (y * pixels.Width + x) * 4;

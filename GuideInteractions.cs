@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using Chop.Core;
+using Chop.Rendering;
 
 namespace PhotoChop;
 
@@ -151,12 +152,20 @@ public partial class MainWindow
         CancelGuide();
         var boundaries = GuideSnap.SelectionEdges(doc);
         var edges = guide.Axis == GuideAxis.Vertical ? boundaries.Vertical : boundaries.Horizontal;
+        var group = doc.AllLayers().FirstOrDefault(layer => layer.IsLayoutGroup &&
+            (layer.Id == session.ActiveId || layer.Children.Any(child => child.Id == session.ActiveId)));
+        if (group is not null)
+            edges = edges.Concat(group.Children.Where(item => item.Visible)
+                .Select(item => SkiaRenderer.MoveBounds(doc, item)).OfType<SkiaSharp.SKRect>()
+                .SelectMany(bounds => guide.Axis == GuideAxis.Vertical
+                    ? new[] { (int)Math.Round(bounds.Left), (int)Math.Round(bounds.Right) }
+                    : new[] { (int)Math.Round(bounds.Top), (int)Math.Round(bounds.Bottom) })).Distinct().Order().ToArray();
         guideDrag = new GuideDrag(session, source, guide, existing, edges);
         session.View.DraggedGuide = existing ? guide.Id : null;
         source.CaptureMouse();
     }
 
-    private static Cursor GuideCursor(GuideAxis axis) => axis == GuideAxis.Horizontal ? Cursors.SizeNS : Cursors.SizeWE;
+    private static Cursor GuideCursor(GuideAxis axis) => ToolCursors.Scaled(axis == GuideAxis.Horizontal ? Cursors.SizeNS : Cursors.SizeWE);
 
     private Guide? HitGuide(Session session, Point position)
     {

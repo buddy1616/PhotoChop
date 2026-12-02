@@ -1,0 +1,187 @@
+namespace Chop.Core;
+
+public sealed record TimelineSettings(int KeyFrames = 1, int TransitionFrames = 0, double FramesPerSecond = 24);
+
+public sealed record LayerKeyState(string Id, bool Visible, double Opacity, double FillOpacity, bool TransformsEnabled,
+    Transform Transform, Placement Placement, Projective? ImagePlacement, PuppetJoint? Joint, Dictionary<string, bool> Effects, string? Variant = null);
+
+public sealed record TimelineKeyFrame(LayerKeyState[] Layers);
+
+public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFrame[] KeyFrames)
+{
+    public static int FrameCount(TimelineSettings settings) => 1 + (settings.KeyFrames - 1) * (settings.TransitionFrames + 1);
+
+    public static TimelineKeyFrame Capture(Document doc) => new(doc.AllLayers().Select(layer => new LayerKeyState(
+        layer.Id, layer.Visible, layer.Opacity, layer.FillOpacity, layer.TransformsEnabled, layer.Transform, layer.Placement,
+        layer.ImagePlacement, layer.PuppetPart?.Joint, layer.Effects.ToDictionary(effect => effect.Id, effect => effect.Enabled), layer.PuppetPart?.ActiveVariant)).ToArray());
+
+    public static void ValidateSettings(TimelineSettings settings)
+    {
+        if (settings.KeyFrames is < 1 or > 1000 || settings.TransitionFrames is < 0 or > 1000 ||
+            !double.IsFinite(settings.FramesPerSecond) || settings.FramesPerSecond is < 1 or > 240)
+            throw new InvalidDataException("Use 1–1000 keyframes, 0–1000 transition frames, and 1–240 FPS.");
+    }
+
+    internal static void Validate(AnimationTimeline timeline)
+    {
+        if (timeline.Settings is null || timeline.KeyFrames is null) throw new InvalidDataException("Invalid timeline.");
+        ValidateSettings(timeline.Settings);
+        if (timeline.KeyFrames.Length != timeline.Settings.KeyFrames) throw new InvalidDataException("Invalid keyframe count.");
+        foreach (var frame in timeline.KeyFrames)
+        {
+            if (frame?.Layers is null) throw new InvalidDataException("Invalid keyframe.");
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var state in frame.Layers)
+            {
+                if (state is null || !Format.ValidId(state.Id) || !ids.Add(state.Id) || state.Effects is null ||
+                    state.Effects.Keys.Any(id => !Format.ValidId(id)) || state.Transform is null || state.Placement is null ||
+                    !double.IsFinite(state.Opacity) || state.Opacity is < 0 or > 1 ||
+                    !double.IsFinite(state.FillOpacity) || state.FillOpacity is < 0 or > 1)
+                    throw new InvalidDataException("Invalid layer state in keyframe.");
+                state.Transform.NativeMatrix().Inverse();
+                state.Transform.Warp?.Inverse();
+                state.ImagePlacement?.Inverse();
+                new Projective(state.Placement.ScaleX, 0, state.Placement.X, 0, state.Placement.ScaleY, state.Placement.Y).Inverse();
+                if (state.Joint is { } joint) PuppetRig.Validate(new(Local: joint));
+            }
+        }
+    }
+
+    internal static Document Configure(Document doc, TimelineSettings settings, int current)
+    {
+        ValidateSettings(settings);
+        var old = doc.Timeline;
+        if (old?.Settings == settings) return doc;
+        var source = old?.KeyFrames ?? [Capture(doc)];
+        var frames = Enumerable.Range(0, settings.KeyFrames).Select(i => i < source.Length ? source[i] : source[Math.Clamp(current, 0, source.Length - 1)]).ToArray();
+        return doc with { Timeline = new(settings, frames) };
+    }
+
+    internal static Document Record(Document doc, int key)
+    {
+        if (doc.Timeline is not { } timeline) return doc;
+        var captured = Capture(doc);
+        var current = timeline.KeyFrames[key].Layers;
+        if (captured.Layers.Length == current.Length && captured.Layers.Zip(current, SameTracks).All(equal => equal))
+        {
+            if (captured.Layers.Zip(current, SameState).All(equal => equal)) return doc;
+            var updated = (TimelineKeyFrame[])timeline.KeyFrames.Clone();
+            updated[key] = captured;
+            return doc with { Timeline = timeline with { KeyFrames = updated } };
+        }
+        var layerIds = captured.Layers.Select(state => state.Id).ToHashSet(StringComparer.Ordinal);
+        var frames = timeline.KeyFrames.Select((frame, index) =>
+        {
+            var old = frame.Layers.ToDictionary(state => state.Id);
+            var states = captured.Layers.Select(state =>
+            {
+                if (!old.TryGetValue(state.Id, out var prior)) return state;
+                if (index != key)
+                {
+                    var effects = state.Effects.ToDictionary(item => item.Key, item => prior.Effects.GetValueOrDefault(item.Key, item.Value));
+                    string? variant = prior.Variant is { } id && layerIds.Contains(id) ? id : state.Variant;
+                    state = prior with { Effects = effects, Variant = variant };
+                }
+                return SameState(state, prior) ? prior : state;
+            });
+            var items = states.ToArray();
+            return items.SequenceEqual(frame.Layers, ReferenceEqualityComparer.Instance) ? frame : new TimelineKeyFrame(items);
+        }).ToArray();
+        return frames.SequenceEqual(timeline.KeyFrames, ReferenceEqualityComparer.Instance) ? doc
+            : doc with { Timeline = timeline with { KeyFrames = frames } };
+    }
+
+    private static bool SameTracks(LayerKeyState left, LayerKeyState right) =>
+        left.Id == right.Id && left.Effects.Count == right.Effects.Count && left.Effects.Keys.All(right.Effects.ContainsKey);
+
+    private static bool SameState(LayerKeyState left, LayerKeyState right) =>
+        (left with { Effects = right.Effects }) == right && left.Effects.Count == right.Effects.Count &&
+        left.Effects.All(effect => right.Effects.TryGetValue(effect.Key, out bool value) && value == effect.Value);
+
+    public static Document AtKeyFrame(Document doc, int key)
+    {
+        if (doc.Timeline is not { } timeline)
+            return key == 0 ? doc : throw new InvalidDataException("Choose an existing keyframe.");
+        if ((uint)key >= timeline.KeyFrames.Length) throw new InvalidDataException("Choose an existing keyframe.");
+        return Materialize(doc, timeline.KeyFrames[key], null, 0);
+    }
+
+    public static Document AtFrame(Document doc, int frame)
+    {
+        if (doc.Timeline is not { } timeline)
+            return frame == 0 ? doc : throw new InvalidDataException("Choose an existing frame.");
+        if (frame < 0 || frame >= FrameCount(timeline.Settings)) throw new InvalidDataException("Choose an existing frame.");
+        int stride = timeline.Settings.TransitionFrames + 1;
+        int first = frame / stride;
+        int offset = frame % stride;
+        return Materialize(doc, timeline.KeyFrames[first], offset == 0 ? null : timeline.KeyFrames[first + 1], (double)offset / stride);
+    }
+
+    private static Document Materialize(Document doc, TimelineKeyFrame first, TimelineKeyFrame? second, double t)
+    {
+        var start = first.Layers.ToDictionary(state => state.Id);
+        var end = second?.Layers.ToDictionary(state => state.Id);
+        Layer Evaluate(Layer layer)
+        {
+            var children = layer.Children.Select(Evaluate).ToArray();
+            var next = children.SequenceEqual(layer.Children, ReferenceEqualityComparer.Instance) ? layer : layer with { Children = children };
+            if (start.TryGetValue(layer.Id, out var state))
+            {
+                if (end?.TryGetValue(layer.Id, out var other) == true) state = Tween(state, other, t);
+                var effects = layer.Effects.Select(effect => state.Effects.TryGetValue(effect.Id, out bool enabled)
+                    && effect.Enabled != enabled ? effect with { Enabled = enabled } : effect).ToArray();
+                var part = layer.PuppetPart;
+                if (part is not null && state.Joint is { } local)
+                {
+                    var variant = state.Variant is { } id && layer.Children.Any(child => child.Id == id) ? id : part.ActiveVariant;
+                    if (part.Joint != local || part.ActiveVariant != variant) part = part with { Local = local, ActiveVariant = variant };
+                }
+                next = next with { Visible = state.Visible, Opacity = state.Opacity, FillOpacity = state.FillOpacity,
+                    Transform = layer.PuppetPart is null ? state.Transform : layer.Transform, TransformsEnabled = state.TransformsEnabled,
+                    Placement = state.Placement, ImagePlacement = state.ImagePlacement, PuppetPart = part,
+                    Effects = effects.SequenceEqual(layer.Effects, ReferenceEqualityComparer.Instance) ? layer.Effects : effects };
+            }
+            if (next.Puppet is not null) next = PuppetRig.Synchronize(next);
+            return next == layer ? layer : next;
+        }
+        var result = doc.Layers.Select(Evaluate).ToArray();
+        return result.SequenceEqual(doc.Layers, ReferenceEqualityComparer.Instance) ? doc : doc with { Layers = result };
+    }
+
+    private static LayerKeyState Tween(LayerKeyState a, LayerKeyState b, double t)
+    {
+        double Lerp(double x, double y) => x + (y - x) * t;
+        double Angle(double x, double y) => x + Math.IEEERemainder(y - x, 360) * t;
+        double Scale(double x, double y) => Math.Sign(x) == Math.Sign(y) ? Lerp(x, y) : x;
+        Projective? Matrix(Projective? x, Projective? y)
+        {
+            if (x == y) return x;
+            var m = x ?? Projective.Identity;
+            var n = y ?? Projective.Identity;
+            if (m.G != 0 || m.H != 0 || n.G != 0 || n.H != 0 || m.I != 1 || n.I != 1) return x;
+            double s = Math.Sqrt(m.A * m.A + m.D * m.D), u = Math.Sqrt(n.A * n.A + n.D * n.D);
+            if (s < 1e-9 || u < 1e-9) return x;
+            double v = (m.A * m.E - m.B * m.D) / s, w = (n.A * n.E - n.B * n.D) / u;
+            double rotation = Angle(Math.Atan2(m.D, m.A) * 180 / Math.PI, Math.Atan2(n.D, n.A) * 180 / Math.PI);
+            double shear = Lerp((m.A * m.B + m.D * m.E) / s, (n.A * n.B + n.D * n.E) / u);
+            return new Projective(Lerp(s, u), shear, 0, 0, Scale(v, w), 0)
+                .Then(new Transform(Lerp(m.C, n.C), Lerp(m.F, n.F), Rotation: rotation).NativeMatrix());
+        }
+        var p = a.Placement;
+        var q = b.Placement;
+        var from = a.Transform;
+        var to = b.Transform;
+        return a with
+        {
+            Opacity = Lerp(a.Opacity, b.Opacity),
+            FillOpacity = Lerp(a.FillOpacity, b.FillOpacity),
+            Transform = new(Lerp(from.X, to.X), Lerp(from.Y, to.Y), Scale(from.ScaleX, to.ScaleX),
+                Scale(from.ScaleY, to.ScaleY), Angle(from.Rotation, to.Rotation), Matrix(from.Warp, to.Warp)),
+            Placement = new(Lerp(p.X, q.X), Lerp(p.Y, q.Y), Scale(p.ScaleX, q.ScaleX), Scale(p.ScaleY, q.ScaleY)),
+            ImagePlacement = Matrix(a.ImagePlacement, b.ImagePlacement),
+            Joint = a.Joint is { } j && b.Joint is { } k
+                ? new(new(Lerp(j.Position.X, k.Position.X), Lerp(j.Position.Y, k.Position.Y)), Angle(j.Rotation, k.Rotation),
+                    Lerp(j.ScaleX, k.ScaleX), Lerp(j.ScaleY, k.ScaleY), Matrix(j.Affine, k.Affine)) : a.Joint
+        };
+    }
+}

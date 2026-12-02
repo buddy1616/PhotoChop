@@ -53,14 +53,38 @@ public partial class MainWindow
         var tools = new WrapPanel { Margin = new Thickness(0, 5, 0, 6) };
         controls.Children.Add(tools);
         var mode = new ComboBox { ItemsSource = new[] { "Add sampling area", "Remove sampling area" }, SelectedIndex = 0, MinWidth = 172 };
-        mode.SelectionChanged += (_, _) => surface.Include = mode.SelectedIndex == 0;
+        mode.SelectionChanged += (_, _) =>
+        {
+            surface.Include = mode.SelectedIndex == 0;
+            surface.RefreshCursor();
+        };
+        void UpdateAltCursor(object sender, KeyEventArgs e)
+        {
+            if ((e.Key == Key.System ? e.SystemKey : e.Key) is Key.LeftAlt or Key.RightAlt)
+                surface.RefreshCursor();
+        }
+        dialog.AddHandler(Keyboard.PreviewKeyDownEvent, new KeyEventHandler(UpdateAltCursor), handledEventsToo: true);
+        dialog.AddHandler(Keyboard.PreviewKeyUpEvent, new KeyEventHandler(UpdateAltCursor), handledEventsToo: true);
         tools.Children.Add(mode);
         tools.Children.Add(new TextBlock { Text = "Brush diameter (px)", Margin = new Thickness(8, 0, 3, 0), VerticalAlignment = VerticalAlignment.Center });
-        var size = new TextBox { Text = "48", Width = 62, VerticalContentAlignment = VerticalAlignment.Center };
-        NumericWheel.Enable(size, 1, 4096, value => surface.Radius = value / 2);
+        double diameter = double.IsFinite(preferences.FillSamplingDiameter) ? Math.Clamp(preferences.FillSamplingDiameter, 1, 4096) : 48;
+        surface.Radius = diameter / 2;
+        var size = new TextBox { Text = diameter.ToString("0.##"), Width = 62, VerticalContentAlignment = VerticalAlignment.Center };
+        NumericWheel.Enable(size, 1, 4096, value =>
+        {
+            preferences.FillSamplingDiameter = value;
+            surface.Radius = value / 2;
+        });
         tools.Children.Add(size);
         tools.Children.Add(Button("Sample all", () => surface.Reset(true)));
         tools.Children.Add(Button("Clear sampling", () => surface.Reset(false)));
+        tools.Children.Add(Button("Invert sampling", surface.Invert, "Ctrl+I"));
+        dialog.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.I || Keyboard.Modifiers != ModifierKeys.Control || !surface.IsEnabled) return;
+            e.Handled = true;
+            surface.Invert();
+        };
 
         var footer = new DockPanel { Margin = new Thickness(0, 7, 0, 0), LastChildFill = true };
         DockPanel.SetDock(footer, System.Windows.Controls.Dock.Bottom);
@@ -138,11 +162,16 @@ public partial class MainWindow
         private readonly List<SamplingStroke> strokes = [];
         private readonly double scale;
         private List<PointD>? points;
-        private bool sampleAll = true, strokeInclude;
+        private bool straightSampleStroke;
+        private bool sampleAll, strokeInclude;
         private double strokeRadius;
         private Point? brush;
         public bool Include { get; set; } = true;
         public double Radius { get; set; } = 24;
+        private bool IncludesSamples => Include && (Keyboard.Modifiers & ModifierKeys.Alt) == 0;
+
+        public void RefreshCursor() =>
+            Cursor = IncludesSamples ? ToolCursors.SelectionAdd : ToolCursors.SelectionSubtract;
 
         public FillSamplingCanvas(Document document, Pixels thumbnail)
         {
@@ -153,8 +182,8 @@ public partial class MainWindow
             tint = new WriteableBitmap(thumbnail.Width, thumbnail.Height, 96, 96, PixelFormats.Bgra32, null);
             mask = new byte[thumbnail.Width * thumbnail.Height];
             overlay = new byte[mask.Length * 4];
-            Cursor = Cursors.Cross;
-            Reset(true);
+            RefreshCursor();
+            Reset(false);
         }
 
         public static Pixels Thumbnail(Pixels source)
@@ -176,6 +205,16 @@ public partial class MainWindow
             sampleAll = all;
             strokes.Clear();
             Array.Fill(mask, all ? (byte)1 : (byte)0);
+            PaintOverlay(new Area(0, 0, tint.PixelWidth, tint.PixelHeight));
+        }
+
+        public void Invert()
+        {
+            if (IsMouseCaptured) ReleaseMouseCapture();
+            sampleAll = !sampleAll;
+            // Complement every brush assignment so the inverted mask replays at full resolution.
+            for (int i = 0; i < strokes.Count; i++) strokes[i] = strokes[i] with { Include = !strokes[i].Include };
+            for (int i = 0; i < mask.Length; i++) mask[i] = (byte)(1 - mask[i]);
             PaintOverlay(new Area(0, 0, tint.PixelWidth, tint.PixelHeight));
         }
 
@@ -215,9 +254,10 @@ public partial class MainWindow
         protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
         {
             if (!ImageBounds.Contains(e.GetPosition(this))) return;
-            points = [];
+            straightSampleStroke = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && strokes.Count != 0;
+            points = straightSampleStroke ? [strokes[^1].Points[^1]] : [];
             strokeRadius = Radius;
-            strokeInclude = Include && !Keyboard.Modifiers.HasFlag(ModifierKeys.Alt);
+            strokeInclude = IncludesSamples;
             CaptureMouse();
             Sample(DocumentPoint(e.GetPosition(this)));
             e.Handled = true;
@@ -226,7 +266,8 @@ public partial class MainWindow
         protected override void OnMouseMove(MouseEventArgs e)
         {
             brush = e.GetPosition(this);
-            if (points is not null) Sample(DocumentPoint(brush.Value));
+            RefreshCursor();
+            if (points is not null && !straightSampleStroke) Sample(DocumentPoint(brush.Value));
             InvalidateVisual();
         }
 
@@ -234,15 +275,21 @@ public partial class MainWindow
 
         protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
         {
-            if (points is not null) Sample(DocumentPoint(e.GetPosition(this)));
+            if (points is not null && !straightSampleStroke) Sample(DocumentPoint(e.GetPosition(this)));
             ReleaseMouseCapture();
         }
 
         protected override void OnLostMouseCapture(MouseEventArgs e)
         {
-            if (points is { Count: > 0 } recorded) strokes.Add(new(recorded.ToArray(), strokeRadius, strokeInclude));
+            RecordStroke();
             points = null;
             base.OnLostMouseCapture(e);
+        }
+
+        private void RecordStroke()
+        {
+            if (points is { Count: > 0 } recorded)
+                strokes.Add(new(recorded.ToArray(), strokeRadius, strokeInclude));
         }
 
         private void Sample(PointD point)
@@ -250,6 +297,13 @@ public partial class MainWindow
             var current = points!;
             if (current.Count > 0 && current[^1] == point) return;
             var start = current.Count == 0 ? point : current[^1];
+            bool include = IncludesSamples;
+            if (strokeInclude != include)
+            {
+                RecordStroke();
+                points = current = [start];
+                strokeInclude = include;
+            }
             current.Add(point);
             PaintOverlay(ContentAwareFill.PaintSampling(mask, tint.PixelWidth, tint.PixelHeight, start, point, strokeRadius, strokeInclude, scale));
         }

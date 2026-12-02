@@ -70,6 +70,11 @@ public sealed record PixelShift(Area Source, byte[] Bits, int Dx, int Dy, bool C
 public sealed record Layer(string Id, string Name, LayerKind Kind)
 {
     public Transform Transform { get; init; } = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public LayoutSettings? Layout { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public PuppetGroup? Puppet { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public PuppetPart? PuppetPart { get; init; }
+    [JsonIgnore] public bool IsLayoutGroup => Layout is not null && Kind == LayerKind.Group;
+    [JsonIgnore] public bool IsLayoutObject => Layout is not null && Kind == LayerKind.Rectangle;
     public bool Visible { get; init; } = true;
     public bool Locked { get; init; }
     public double Opacity { get; init; } = 1;
@@ -102,6 +107,7 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
     public double TextBend { get; init; }
     public double Size { get; init; } = 48;
     public string Color { get; init; } = "#FFFFFFFF";
+    public double CornerRadius { get; init; }
     public int Width { get; init; } = 100;
     public int Height { get; init; } = 100;
     public Effect[] Effects { get; init; } = [];
@@ -124,6 +130,7 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
 
 public sealed record Document(string Id, int Width, int Height)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public AnimationTimeline? Timeline { get; init; }
     public double GlobalLightAngle { get; init; } = 225;
     public double PixelsPerInch { get; init; } = 72;
     public string ColorSpace { get; init; } = "sRGB";
@@ -140,8 +147,10 @@ public sealed record Document(string Id, int Width, int Height)
     [JsonIgnore] public Area? Selection { get; init; }
 
     [JsonIgnore] public PixelSelection? SelectionMask { get; init; }
-    public bool Selected(int x, int y) => SelectionMask?.Contains(x, y) ??
-        (Selection is { } area && x >= area.X && y >= area.Y && x < area.X + area.Width && y < area.Y + area.Height);
+    public bool Selected(int x, int y) => SelectionAmount(x, y) != 0;
+    public byte SelectionAmount(int x, int y) => SelectionMask?.Amount(x, y) ??
+        (Selection is { } area && x >= area.X && y >= area.Y && x < area.X + area.Width && y < area.Y + area.Height
+            ? byte.MaxValue : (byte)0);
 
     public Document ReplaceLayer(string id, Layer replacement)
     {
@@ -188,6 +197,8 @@ public interface IRasterBackend
     Pixels DecodePng(byte[] data);
     Pixels DecodeImage(byte[] data);
     byte[] ExportImage(Document document, ImageExportFormat format);
+    void ExportAnimatedWebP(Document document, Stream output, bool loop = false);
+    void ExportPsd(Document document, Stream output, bool flattenLayers = true, bool keepLayersSeparate = true);
     byte[] EncodePng(Pixels pixels, double? pixelsPerInch = null);
     Pixels Composite(Document document);
     Pixels CompositeForStorage(Document document);
@@ -203,10 +214,14 @@ public interface IRasterBackend
     Projective ParentCoordinates(Document document, Layer layer);
     Projective ToParentSpace(Document document, Layer layer, Projective transform);
     RasterEdit? TransformPixels(Document document, Layer layer, Area selection, Projective transform);
+    Layer MoveLayerContent(Document document, Layer layer, PointD worldDelta);
     Layer PrepareRasterEditing(Document document, Layer layer);
-    PixelSelection? BucketRegion(Document document, Layer layer, BucketArgs options, bool clipToSelection = true);
+    PixelSelection? BucketRegion(Document document, Layer layer, BucketArgs options, bool clipToSelection = true, bool sealMatchingEdges = false);
     Layer? MoveSelection(Document document, Layer layer, Area selection, int dx, int dy);
     RasterEdit ClearSelection(Document document, Layer layer);
+    Layer InvertPixels(Document document, Layer layer);
+    AlphaMask InvertMask(Document document, Layer layer);
     AlphaMask PaintMask(Document document, Layer layer, StrokeArgs stroke);
     Pixels Stroke(Document document, Layer layer, StrokeArgs stroke);
+    RasterEdit StrokeRaster(Document document, Layer layer, StrokeArgs stroke);
 }

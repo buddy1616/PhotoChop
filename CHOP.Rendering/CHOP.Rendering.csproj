@@ -8,6 +8,7 @@
   <ItemGroup>
     <EmbeddedResource Include="Fonts/LiberationSans-Regular.ttf" LogicalName="Chop.LiberationSans.ttf" />
     <None Update="Fonts/LICENSE-LiberationSans.txt" CopyToOutputDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="CHOP.Tests" />
     <ProjectReference Include="../CHOP.Core/CHOP.Core.csproj" />
     <PackageReference Include="SkiaSharp" Version="3.119.4" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="3.119.4" />
