@@ -197,6 +197,7 @@ public interface IRasterBackend
     Pixels DecodePng(byte[] data);
     Pixels DecodeImage(byte[] data);
     byte[] ExportImage(Document document, ImageExportFormat format);
+    void ExportAnimatedWebP(Document document, Stream output, bool loop = false);
     void ExportPsd(Document document, Stream output, bool flattenLayers = true, bool keepLayersSeparate = true);
     byte[] EncodePng(Pixels pixels, double? pixelsPerInch = null);
     Pixels Composite(Document document);

@@ -455,6 +455,7 @@ public partial class MainWindow : Window
         Item(export, "PNG", ExportPng, "Ctrl+Shift+E");
         Item(export, "JPEG", () => ExportImage("JPEG", ".jpg", "*.jpg;*.jpeg", ImageExportFormat.Jpeg));
         Item(export, "WebP", () => ExportImage("WebP", ".webp", "*.webp", ImageExportFormat.WebP));
+        Item(export, "Animated WebP…", ExportAnimatedWebP);
         Item(export, "ICO", () => ExportImage("Windows Icon", ".ico", "*.ico", ImageExportFormat.Ico));
         Item(export, "PSD…", ExportPsd);
         Item(export, "SVG", () => ExportImage("SVG", ".svg", "*.svg", ImageExportFormat.Svg));
@@ -995,6 +996,31 @@ public partial class MainWindow : Window
         if (active is null) return;
         var picker = new SaveFileDialog { Filter = $"{label} images ({pattern})|{pattern}", DefaultExt = extension, AddExtension = true };
         if (picker.ShowDialog(EditorOwner) == true) Run("document.export", new ExportArgs(picker.FileName, format));
+    }
+
+    private async void ExportAnimatedWebP()
+    {
+        if (active is not { } session || session.Engine.Current is null) return;
+        StopTimeline();
+        var picker = new SaveFileDialog { Filter = "Animated WebP (*.webp)|*.webp", DefaultExt = ".webp", AddExtension = true };
+        if (picker.ShowDialog(EditorOwner) != true) return;
+        FinishTextEdit();
+        StartWaiting();
+        try
+        {
+            Say("Exporting animated WebP…");
+            await session.Engine.ExportAnimatedWebPAsync(picker.FileName, timelineLoop.IsChecked == true);
+            Say("Animated WebP exported.");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or OverflowException)
+        {
+            Guard(() => throw error);
+        }
+        finally
+        {
+            StopWaiting();
+            RefreshLog();
+        }
     }
 
     private bool CanClose(Session session)

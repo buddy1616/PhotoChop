@@ -116,6 +116,8 @@ Open **Window → Timeline** to dock the timeline below the canvas. Documents wi
 
 Edit on a keyframe to capture visibility, opacity, fill opacity, effect enablement, layer transforms, and puppet joint transforms. Transition frames interpolate opacity and transforms. Visibility and effect switches take effect at the next keyframe. Starting an edit while viewing a transition returns to the preceding keyframe. Artwork, masks, and layer structure are shared across all frames.
 
+Use **File → Export → Animated WebP** to export the entire timeline at the document’s FPS. The Timeline **Loop** checkbox controls whether the exported animation repeats. Frames use lossless compression and preserve transparency. Scripts can use `document.export` with format `AnimatedWebP` and an optional `loop` boolean.
+
 Existing projects open with a single frame and gain an explicit timeline when saved. Animated projects reopen on the first keyframe. Scripts can use `timeline.configure` with `keyFrames`, `transitionFrames`, and `framesPerSecond`, and `timeline.seek` with a zero-based keyframe index. Recorded edits include their keyframe for replay.
 
 Puppet Properties offers **Live preview** for local transforms. Interactive transform tools offer the same toggle in the context toolbar. Preview changes stay temporary until Apply. When adding an editable operation that can render a temporary result, include a Live preview option.
