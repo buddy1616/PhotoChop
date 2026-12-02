@@ -87,7 +87,7 @@ public partial class MainWindow
                 new Matrix(world.ScaleX, world.SkewY, world.SkewX, world.ScaleY, world.TransX, world.TransY),
                 layer.Opacity) { Delta = moveVisualDelta };
             var bounds = result.Item3;
-            moveBounds = new Rect(bounds.Left, bounds.Top, bounds.Width, bounds.Height);
+            if (!layer.IsLayoutObject) moveBounds = new Rect(bounds.Left, bounds.Top, bounds.Width, bounds.Height);
             session.View.InvalidateVisual();
         }
         catch (Exception error) when (error is InvalidDataException or InvalidOperationException or OverflowException)
@@ -101,7 +101,7 @@ public partial class MainWindow
         {
             var shifted = bounds;
             shifted.Offset(delta);
-            var snapped = SnapMarqueeEdges(shifted);
+            var snapped = SnapMarqueeEdges(SnapLayoutEdges(shifted, doc));
             delta += snapped.Location - shifted.Location;
         }
 
@@ -121,6 +121,9 @@ public partial class MainWindow
         if (placement == (movePreview ?? original)) return;
         movePreview = placement;
         moveVisualDelta = delta;
+        if (tool == "Layout" && ActiveLayer() is { IsLayoutObject: true, Layout.Shape: LayoutShape.Line } line &&
+            LayoutLinePoints(doc, line) is { } endpoints)
+            canvas.LayoutLineHandles = endpoints.Select(p => new PointD(p.X + delta.X, p.Y + delta.Y)).ToArray();
         if (canvas.MovingText is { } overlay && overlay.LayerId == moveId) overlay.Delta = delta;
         if (moveBounds is { } outline)
         {

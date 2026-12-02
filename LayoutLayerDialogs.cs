@@ -13,10 +13,11 @@ public partial class MainWindow
 
     private void CreateLayoutGroup()
     {
-        if (active?.Engine.Current is null) return;
-        if (LayoutDialog("New Layout Group", new LayoutSettings(20, 15), false) is not { } style) return;
+        if (active?.Engine.Current is not { } document) return;
+        if (LayoutDialog("New Layout", new LayoutSettings(20, 15), false) is not { } style) return;
         string id = Format.Id();
-        Run("layout.createGroup", new LayoutLayerArgs(id, NextLayerName("Layout Group"), style), selectId: id);
+        var name = document.AllLayers().Any(layer => layer.Name == "Layout") ? NextLayerName("Layout") : "Layout";
+        Run("layout.createGroup", new LayoutLayerArgs(id, name, style), selectId: id);
     }
 
     private void CreateLayoutObject()
@@ -35,7 +36,7 @@ public partial class MainWindow
     {
         if (layer.Layout is not { } options) return;
         if (LayoutDialog(layer.IsLayoutObject ? "Layout Object Properties" : "Layout Group Properties",
-            options with { Opacity = layer.Opacity }, layer.IsLayoutObject) is { } style)
+            options with { Opacity = layer.Opacity, Rotation = layer.IsLayoutObject ? layer.Transform.Rotation : null }, layer.IsLayoutObject) is { } style)
             Run("layout.update", style, layer.Id);
     }
 
@@ -45,7 +46,8 @@ public partial class MainWindow
             SizeToContent = SizeToContent.Height, ShowInTaskbar = false,
             ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         var fields = new StackPanel { Margin = new Thickness(14) };
-        window.Content = fields;
+        window.MaxHeight = SystemParameters.WorkArea.Height * .92;
+        window.Content = new ScrollViewer { Content = fields, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         void Add(string label, FrameworkElement field)
         {
             fields.Children.Add(new Label { Content = label, Target = field });
@@ -74,12 +76,36 @@ public partial class MainWindow
         }
         var units = new ComboBox { ItemsSource = Enum.GetValues<LayoutUnit>(), SelectedItem = initial.Unit };
         Add("Units", units);
-        var width = Number("Width", initial.Width);
-        var height = Number("Height", initial.Height);
+        var width = Number(isObject ? "Width" : "Length", initial.Width);
+        var height = Number(isObject ? "Height" : "Width", initial.Height);
+        void UpdateDimensions()
+        {
+            bool show = !isObject || shapes.SelectedItem is not LayoutShape.Line;
+            foreach (var field in new[] { width, height })
+            {
+                int index = fields.Children.IndexOf(field);
+                field.Visibility = fields.Children[index - 1].Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+        shapes.SelectionChanged += (_, _) => UpdateDimensions();
+        UpdateDimensions();
         string fill = initial.Fill, stroke = initial.Stroke;
         Add(isObject ? "Fill color" : "Background color", StyleFields.Swatch(window, "Fill color", fill, color => fill = color));
         Add("Stroke color", StyleFields.Swatch(window, "Stroke color", stroke, color => stroke = color));
         var strokeWidth = Number(isObject ? "Inside stroke (px)" : "Outside stroke (px)", initial.StrokeWidth);
+        var initialShadow = initial.Shadow ?? new LayoutShadow();
+        var useShadow = new CheckBox { Content = "Drop shadow", IsChecked = initial.Shadow is not null };
+        string shadowColor = initialShadow.Color;
+        TextBox? shadowX = null, shadowY = null, shadowBlur = null;
+        if (!isObject)
+        {
+            fields.Children.Add(useShadow);
+            Add("Shadow color", StyleFields.Swatch(window, "Shadow color", shadowColor, color => shadowColor = color));
+            shadowX = Number("Shadow horizontal offset (px)", initialShadow.X);
+            shadowY = Number("Shadow vertical offset (px)", initialShadow.Y);
+            shadowBlur = Number("Shadow blur (px)", initialShadow.Blur);
+        }
+        var rotation = isObject ? Number("Rotation (degrees)", initial.Rotation ?? 0) : null;
         var opacity = StyleFields.Range(initial.Opacity * 100, 0, 100);
         Add("Opacity (%)", opacity.Row);
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap };
@@ -91,9 +117,12 @@ public partial class MainWindow
             try
             {
                 double Parse(TextBox box) => double.Parse(box.Text, CultureInfo.CurrentCulture);
-                result = new LayoutSettings(Parse(width), Parse(height), (LayoutUnit)units.SelectedItem,
+                bool line = isObject && shapes.SelectedItem is LayoutShape.Line;
+                result = new LayoutSettings(line ? initial.Width : Parse(width), line ? initial.Height : Parse(height), (LayoutUnit)units.SelectedItem,
                     fill, stroke, Parse(strokeWidth), opacity.Slider.Value / 100, label.Text,
-                    (LayoutShape)shapes.SelectedItem, sides is null ? initial.Sides : int.Parse(sides.Text, CultureInfo.CurrentCulture));
+                    (LayoutShape)shapes.SelectedItem, sides?.IsEnabled == true ? int.Parse(sides.Text, CultureInfo.CurrentCulture) : initial.Sides,
+                    shadowX is not null && useShadow.IsChecked == true ? new(shadowColor, Parse(shadowX), Parse(shadowY!), Parse(shadowBlur!)) : null,
+                    rotation is null ? null : Parse(rotation));
                 result.Validate();
                 window.DialogResult = true;
             }

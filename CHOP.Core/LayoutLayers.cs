@@ -5,7 +5,7 @@ public enum LayoutShape { Rectangle, Circle, Ellipse, Triangle, Polygon, Line }
 
 public sealed record LayoutSettings(double Width, double Height, LayoutUnit Unit = LayoutUnit.Feet,
     string Fill = "#FFDDE4E9", string Stroke = "#FF344656", double StrokeWidth = 1, double Opacity = 1,
-    string Label = "", LayoutShape Shape = LayoutShape.Rectangle, int Sides = 5)
+    string Label = "", LayoutShape Shape = LayoutShape.Rectangle, int Sides = 5, LayoutShadow? Shadow = null, double? Rotation = null)
 {
     public double Inches(double length) => Unit switch
     {
@@ -20,15 +20,46 @@ public sealed record LayoutSettings(double Width, double Height, LayoutUnit Unit
             !double.IsFinite(StrokeWidth) || StrokeWidth is < 0 or > 4096 || !double.IsFinite(Opacity) ||
             Opacity is < 0 or > 1 || Sides is < 3 or > 64 || Label is null || Label.Length > 4000)
             throw new InvalidDataException("Invalid layout dimensions or appearance.");
+        if (Rotation is { } rotation && (!double.IsFinite(rotation) || Math.Abs(rotation) > 360_000))
+            throw new InvalidDataException("Invalid layout rotation.");
         Format.Color(Fill);
         Format.Color(Stroke);
+        if (Shadow is { } shadow)
+        {
+            Format.Color(shadow.Color);
+            if (!double.IsFinite(shadow.X) || !double.IsFinite(shadow.Y) || !double.IsFinite(shadow.Blur) ||
+                Math.Abs(shadow.X) > 4096 || Math.Abs(shadow.Y) > 4096 || shadow.Blur is < 0 or > 512)
+                throw new InvalidDataException("Invalid layout shadow.");
+        }
     }
 }
+
+public sealed record LayoutShadow(string Color = "#66000000", double X = 4, double Y = 4, double Blur = 3);
+public sealed record LayoutLineArgs(PointD Start, PointD End);
+public sealed record BakeNewArgs(string Id, string[] Layers);
 
 public sealed record LayoutLayerArgs(string Id, string Name, LayoutSettings Settings, string? Parent = null);
 
 public static class LayoutGeometry
 {
+    public static bool Contains(Layer item, double x, double y, double tolerance)
+    {
+        if (item.Layout!.Shape == LayoutShape.Line)
+            return x >= -tolerance && x <= item.Width + tolerance &&
+                Math.Abs(y - item.Height / 2d) <= item.Layout.StrokeWidth / 2 + tolerance;
+        double nx = x / item.Width * 2 - 1, ny = y / item.Height * 2 - 1;
+        if (item.Layout.Shape is LayoutShape.Circle or LayoutShape.Ellipse) return nx * nx + ny * ny <= 1;
+        if (item.Layout.Shape == LayoutShape.Rectangle) return Math.Abs(nx) <= 1 && Math.Abs(ny) <= 1;
+        int sides = item.Layout.Shape == LayoutShape.Triangle ? 3 : item.Layout.Sides;
+        for (int i = 0; i < sides; i++)
+        {
+            double a = Math.Tau * i / sides - Math.PI / 2, b = Math.Tau * (i + 1) / sides - Math.PI / 2;
+            double ax = Math.Cos(a), ay = Math.Sin(a);
+            if ((Math.Cos(b) - ax) * (ny - ay) - (Math.Sin(b) - ay) * (nx - ax) < 0) return false;
+        }
+        return true;
+    }
+
     public static Layer FitObject(Layer group, Layer item, Transform transform)
     {
         if (transform.Warp is not null) throw new InvalidDataException("Layout objects support affine transforms only.");
@@ -47,12 +78,15 @@ public static class LayoutGeometry
         }};
     }
 
+    public static double PixelsPerUnit(Layer group, LayoutSettings layout) =>
+        Math.Min(group.Width / group.Layout!.Inches(group.Layout.Width),
+            group.Height / group.Layout.Inches(group.Layout.Height)) * layout.Inches(1);
+
     public static Layer SizeObject(Layer group, Layer item)
     {
         var layout = item.Layout!;
-        double scale = Math.Min(group.Width / group.Layout!.Inches(group.Layout.Width),
-            group.Height / group.Layout.Inches(group.Layout.Height));
-        double scaledWidth = scale * layout.Inches(layout.Width), scaledHeight = scale * layout.Inches(layout.Height);
+        double scale = PixelsPerUnit(group, layout);
+        double scaledWidth = scale * layout.Width, scaledHeight = scale * layout.Height;
         if (scaledWidth > group.Width + .5 || (layout.Shape == LayoutShape.Circle ? scaledWidth : scaledHeight) > group.Height + .5)
             throw new InvalidDataException("The object dimensions exceed the layout group.");
         int width = Math.Max(1, (int)Math.Round(scaledWidth));

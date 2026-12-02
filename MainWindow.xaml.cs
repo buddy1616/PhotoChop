@@ -509,7 +509,7 @@ public partial class MainWindow : Window
         Item(addLayerItem, "Vector Mask", AddVectorMask);
         var newLayer = new MenuItem { Header = "New" };
         layer.Items.Add(newLayer);
-        var layoutGroupItem = Item(newLayer, "Layout Group…", CreateLayoutGroup);
+        var layoutGroupItem = Item(newLayer, "Layout…", CreateLayoutGroup);
         var layoutObjectItem = Item(newLayer, "Layout Object…", CreateLayoutObject);
         newLayer.SubmenuOpened += (_, _) =>
         {

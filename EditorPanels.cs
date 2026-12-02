@@ -35,10 +35,12 @@ public partial class MainWindow
             LayerKind.Text => "M 1,1 L 15,1 15,15 1,15 Z M 4,6 L 4,4 12,4 12,6 M 8,4 L 8,12 M 6,12 L 10,12",
             _ => null
         };
-        public Visibility TypeVisibility => TypeIcon is null ? Visibility.Collapsed : Visibility.Visible;
-        public Brush? TypeFill => Layer.Kind == LayerKind.Fill ? new SolidColorBrush(Color.FromArgb(
-            (byte)(Format.Color(Layer.Color) >> 24), (byte)(Format.Color(Layer.Color) >> 16),
-            (byte)(Format.Color(Layer.Color) >> 8), (byte)Format.Color(Layer.Color))) : null;
+        public Visibility TypeVisibility => Layer.IsLayoutGroup || TypeIcon is null ? Visibility.Collapsed : Visibility.Visible;
+        public Brush? TypeFill => (Layer.IsLayoutObject ? Layer.Layout!.Fill : Layer.Kind == LayerKind.Fill ? Layer.Color : null) is { } ink
+            ? LayoutColor(Format.Color(ink)) : null;
+        private static SolidColorBrush LayoutColor(uint ink) =>
+            new(Color.FromArgb((byte)(ink >> 24), (byte)(ink >> 16), (byte)(ink >> 8), (byte)ink));
+        public Visibility LayoutIconVisibility => Layer.IsLayoutGroup ? Visibility.Visible : Visibility.Collapsed;
         public Thickness Indent => new(Depth * 13, 0, 3, 0);
         public Visibility EffectsVisibility => Layer.Effects.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         public Visibility ClippingVisibility => Layer.Clipped ? Visibility.Visible : Visibility.Collapsed;
@@ -612,6 +614,7 @@ public partial class MainWindow
     private void EditTransform()
     {
         if (ActiveLayer() is not { } layer || layer.Kind is LayerKind.Effect or LayerKind.Fill) return;
+        if (layer.Layout is not null) { EditLayout(layer); return; }
         var p = layer.Placement;
         var placement = new Projective(p.ScaleX, 0, p.X, 0, p.ScaleY, p.Y);
         var matrix = layer.Transform.NativeMatrix().Then(placement)

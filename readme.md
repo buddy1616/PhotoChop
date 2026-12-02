@@ -96,9 +96,9 @@ Phase 1 uses CPU compositing, binary pixel selections, and raster snapshots for 
 
 ## Layout layers
 
-Use **Layer → New → Layout Group** to plan a room or site. The group fits the canvas and sets the drawing scale in feet, inches, meters, centimeters, or millimeters. Select the group or one of its objects to add a **Layout Object** from the same menu or the Layers pane’s **+** button. Double-click a layout layer to edit its size and appearance. Layout Objects use the group scale, keep their bounds inside the group, and wrap and size their labels to fit.
+Use **Layer → New → Layout** to plan a room or site. The group fits the canvas and sets the drawing scale in feet, inches, meters, centimeters, or millimeters. Select the group or one of its objects to add a **Layout Object** from the same menu or the Layers pane’s **+** button. Select a layout layer to activate the Layout tool. Drag an object to move it, or drag a line’s endpoint to reshape it. Object edges snap to each other and to guides. Double-click an object or press Enter or Ctrl+T to open properties. Layout Objects use the group scale and keep their bounds inside the group. Their labels stay in sync with their layer names. A layout can include an outside stroke and shadow. **Crop Canvas to Layout** uses the bounds of the outside stroke.
 
-The script commands are `layout.createGroup`, `layout.createObject`, and `layout.update`. Move and rotation use the existing layer commands. Holding Shift while rotating snaps to 45° increments for ordinary layers or 5° increments for Layout Objects.
+Layout scripts use `layout.createGroup`, `layout.createObject`, `layout.update`, `layout.line`, and `layout.crop`. The layer context menu’s **Bake New Layer** uses `layer.bakeNew` to create a raster copy above the selected layers. Normal Free Transform constrains proportions by default. Hold Shift while scaling to resize each axis independently.
 
 ## Rendering diagnostics and baseline
 

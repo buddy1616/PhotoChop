@@ -153,6 +153,10 @@ public partial class MainWindow
             gestureStart = point;
             switch (tool)
             {
+                case "Layout":
+                    if (BeginLayoutDrag(doc, point, e)) canvas.CaptureMouse();
+                    e.Handled = true;
+                    return;
                 case "Text":
                     break;
                 case "Eyedropper": Sample(point); return;
@@ -206,19 +210,7 @@ public partial class MainWindow
                         e.Handled = true;
                         return;
                     }
-                    moveId = target.Id;
-                    moveOriginal = target.Transform;
-                    moveParentInverse = SKMatrix.Identity;
-                    var parent = doc.AllLayers().FirstOrDefault(layer => layer.Children.Any(child => child.Id == target.Id));
-                    var parentWorld = parent is null ? SKMatrix.Identity :
-                        SkiaRenderer.WorldMatrix(doc.Layers, parent.Id, SKMatrix.Identity) ?? SKMatrix.Identity;
-                    var moveSpace = SKMatrix.Concat(parentWorld,
-                        SKMatrix.CreateScale((float)target.Placement.ScaleX, (float)target.Placement.ScaleY));
-                    if (moveSpace.TryInvert(out var inverted)) moveParentInverse = inverted;
-                    moveBounds = SkiaRenderer.MoveBounds(doc, target) is { } bounds
-                        ? new Rect(bounds.Left, bounds.Top, Math.Max(0, bounds.Width), Math.Max(0, bounds.Height)) : null;
-                    moveVisualDelta = default;
-                    _ = PrepareLayerGhost(active, doc, target);
+                    StartLayerMove(doc, target);
                     break;
                 case "Burn":
                 case "Dodge":
@@ -255,6 +247,23 @@ public partial class MainWindow
         canvas.CaptureMouse();
         canvas.InvalidateVisual();
         e.Handled = true;
+    }
+
+    private void StartLayerMove(Document doc, Layer target)
+    {
+        moveId = target.Id;
+        moveOriginal = target.Transform;
+        moveParentInverse = SKMatrix.Identity;
+        var parent = doc.AllLayers().FirstOrDefault(layer => layer.Children.Any(child => child.Id == target.Id));
+        var parentWorld = parent is null ? SKMatrix.Identity :
+            SkiaRenderer.WorldMatrix(doc.Layers, parent.Id, SKMatrix.Identity) ?? SKMatrix.Identity;
+        var moveSpace = SKMatrix.Concat(parentWorld,
+            SKMatrix.CreateScale((float)target.Placement.ScaleX, (float)target.Placement.ScaleY));
+        if (moveSpace.TryInvert(out var inverted)) moveParentInverse = inverted;
+        moveBounds = SkiaRenderer.MoveBounds(doc, target) is { } bounds
+            ? new Rect(bounds.Left, bounds.Top, Math.Max(0, bounds.Width), Math.Max(0, bounds.Height)) : null;
+        moveVisualDelta = default;
+        _ = PrepareLayerGhost(active!, doc, target);
     }
 
     private void CanvasMove(object sender, MouseEventArgs e)
@@ -329,6 +338,9 @@ public partial class MainWindow
                 selectionDragDelta = new(Math.Round(selectionDelta.X), Math.Round(selectionDelta.Y));
                 UpdateCanvas();
                 break;
+            case "Layout endpoint":
+                LayoutEndpointAt(point);
+                break;
             case "Move":
                 PreviewLayerMove(doc, point);
                 break;
@@ -378,6 +390,8 @@ public partial class MainWindow
         var lasso = completed == "Lasso" ? lassoPoints.Append(new PointD(end.X, end.Y)).ToArray() : [];
         if (completed == "Move" && active.Engine.Current is { } movingDoc)
             PreviewLayerMove(movingDoc, end);
+        var lineDrag = layoutLineDrag;
+        var lineArgs = completed == "Layout endpoint" ? LayoutEndpointAt(end) : null;
         var moved = movePreview;
         var original = moveOriginal;
         string? id = moveId;
@@ -391,6 +405,11 @@ public partial class MainWindow
         CancelGesture(keepPaintFrame: renderedStroke, keepTextPreview: textMoved);
         switch (completed)
         {
+            case "Layout endpoint":
+                if (lineDrag is { } changedLine && lineArgs is not null && (end - gestureStart).LengthSquared > 0)
+                    Run("layout.line", lineArgs, changedLine.Id);
+                RefreshTools();
+                break;
             case "Text":
                 FinishTextEdit();
                 if (active.Engine.Current is { } textDoc)
@@ -630,6 +649,8 @@ public partial class MainWindow
         }
         selectionOrigin = null;
         moveId = null;
+        layoutLineDrag = null;
+        if (tool == "Layout") canvas.Cursor = ToolCursors.LayoutOpen;
         moveOriginal = null;
         moveBounds = null;
         moveVisualDelta = default;
@@ -649,6 +670,7 @@ public partial class MainWindow
         canvas.Marquee = null;
         canvas.ShapePreview = null;
         if (canvas.IsMouseCaptured) canvas.ReleaseMouseCapture();
+        if (tool == "Layout") SyncLayoutTool();
         canvas.InvalidateVisual();
     }
 
@@ -725,6 +747,7 @@ public partial class MainWindow
 
     private void SetTool(string name)
     {
+        if (ActiveLayer()?.Layout is not null && name != "Layout") return;
         if (name != "Text") FinishTextEdit();
         CancelTransform();
         CancelPathEditing();
@@ -765,7 +788,7 @@ public partial class MainWindow
         "Selection" or "Lasso" => Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ? ToolCursors.SelectionSubtract :
             Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? ToolCursors.SelectionAdd : Cursors.Cross, "Chop" => Cursors.SizeNWSE, "Text" => Cursors.IBeam,
         "Shape" => Cursors.SizeNESW, "Eyedropper" => ToolCursors.Eyedropper,
-        "Transform" => Cursors.ScrollAll, _ => Cursors.Arrow
+        "Transform" => Cursors.ScrollAll, "Layout" => ToolCursors.LayoutOpen, _ => Cursors.Arrow
     };
 
     private bool pencilMode;
@@ -797,9 +820,10 @@ public partial class MainWindow
 
     private void RefreshTools()
     {
+        SyncLayoutTool();
         toolStack.Children.Clear();
         var visible = preferences.Tools ?? ToolNames;
-        var order = OrderedTools().Where(visible.Contains).ToArray();
+        var order = tool == "Layout" ? [] : OrderedTools().Where(visible.Contains).ToArray();
         foreach (var section in ToolSections)
         {
             var names = order.Where(section.Tools.Contains).ToArray();
@@ -1036,13 +1060,19 @@ public partial class MainWindow
         if (Keyboard.FocusedElement is TextBoxBase or PasswordBox ||
             Menus.Items.OfType<MenuItem>().Any(menu => menu.IsSubmenuOpen)) return;
         var modifiers = Keyboard.Modifiers;
-        if ((e.Key == Key.A && modifiers == ModifierKeys.Control) ||
+        if (((e.Key == Key.A || e.Key == Key.T) && modifiers == ModifierKeys.Control) ||
             (e.Key == Key.I && modifiers is ModifierKeys.Control or (ModifierKeys.Control | ModifierKeys.Shift)))
         {
             OnKey(this, e);
             return;
         }
         if (modifiers != ModifierKeys.None) return;
+        if (e.Key == Key.Enter && ActiveLayer() is { Layout: not null } layout)
+        {
+            e.Handled = true;
+            EditLayout(layout);
+            return;
+        }
         string? shortcut = e.Key switch
         {
             Key.V => "Move", Key.B => "Brush", Key.E => "Eraser", Key.M => "Selection", Key.L => "Lasso",
