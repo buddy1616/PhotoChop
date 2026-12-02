@@ -21,8 +21,8 @@ public sealed record LayerArgs(string Id, string Name, LayerKind Kind, string? P
     string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null, bool CanvasAlignedText = false, double CornerRadius = 0);
 public sealed record ImportArgs(string Id, string Name, byte[]? Png = null, string? Parent = null, string? Path = null);
 public sealed record PathArgs(string Path);
-public enum ImageExportFormat { Png, Jpeg, WebP, Svg, Ico, Psd }
-public sealed record ExportArgs(string Path, ImageExportFormat Format = ImageExportFormat.Png, bool FlattenLayers = true, bool KeepLayersSeparate = true);
+public enum ImageExportFormat { Png, Jpeg, WebP, Svg, Ico, Psd, AnimatedWebP }
+public sealed record ExportArgs(string Path, ImageExportFormat Format = ImageExportFormat.Png, bool FlattenLayers = true, bool KeepLayersSeparate = true, bool Loop = false);
 public sealed record ImageImportArgs(string Id, string Name, byte[]? Data = null, string? Path = null,
     string? Parent = null, string? DocumentId = null);
 public sealed record OpenArgs(string Path, byte[]? Data = null);
@@ -296,12 +296,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return;
             case "document.export":
                 var output = command.Read<ExportArgs>();
-                if (!Enum.IsDefined(output.Format)) throw new InvalidDataException("Unknown export format.");
-                WriteExport(output.Path, stream =>
-                {
-                    if (output.Format == ImageExportFormat.Psd) backend.ExportPsd(current, stream, output.FlattenLayers, output.KeepLayersSeparate);
-                    else stream.Write(backend.ExportImage(current, output.Format));
-                });
+                Export(current, output);
                 return;
             case "history.undo": cursor = Math.Max(0, cursor - 1); return;
             case "history.redo": cursor = Math.Min(history.Count - 1, cursor + 1); return;
@@ -422,6 +417,33 @@ public sealed class CommandEngine(IRasterBackend backend)
         "document.resizeCanvas" => "Canvas Size",
         _ => command.Name
     };
+
+    public async Task ExportAnimatedWebPAsync(string path, bool loop)
+    {
+        var snapshot = Current ?? throw new InvalidOperationException("Open a document first.");
+        var output = new ExportArgs(path, ImageExportFormat.AnimatedWebP, Loop: loop);
+        var command = Command.Of("document.export", output);
+        try { await Task.Run(() => Export(snapshot, output)); }
+        catch (Exception error)
+        {
+            Executed?.Invoke(new(DateTimeOffset.Now, snapshot.Id, command, false, error.Message));
+            throw;
+        }
+        Executed?.Invoke(new(DateTimeOffset.Now, snapshot.Id, command, true, null));
+    }
+
+    private void Export(Document document, ExportArgs output)
+    {
+        if (!Enum.IsDefined(output.Format)) throw new InvalidDataException("Unknown export format.");
+        WriteExport(output.Path, stream =>
+        {
+            if (output.Format == ImageExportFormat.Psd)
+                backend.ExportPsd(document, stream, output.FlattenLayers, output.KeepLayersSeparate);
+            else if (output.Format == ImageExportFormat.AnimatedWebP)
+                backend.ExportAnimatedWebP(document, stream, output.Loop);
+            else stream.Write(backend.ExportImage(document, output.Format));
+        });
+    }
 
     private static void WriteExport(string path, Action<Stream> write)
     {

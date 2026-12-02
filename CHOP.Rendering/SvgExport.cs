@@ -12,6 +12,7 @@ public sealed partial class SkiaRenderer
     {
         ImageExportFormat.Png => EncodePng(Composite(document), document.PixelsPerInch),
         ImageExportFormat.Jpeg => EncodeImage(document, SKEncodedImageFormat.Jpeg),
+        ImageExportFormat.AnimatedWebP => EncodeAnimatedWebP(document),
         ImageExportFormat.WebP => EncodeImage(document, SKEncodedImageFormat.Webp),
         ImageExportFormat.Svg => EncodeSvg(document),
         ImageExportFormat.Ico => EncodeIco(document),
