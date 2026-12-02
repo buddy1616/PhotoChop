@@ -271,7 +271,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     private void Draw(SKCanvas canvas, Layer layer, Area region, SKMatrix parent,
         Action<SKCanvas, Frame, SKPaint?>? drawLeaf = null, ColorSettings? precision = null,
-        Func<SKCanvas, Layer, Effect[], Area?, SKPaint, bool>? drawEffects = null)
+        Func<SKCanvas, Layer, Effect[], Area?, SKPaint, Effect?, bool>? drawEffects = null)
     {
         if (!layer.Visible || layer.Opacity == 0 || layer.Kind == LayerKind.Effect) return;
         using var timing = MeasureLayer(layer);
@@ -319,11 +319,14 @@ public sealed partial class SkiaRenderer : IRasterBackend
             {
                 var projected = SKMatrix.Concat(projection, world);
                 var projectedFill = layer.Kind == LayerKind.Fill ? FillBounds(region, projected) : (Area?)null;
-                if (PrepareLayer(layer, effects, precision, projectedFill) is not { } frame) return;
                 canvas.Save();
-                canvas.Concat(projected);
-                DrawStyled(frame);
-                canvas.Restore();
+                try
+                {
+                    canvas.Concat(projected);
+                    if (drawEffects?.Invoke(canvas, layer, effects, projectedFill, paint, glow) == true) return;
+                    if (PrepareLayer(layer, effects, precision, projectedFill) is { } frame) DrawStyled(frame);
+                }
+                finally { canvas.Restore(); }
                 return;
             }
             if (!projection.TryInvert(out var inverse)) return;
@@ -376,10 +379,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         try
         {
             canvas.Concat(world);
-            // Preserve the CPU pipeline's resampling semantics for transformed effect results.
-            if (glow is null && drawEffects is not null && world == SKMatrix.CreateTranslation(world.TransX, world.TransY) &&
-                world.TransX == MathF.Truncate(world.TransX) && world.TransY == MathF.Truncate(world.TransY) &&
-                drawEffects(canvas, layer, effects, fillArea, paint)) return;
+            if (drawEffects?.Invoke(canvas, layer, effects, fillArea, paint, glow) == true) return;
             if (PrepareLayer(layer, effects, precision, fillArea) is { } evaluated) DrawStyled(evaluated);
         }
         finally { canvas.Restore(); }
@@ -1207,7 +1207,10 @@ public sealed partial class SkiaRenderer : IRasterBackend
             (alpha ??= (byte[])mask.Alpha.Clone())[index] = next;
         }
         Diagnostics?.Count("CPU mask brush region pixels", (long)area.Width * area.Height);
-        return alpha is null ? mask : mask with { Alpha = alpha };
+        if (alpha is null) return mask;
+        var painted = mask with { Alpha = alpha };
+        maskDirtyAreas.Add(painted, new(new(mask), area));
+        return painted;
     }
 
     private readonly ConditionalWeakTable<Layer, RasterEdit> resolved = new();

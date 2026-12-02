@@ -44,7 +44,7 @@ public partial class MainWindow
         if (active is not { } session || session.Engine.Current is not { } document) return;
         Guard(() =>
         {
-            var pixels = ReferenceEquals(document, session.Rendered) ? session.Composite! : renderer.Composite(document);
+            var pixels = ReferenceEquals(document, session.Rendered) && session.Composite is { } cached ? cached : renderer.Composite(document);
             ShowColorRange(session, pixels);
         });
     }
@@ -122,7 +122,7 @@ public partial class MainWindow
             Guard(() =>
             {
                 var current = session.Engine.Current!;
-                pixels = ReferenceEquals(current, session.Rendered) ? session.Composite! : renderer.Composite(current);
+                pixels = ReferenceEquals(current, session.Rendered) && session.Composite is { } cached ? cached : renderer.Composite(current);
                 int x = (int)Math.Floor(point.X), y = (int)Math.Floor(point.Y);
                 if (x < 0 || y < 0 || x >= pixels.Width || y >= pixels.Height) return;
                 int i = (y * pixels.Width + x) * 4;

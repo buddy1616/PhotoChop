@@ -17,7 +17,7 @@ public sealed class RenderBenchmarkWorkloadTests
         foreach (var scenario in RenderBenchmarkWorkload.Scenarios.Concat(RenderBenchmarkWorkload.Phase4Scenarios))
         for (int sample = 0; sample < scenario.Samples; sample++)
         {
-            var preview = scenario.Prepare(engine, fixture, sample);
+            var preview = scenario.Prepare(engine, scenario.Start?.Invoke(engine, fixture) ?? fixture, sample);
             var result = renderer.Composite(preview);
             Assert.Equal((fixture.Width, fixture.Height), (result.Width, result.Height));
         }
@@ -49,6 +49,8 @@ public sealed class RenderBenchmarkWorkloadTests
         Assert.Equal(1, quick.Runs);
         Assert.Equal(3, targeted.Runs);
         Assert.Contains(targeted.Scenarios, scenario => scenario.Name == "Stroke / parameter edits");
+        Assert.Contains(targeted.Scenarios, scenario => scenario.Name == "Stacked Layer Styles / parameter edits");
+        Assert.Contains(targeted.Scenarios, scenario => scenario.Name == "Consecutive mask strokes");
         Assert.True(quick.Scenarios.Length < targeted.Scenarios.Length);
         Assert.All(RenderBenchmarkWorkload.Scenarios.Concat(RenderBenchmarkWorkload.Phase4Scenarios),
             scenario => Assert.Contains(scenario, full.Scenarios));

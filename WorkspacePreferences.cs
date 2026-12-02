@@ -15,9 +15,14 @@ public partial class MainWindow
 
     private void UpdateGpuPreference()
     {
+        foreach (var session in sessions)
+        {
+            session.ReleaseSharedViewport();
+            session.SharedViewportUnavailable = false;
+            session.Rendered = null;
+        }
         gpu?.Dispose();
         gpu = null;
-        foreach (var session in sessions) session.Rendered = null;
         GpuStatus.Visibility = preferences.ExperimentalGpu ? Visibility.Visible : Visibility.Collapsed;
         GpuStatus.Content = "CPU";
     }
@@ -171,12 +176,30 @@ public partial class MainWindow
         }
     }
 
+    private long lastInfoGpuSample;
+    private bool samplingInfoPixel;
+    private string lastInfoGpuColor = "—";
     private TextBlock info = new() { Margin = new Thickness(8), TextWrapping = TextWrapping.Wrap };
 
     private FrameworkElement BuildInfo()
     {
         info.Text = "Move across the canvas to inspect pixels.";
         return new ScrollViewer { Content = info, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    private async Task SampleSharedInfoPixel(Session session, Document document, WindowsGpuCompositor accelerator, int x, int y)
+    {
+        samplingInfoPixel = true;
+        lastInfoGpuSample = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            var sampled = await Task.Run(() => accelerator.ReadViewportPixel(document, session.GpuResources, x, y));
+            if (sampled is null || !ReferenceEquals(active, session) || !ReferenceEquals(session.SharedFrameDocument, document)) return;
+            var rgba = sampled.Rgba;
+            lastInfoGpuColor = $"R {rgba[0]}   G {rgba[1]}   B {rgba[2]}   A {rgba[3]}\n#{rgba[0]:X2}{rgba[1]:X2}{rgba[2]:X2}";
+            if (lastCursor is { } cursor) ShowPixelInfo(session, cursor);
+        }
+        finally { samplingInfoPixel = false; }
     }
 
     private void ShowPixelInfo(Session session, Point point)
@@ -188,6 +211,13 @@ public partial class MainWindow
         {
             int i = (y * image.Width + x) * 4;
             color = $"R {image.Rgba[i]}   G {image.Rgba[i + 1]}   B {image.Rgba[i + 2]}   A {image.Rgba[i + 3]}\n#{image.Rgba[i]:X2}{image.Rgba[i + 1]:X2}{image.Rgba[i + 2]:X2}";
+        }
+        else if (session.SharedFrameDocument is { } shared && x >= 0 && y >= 0 && x < doc.Width && y < doc.Height)
+        {
+            color = lastInfoGpuColor;
+            if (info.IsVisible && !samplingInfoPixel && gpu is { } accelerator &&
+                (System.Diagnostics.Stopwatch.GetTimestamp() - lastInfoGpuSample) * 30 > System.Diagnostics.Stopwatch.Frequency)
+                _ = SampleSharedInfoPixel(session, shared, accelerator, x, y);
         }
         string native = "";
         if (doc.Color.Mode == ChannelColorMode.Cmyk &&

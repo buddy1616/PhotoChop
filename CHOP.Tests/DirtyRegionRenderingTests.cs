@@ -25,6 +25,27 @@ public sealed class DirtyRegionRenderingTests
         Assert.Null(renderer.TryCompositeDirtyStroke(prior, filtered, before));
     }
 
+    [Fact]
+    public void OffsetMaskEditMatchesFullCompositeAndUndoCanRebuild()
+    {
+        var renderer = new SkiaRenderer();
+        var mask = new AlphaMask(10, 10, Enumerable.Repeat((byte)255, 100).ToArray(), 6, 7);
+        var layer = new Layer("art", "Art", LayerKind.Raster)
+        {
+            Pixels = new(16, 16, Enumerable.Repeat((byte)255, 16 * 16 * 4).ToArray()),
+            RasterX = 4, RasterY = 5, Mask = mask
+        };
+        var prior = new Document("test", 24, 24) { Layers = [layer] };
+        var brush = new StrokeArgs([new(8, 9), new(11, 11)], 3, .8, .5, "#FF000000", false);
+        var target = prior.ReplaceLayer(layer.Id, layer with { Mask = renderer.PaintMask(prior, layer, brush) });
+        var before = renderer.Composite(prior);
+        var composed = renderer.Composite(target);
+        Assert.NotEqual(before.Rgba, composed.Rgba);
+        Assert.Equal(composed.Rgba, renderer.TryCompositeDirtyStroke(prior, target, before)?.Rgba);
+        Assert.Null(renderer.TryCompositeDirtyStroke(target, prior, composed));
+        Assert.Equal(before.Rgba, renderer.Composite(prior).Rgba);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -11,20 +11,26 @@ public sealed partial class SkiaRenderer
         uniform int radius;
         uniform int vertical;
         uniform float size;
+        uniform int alignment;
         float4 main(float2 p) {
-            float nearest = float(radius * radius);
+            float2 nearest = float2(float(radius * radius));
             for (int i = -17; i <= 17; i++) {
                 if (i >= -radius && i <= radius) {
                     float d = float(i*i);
                     if (vertical == 0) {
-                        if (inputImage.eval(p + float2(float(i),0)).a < .5) nearest = min(nearest,d);
+                        if (inputImage.eval(p + float2(float(i),0)).a < .5) nearest.x = min(nearest.x,d);
+                        else nearest.y = min(nearest.y,d);
                     } else {
-                        nearest = min(nearest, d + inputImage.eval(p + float2(0,float(i))).r * 512);
+                        nearest = min(nearest, d + inputImage.eval(p + float2(0,float(i))).rg * 512);
                     }
                 }
             }
-            if (vertical == 0) return float4(float3(nearest / 512),1);
-            float relief = source.eval(p).a < .5 ? 0 : clamp((sqrt(nearest)-.5) / size,0,1);
+            if (vertical == 0) return float4(nearest / 512,0,1);
+            float signedDistance = source.eval(p).a >= .5
+                ? (alignment == 1 ? size : sqrt(nearest.x)-.5)
+                : (alignment == 0 ? -size : .5-sqrt(nearest.y));
+            float offset = alignment == 0 ? 0 : alignment == 1 ? size : size*.5;
+            float relief = clamp((signedDistance+offset) / size,0,1);
             return float4(relief);
         }
         """));
@@ -45,6 +51,7 @@ public sealed partial class SkiaRenderer
     private static readonly Lazy<SKRuntimeEffect?> BevelLightingShader = new(() => Compile(CoverageCurveSource + """
         uniform shader source;
         uniform shader relief;
+        uniform shader shape;
         uniform shader tile;
         uniform float2 lightDirection;
         uniform float depth;
@@ -58,6 +65,9 @@ public sealed partial class SkiaRenderer
         uniform int hard;
         uniform int textureKind;
         uniform float2 textureSettings;
+        uniform float2 shapeOffset;
+        uniform int alignment;
+        uniform int premultiplied;
         float heightAt(float2 p) {
             float2 cell = floor(floor(p) / textureSettings.x);
             if (textureKind == 3) {
@@ -72,11 +82,15 @@ public sealed partial class SkiaRenderer
         }
         float4 main(float2 p) {
             float4 x = source.eval(p);
+            if (premultiplied != 0 && x.a > 0)
+                x.rgb = floor(clamp(x.rgb/x.a,0,1)*255+.5)/255;
+            float shapeAlpha = shape.eval(p).a;
+            float2 q = p + shapeOffset;
             float2 dx = float2(1,0), dy = float2(0,1);
             float2 slope = depth * float2(relief.eval(p+dx).a-relief.eval(p-dx).a,
                 relief.eval(p+dy).a-relief.eval(p-dy).a);
             if (textureKind != 0)
-                slope += textureSettings.y * x.a * float2(heightAt(p+dx)-heightAt(p-dx),heightAt(p+dy)-heightAt(p-dy));
+                slope += textureSettings.y * shapeAlpha * float2(heightAt(q+dx)-heightAt(q-dx),heightAt(q+dy)-heightAt(q-dy));
             float light = -dot(slope,lightDirection) / sqrt(1+dot(slope,slope));
             float magnitude = abs(light);
             if (hard == 1) magnitude = magnitude*magnitude*(3-2*magnitude);
@@ -84,19 +98,21 @@ public sealed partial class SkiaRenderer
             float4 ink = light < 0 ? shadow : highlight;
             int mode = light < 0 ? shadowMode : highlightMode;
             float3 blend = mode == 1 ? x.rgb*ink.rgb : mode == 2 ? 1-(1-x.rgb)*(1-ink.rgb) : ink.rgb;
-            x.rgb = mix(x.rgb,blend,curve(magnitude,contour)*x.a*ink.a*opacity);
-            x = floor(clamp(x,0,1)*255+.5)/255;
-            return float4(x.rgb*x.a,x.a);
+            float strength = curve(magnitude,contour)*ink.a*opacity;
+            if (alignment != 1) x.rgb = mix(x.rgb,blend,strength*shapeAlpha);
+            float outer = alignment == 0 ? 0 : strength*clamp(2*relief.eval(p).a,0,1);
+            float4 result = float4(x.rgb*x.a,x.a) + float4(ink.rgb*outer,outer)*(1-x.a);
+            return clamp(result,0,1);
         }
         """));
 
     public sealed partial class GpuCompositor
     {
-        private bool TryDrawBevel(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect)
+        private bool TryDrawBevel(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect, StyleStage? stage = null)
         {
             var lighting = effect.Lighting ?? new();
             var texture = effect.Texture;
-            if (effect.Alignment != StrokeAlignment.Inside || effect.Size is < 1 or > 16 || effect.ProfiledCmykStyle ||
+            if (effect.Size is < 1 or > 16 || effect.ProfiledCmykStyle ||
                 lighting.HighlightMode is not (Blend.Normal or Blend.Multiply or Blend.Screen) ||
                 lighting.ShadowMode is not (Blend.Normal or Blend.Multiply or Blend.Screen) ||
                 (texture is { Depth: > 0 } && (texture.Scale * 256 != Math.Truncate(texture.Scale * 256) ||
@@ -112,28 +128,35 @@ public sealed partial class SkiaRenderer
             int search = lighting.Technique == BevelTechnique.Smooth ? 0 : (int)Math.Ceiling(effect.Size) + 1;
             if (radius > 17) return false;
 
-            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect,
-                pixels => new(0, 0, pixels.Width, pixels.Height), (image, region) =>
+            int outputPadding = effect.Alignment == StrokeAlignment.Inside ? 0 : (int)Math.Ceiling(effect.Size * 3);
+            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect, stage,
+                pixels => new(-outputPadding, -outputPadding, pixels.Width + 2 * outputPadding, pixels.Height + 2 * outputPadding),
+                (image, region) =>
                 {
+                    var silhouette = stage?.Silhouette ?? image;
+                    int shapeX = stage is null ? 0 : stage.X - stage.ShapeX;
+                    int shapeY = stage is null ? 0 : stage.Y - stage.ShapeY;
                     int padding = radius * 3 + search;
-                    int width = region.Width + 2 * padding, height = region.Height + 2 * padding;
+                    int width = silhouette.Width + 2 * padding, height = silhouette.Height + 2 * padding;
                     if (Math.Max(width, height) > Math.Min(context.MaxRenderTargetSize, 16384) ||
                         (long)width * height > 32_000_000) return null;
-                    return RenderBevel(image, region, effect, lighting, texture, sigma, radius,
+                    return RenderBevel(image, silhouette, shapeX, shapeY, region, effect, lighting, texture, sigma, radius,
                         search, padding, width, height, owner);
                 });
         }
 
-        private SKImage? RenderBevel(SKImage image, Area region, Effect effect, BevelLighting lighting, LayerTexture? texture,
+        private SKImage? RenderBevel(SKImage image, SKImage silhouette, int shapeX, int shapeY, Area region, Effect effect, BevelLighting lighting, LayerTexture? texture,
             double sigma, int radius, int search, int padding, int width, int height, object? owner)
         {
             if (BevelLightingShader.Value is not { } lightShader || BevelDistance.Value is not { } distance ||
                 BevelBox.Value is not { } box) return null;
             var sampling = new SKSamplingOptions(SKFilterMode.Nearest);
             using var original = image.ToRawShader(SKShaderTileMode.Decal, SKShaderTileMode.Decal, sampling);
-            using var padded = image.ToRawShader(SKShaderTileMode.Decal, SKShaderTileMode.Decal, sampling,
+            using var shape = silhouette.ToRawShader(SKShaderTileMode.Decal, SKShaderTileMode.Decal, sampling,
+                SKMatrix.CreateTranslation(-shapeX, -shapeY));
+            using var padded = silhouette.ToRawShader(SKShaderTileMode.Decal, SKShaderTileMode.Decal, sampling,
                 SKMatrix.CreateTranslation(padding, padding));
-            if (original is null || padded is null) return null;
+            if (original is null || shape is null || padded is null) return null;
             SKImage? coverage = null;
             try
             {
@@ -157,7 +180,7 @@ public sealed partial class SkiaRenderer
                     coverage = next;
                 }
                 using var relief = coverage?.ToShader(SKShaderTileMode.Decal, SKShaderTileMode.Decal, sampling,
-                    SKMatrix.CreateTranslation(-padding, -padding));
+                    SKMatrix.CreateTranslation(-padding - shapeX, -padding - shapeY));
                 if (relief is null) return null;
                 using var tile = MakeTile();
                 if (texture is { Depth: > 0, Png: not null } && tile is null) return null;
@@ -175,12 +198,15 @@ public sealed partial class SkiaRenderer
                     ["contour"] = (int)effect.Contour, ["hard"] = lighting.Technique == BevelTechnique.ChiselHard ? 1 : 0,
                     ["textureKind"] = texture is not { Depth: > 0 } ? 0 : texture.Png is not null ? 3 :
                         texture.Preset == TexturePreset.Weave ? 2 : 1,
+                    ["alignment"] = Alignment(), ["shapeOffset"] = new[] { (float)shapeX, (float)shapeY },
+                    ["premultiplied"] = image.AlphaType == SKAlphaType.Premul ? 1 : 0,
                     ["textureSettings"] = new[] { (float)(texture?.Scale ?? 1), (float)((texture?.Depth ?? 0) / 2) }
                 };
                 using var styled = lightShader.ToShader(uniforms, new SKRuntimeEffectChildren(lightShader)
-                    { ["source"] = original, ["relief"] = relief, ["tile"] = tile ?? original });
+                    { ["source"] = original, ["shape"] = shape, ["relief"] = relief, ["tile"] = tile ?? original });
                 using var result = CreateSpatialSurface(region.Width, region.Height);
                 if (styled is null || result is null) return null;
+                result.Canvas.Translate(-region.X, -region.Y);
                 DrawPointwiseShader(result.Canvas, styled);
                 return result.Snapshot();
             }
@@ -196,11 +222,13 @@ public sealed partial class SkiaRenderer
                 return shader;
             }
 
+            int Alignment() => effect.Alignment switch { StrokeAlignment.Inside => 0, StrokeAlignment.Outside => 1, _ => 2 };
+
             SKImage? Distance(SKShader input, bool vertical)
             {
                 using var shader = distance.ToShader(new SKRuntimeEffectUniforms(distance)
                 {
-                    ["radius"] = search, ["vertical"] = vertical ? 1 : 0, ["size"] = (float)effect.Size
+                    ["radius"] = search, ["vertical"] = vertical ? 1 : 0, ["size"] = (float)effect.Size, ["alignment"] = Alignment()
                 }, new SKRuntimeEffectChildren(distance) { ["inputImage"] = input, ["source"] = padded });
                 return RenderRelief(shader);
             }
@@ -208,8 +236,7 @@ public sealed partial class SkiaRenderer
             SKImage? RenderRelief(SKShader? shader)
             {
                 if (shader is null) return null;
-                using var surface = SKSurface.Create(context, true,
-                    new SKImageInfo(width, height, SKColorType.RgbaF16, SKAlphaType.Premul));
+                using var surface = AllocateSpatialSurface(new(width, height, SKColorType.RgbaF16, SKAlphaType.Premul));
                 if (surface is null) return null;
                 DrawPointwiseShader(surface.Canvas, shader);
                 return surface.Snapshot();
