@@ -271,7 +271,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     private void Draw(SKCanvas canvas, Layer layer, Area region, SKMatrix parent,
         Action<SKCanvas, Frame, SKPaint?>? drawLeaf = null, ColorSettings? precision = null,
-        Func<SKCanvas, Layer, Effect[], Area?, SKPaint, bool>? drawEffects = null)
+        Func<SKCanvas, Layer, Effect[], Area?, SKPaint, Effect?, bool>? drawEffects = null)
     {
         if (!layer.Visible || layer.Opacity == 0 || layer.Kind == LayerKind.Effect) return;
         using var timing = MeasureLayer(layer);
@@ -319,11 +319,14 @@ public sealed partial class SkiaRenderer : IRasterBackend
             {
                 var projected = SKMatrix.Concat(projection, world);
                 var projectedFill = layer.Kind == LayerKind.Fill ? FillBounds(region, projected) : (Area?)null;
-                if (PrepareLayer(layer, effects, precision, projectedFill) is not { } frame) return;
                 canvas.Save();
-                canvas.Concat(projected);
-                DrawStyled(frame);
-                canvas.Restore();
+                try
+                {
+                    canvas.Concat(projected);
+                    if (drawEffects?.Invoke(canvas, layer, effects, projectedFill, paint, glow) == true) return;
+                    if (PrepareLayer(layer, effects, precision, projectedFill, LayoutRotation(layer, canvas.TotalMatrix)) is { } frame) DrawStyled(frame);
+                }
+                finally { canvas.Restore(); }
                 return;
             }
             if (!projection.TryInvert(out var inverse)) return;
@@ -357,7 +360,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
         if (layer.Kind == LayerKind.Group)
         {
-            if (glow is null && !effects.Any(ProcessesPixels) && (layer.Mask is null || !layer.MaskEnabled) && !ActiveVectorMask(layer.VectorMask))
+            if (!layer.IsLayoutGroup && glow is null && !effects.Any(ProcessesPixels) && (layer.Mask is null || !layer.MaskEnabled) && !ActiveVectorMask(layer.VectorMask))
             {
                 using var group = Surface(region.Width, region.Height, precision);
                 using var groupCanvas = new SKCanvas(group);
@@ -376,11 +379,8 @@ public sealed partial class SkiaRenderer : IRasterBackend
         try
         {
             canvas.Concat(world);
-            // Preserve the CPU pipeline's resampling semantics for transformed effect results.
-            if (glow is null && drawEffects is not null && world == SKMatrix.CreateTranslation(world.TransX, world.TransY) &&
-                world.TransX == MathF.Truncate(world.TransX) && world.TransY == MathF.Truncate(world.TransY) &&
-                drawEffects(canvas, layer, effects, fillArea, paint)) return;
-            if (PrepareLayer(layer, effects, precision, fillArea) is { } evaluated) DrawStyled(evaluated);
+            if (drawEffects?.Invoke(canvas, layer, effects, fillArea, paint, glow) == true) return;
+            if (PrepareLayer(layer, effects, precision, fillArea, LayoutRotation(layer, canvas.TotalMatrix)) is { } evaluated) DrawStyled(evaluated);
         }
         finally { canvas.Restore(); }
     }
@@ -405,7 +405,16 @@ public sealed partial class SkiaRenderer : IRasterBackend
             using var groupCanvas = new SKCanvas(group);
             groupCanvas.Clear(SKColors.Transparent);
             groupCanvas.Translate(-region.X, -region.Y);
+            if (layer.IsLayoutGroup)
+            {
+                DrawLayoutBackground(groupCanvas, layer, world);
+                groupCanvas.Save();
+                using var clip = CreateLayoutPath(layer);
+                clip.Transform(world);
+                groupCanvas.ClipPath(clip);
+            }
             DrawTier(group, groupCanvas, layer.Children, region, world, precision);
+            if (layer.IsLayoutGroup) groupCanvas.Restore();
             groupCanvas.Flush();
             using var vectorCoverage = VectorCoverage(layer.VectorMask, region, world);
             var groupMask = layer.MaskEnabled ? layer.Mask : null;
@@ -461,7 +470,10 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return EnclosingPixels(inverse.MapRect(SKRect.Create(canvas.X, canvas.Y, canvas.Width, canvas.Height)));
     }
 
-    private Frame? PrepareLayer(Layer layer, Effect[] effects, ColorSettings? precision = null, Area? fillArea = null)
+    private static double? LayoutRotation(Layer layer, SKMatrix matrix) => layer.IsLayoutObject
+        ? Math.Atan2(matrix.SkewY, matrix.ScaleX) * 180 / Math.PI : null;
+
+    private Frame? PrepareLayer(Layer layer, Effect[] effects, ColorSettings? precision = null, Area? fillArea = null, double? layoutRotation = null)
     {
         Frame frame;
         if (layer.Kind == LayerKind.Path)
@@ -480,10 +492,13 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 LayerKind.Raster or LayerKind.Chop => raster?.Pixels,
                 LayerKind.Text => raster?.Pixels ?? TextRaster(layer),
                 LayerKind.Fill => FillSource(layer, fillArea?.Width ?? layer.Width, fillArea?.Height ?? layer.Height),
+                LayerKind.Rectangle when layer.IsLayoutObject => LayoutObjectRaster(layer, layoutRotation),
                 _ => vectors.GetValue(layer, Rasterize)
             };
             if (source is null) return null;
-            frame = new(precision is null ? source : PixelBuffer.Convert(source, precision), fillArea?.X ?? raster?.X ?? layer.RasterX, fillArea?.Y ?? raster?.Y ?? layer.RasterY);
+            int pad = LayoutPadding(layer);
+            frame = new(precision is null ? source : PixelBuffer.Convert(source, precision),
+                (fillArea?.X ?? raster?.X ?? layer.RasterX) - pad, (fillArea?.Y ?? raster?.Y ?? layer.RasterY) - pad);
         }
         if (layer.MaskEnabled && layer.Mask is { } mask) frame = MaskedRaster(frame, mask);
         using var coverage = VectorCoverage(layer.VectorMask, new(frame.X, frame.Y, frame.Pixels.Width, frame.Pixels.Height), SKMatrix.Identity);
@@ -698,6 +713,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     private static Pixels Rasterize(Layer layer)
     {
+        if (layer.IsLayoutObject) return RasterizeLayoutObject(layer);
         using var paint = new SKPaint { Color = new SKColor(Format.Color(layer.Color)), IsAntialias = true };
         if (layer.Kind == LayerKind.Text)
         {
@@ -740,6 +756,11 @@ public sealed partial class SkiaRenderer : IRasterBackend
         shapeCanvas.Clear(SKColors.Transparent);
         var bounds = SKRect.Create(layer.Width, layer.Height);
         if (layer.Kind == LayerKind.Ellipse) shapeCanvas.DrawOval(bounds, paint);
+        else if (layer.CornerRadius > 0)
+        {
+            float radius = (float)Math.Min(layer.CornerRadius, Math.Min(layer.Width, layer.Height) / 2d);
+            shapeCanvas.DrawRoundRect(bounds, radius, radius, paint);
+        }
         else shapeCanvas.DrawRect(bounds, paint);
         shapeCanvas.Flush();
         return Unpremultiply(shape);
@@ -1187,25 +1208,38 @@ public sealed partial class SkiaRenderer : IRasterBackend
     public AlphaMask PaintMask(Document doc, Layer layer, StrokeArgs stroke)
     {
         var mask = layer.Mask!;
-        var bytes = new byte[mask.Alpha.Length * 4];
-        for (int i = 0; i < mask.Alpha.Length; i++)
+        if (stroke.Erase) stroke = stroke with { Color = "#FF000000", Erase = false };
+        var (area, coverage) = StrokeCoverage(doc, layer, stroke, mask.Width, mask.Height, mask.X, mask.Y,
+            eightBit: true, includeTargetEffects: false);
+        var color = PixelValue.FromArgb(Format.Color(stroke.Color));
+        double opacity = stroke.Opacity * color.A;
+        if (area.Width == 0 || area.Height == 0 || opacity == 0) return mask;
+        byte[]? alpha = null;
+        for (int y = 0; y < area.Height; y++)
+        for (int x = 0; x < area.Width; x++)
         {
-            int p = i * 4;
-            bytes[p] = bytes[p + 1] = bytes[p + 2] = mask.Alpha[i];
-            bytes[p + 3] = 255;
+            double amount = opacity * coverage[y * area.Width + x] / 255;
+            if (amount == 0) continue;
+            int index = (area.Y + y) * mask.Width + area.X + x;
+            double previous = mask.Alpha[index] / 255d;
+            var pixel = (color with { A = amount }).Over(new(previous, previous, previous, 1));
+            byte next = (byte)((54 * Byte(pixel.R) + 183 * Byte(pixel.G) + 19 * Byte(pixel.B) + 128) / 256);
+            if (next == mask.Alpha[index]) continue;
+            (alpha ??= (byte[])mask.Alpha.Clone())[index] = next;
         }
-        var painted = Stroke(doc, layer with { Pixels = new(mask.Width, mask.Height, bytes), RasterX = mask.X, RasterY = mask.Y, PixelShifts = [] },
-            stroke.Erase ? stroke with { Color = "#FF000000", Erase = false } : stroke, mask: true);
-        var alpha = new byte[mask.Alpha.Length];
-        for (int i = 0; i < alpha.Length; i++)
-        {
-            int p = i * 4;
-            alpha[i] = (byte)((54 * painted.Rgba[p] + 183 * painted.Rgba[p + 1] + 19 * painted.Rgba[p + 2] + 128) / 256);
-        }
-        return mask with { Alpha = alpha };
+        Diagnostics?.Count("CPU mask brush region pixels", (long)area.Width * area.Height);
+        if (alpha is null) return mask;
+        var painted = mask with { Alpha = alpha };
+        maskDirtyAreas.Add(painted, new(new(mask), area));
+        return painted;
     }
 
-    private readonly ConditionalWeakTable<Layer, RasterEdit> resolved = new();
+    private sealed class ResolvedRasterEntry
+    {
+        public RasterEdit? Raster;
+        public int X, Y;
+    }
+    private readonly ConditionalWeakTable<PixelShift[], ConditionalWeakTable<Pixels, ResolvedRasterEntry>> resolved = new();
     private readonly Dictionary<(string Color, int Width, int Height), WeakReference<Pixels>> fills = new();
 
     private Pixels FillSource(Layer layer, int width, int height)
@@ -1248,12 +1282,17 @@ public sealed partial class SkiaRenderer : IRasterBackend
     {
         if (layer.Pixels is not { } source) return null;
         if (layer.PixelShifts.Length == 0) return new(source, layer.RasterX, layer.RasterY);
-        return resolved.GetValue(layer, _ =>
+        var entry = resolved.GetOrCreateValue(layer.PixelShifts).GetOrCreateValue(source);
+        lock (entry)
         {
+            if (entry.Raster is { } cached && entry.X == layer.RasterX && entry.Y == layer.RasterY)
+                return cached;
             var edited = new RasterEdit(source, layer.RasterX, layer.RasterY);
             foreach (var shift in layer.PixelShifts) edited = ApplyShift(edited, shift);
-            return edited;
-        });
+            entry.X = layer.RasterX;
+            entry.Y = layer.RasterY;
+            return entry.Raster = edited;
+        }
     }
 
     public RasterEdit PaintArea(Document doc, Layer layer, Area bounds, Func<int, int, bool> contains, uint color) =>
@@ -1307,7 +1346,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return ApplyShift(raster, edit) with { Shift = edit };
     }
 
-    public PixelSelection? BucketRegion(Document doc, Layer layer, BucketArgs options, bool clipToSelection = true)
+    public PixelSelection? BucketRegion(Document doc, Layer layer, BucketArgs options, bool clipToSelection = true, bool sealMatchingEdges = false)
     {
         if (!double.IsFinite(options.Point.X) || !double.IsFinite(options.Point.Y) ||
             options.Point.X < 0 || options.Point.Y < 0 || options.Point.X >= doc.Width || options.Point.Y >= doc.Height) return null;
@@ -1340,16 +1379,40 @@ public sealed partial class SkiaRenderer : IRasterBackend
         var seed = ColorAt(x, y);
         var states = new byte[width * height];
         var pending = new Queue<int>();
+        uint ink = sealMatchingEdges ? Format.Color(options.Color) : 0;
+        var fringe = (seed >> 24) == 0 && (ink >> 24) == 255 ? new Queue<int>() : null;
+        bool Inside(int px, int py) => px >= 0 && py >= 0 && px < width && py < height;
+        bool Allowed(int px, int py) => !clipToSelection || doc.Selection is null || doc.Selected(px, py);
+
+        // A transparent seed has no meaningful RGB. The initial flood still defines connectivity.
+        // Seal only the matching, nondecreasing-coverage fringe, so the fill cannot reach outside transparency.
+        static bool MatchesInk(byte channel, byte fill, uint alpha) => Math.Abs(channel - fill) * alpha <= 255;
+
+        void SealEdge(int px, int py, uint color, uint priorAlpha)
+        {
+            uint alpha = color >> 24;
+            if (fringe is null || alpha == 0 || alpha == 255 || alpha < priorAlpha ||
+                !MatchesInk((byte)color, (byte)(ink >> 16), alpha) ||
+                !MatchesInk((byte)(color >> 8), (byte)(ink >> 8), alpha) ||
+                !MatchesInk((byte)(color >> 16), (byte)ink, alpha)) return;
+            states[py * width + px] = 3;
+            fringe.Enqueue(py * width + px);
+        }
+
         void Add(int px, int py)
         {
-            if (px < 0 || py < 0 || px >= width || py >= height) return;
+            if (!Inside(px, py)) return;
             int i = py * width + px;
             if (states[i] != 0) return;
             states[i] = 2;
-            if (clipToSelection && doc.Selection is not null && !doc.Selected(px, py)) return;
+            if (!Allowed(px, py)) return;
             uint color = ColorAt(px, py);
             for (int shift = 0; shift < 32; shift += 8)
-                if (Math.Abs((byte)(color >> shift) - (byte)(seed >> shift)) > options.Tolerance) return;
+            {
+                if (Math.Abs((byte)(color >> shift) - (byte)(seed >> shift)) <= options.Tolerance) continue;
+                SealEdge(px, py, color, 0);
+                return;
+            }
             states[i] = 1;
             pending.Enqueue(i);
         }
@@ -1359,7 +1422,22 @@ public sealed partial class SkiaRenderer : IRasterBackend
             int px = i % width, py = i / width;
             Add(px - 1, py); Add(px + 1, py); Add(px, py - 1); Add(px, py + 1);
         }
-        var (bounds, mask) = PixelSelection.Create(width, height, (px, py) => states[py * width + px] == 1);
+        if (fringe is not null)
+        {
+            while (fringe.TryDequeue(out var edge))
+            {
+                int px = edge % width, py = edge / width;
+                uint alpha = ColorAt(px, py) >> 24;
+                Extend(px - 1, py, alpha); Extend(px + 1, py, alpha);
+                Extend(px, py - 1, alpha); Extend(px, py + 1, alpha);
+            }
+        }
+        void Extend(int px, int py, uint alpha)
+        {
+            if (!Inside(px, py) || !Allowed(px, py) || states[py * width + px] is 1 or 3) return;
+            SealEdge(px, py, ColorAt(px, py), alpha);
+        }
+        var (bounds, mask) = PixelSelection.Create(width, height, (px, py) => states[py * width + px] is 1 or 3);
         return mask ?? (bounds is { } area ? new PixelSelection(area, Enumerable.Repeat((byte)1, area.Width * area.Height).ToArray()) : null);
     }
 
@@ -1470,7 +1548,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         var layer = doc.AllLayers().FirstOrDefault(item => item.Id == floating.LayerId);
         if (layer is null) return committed;
         var original = committed with { Selection = floating.Source, SelectionMask = floating.Mask };
-        var moved = MoveSelection(original, layer, floating.Source, floating.X, floating.Y);
+        var moved = CommitCachedMove(original, layer, floating) ?? MoveSelection(original, layer, floating.Source, floating.X, floating.Y);
         return moved is null ? committed : committed.ReplaceLayer(layer.Id, moved);
     }
 
@@ -1561,6 +1639,11 @@ public sealed partial class SkiaRenderer : IRasterBackend
         if (localBefore.IsEmpty) return null;
         var area = EnclosingPixels(new SKRect(Math.Min(localBefore.Left, localAfter.Left), Math.Min(localBefore.Top, localAfter.Top),
             Math.Max(localBefore.Right, localAfter.Right), Math.Max(localBefore.Bottom, localAfter.Bottom)));
+        if (doc.Color == PixelBuffer.Rgba8 && source.Native is null && doc.SelectionMask is null &&
+            doc.Selection == selection && IntegerTranslation(world) &&
+            before.Contains(world.MapRect(SKRect.Create(raster.X, raster.Y, source.Width, source.Height))))
+            return TransformWholeRgbaRaster(raster, area, reverse, world.TransX, world.TransY);
+
         var buffer = new PixelBuffer(area.Width, area.Height, doc.Color);
         int SourceIndex(int x, int y) => x >= raster.X && y >= raster.Y &&
             x - raster.X < source.Width && y - raster.Y < source.Height
@@ -1665,18 +1748,90 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return new(buffer.Finish(), left, top);
     }
 
-    public Pixels Stroke(Document doc, Layer layer, StrokeArgs stroke) => Stroke(doc, layer, stroke, mask: false);
+    public Pixels Stroke(Document doc, Layer layer, StrokeArgs stroke) =>
+        PaintStroke(doc, layer, stroke, grow: false).Pixels;
 
-    private Pixels Stroke(Document doc, Layer layer, StrokeArgs stroke, bool mask)
+    public RasterEdit StrokeRaster(Document doc, Layer layer, StrokeArgs stroke) =>
+        PaintStroke(doc, layer, stroke, grow: !stroke.Erase && stroke.Tone == TonalStroke.None);
+
+    private RasterEdit PaintStroke(Document doc, Layer layer, StrokeArgs stroke, bool grow)
     {
         var raster = ResolveRaster(layer);
-        int width = raster?.Pixels.Width ?? layer.Width;
-        int height = raster?.Pixels.Height ?? layer.Height;
-        var settings = mask ? PixelBuffer.Rgba8 : doc.Color;
+        int sourceWidth = raster?.Pixels.Width ?? layer.Width, sourceHeight = raster?.Pixels.Height ?? layer.Height;
+        int sourceX = raster?.X ?? layer.RasterX, sourceY = raster?.Y ?? layer.RasterY;
+        var bounds = new Area(sourceX, sourceY, sourceWidth, sourceHeight);
+        if (grow && (FindMatrix(doc.Layers, layer.Id, SKMatrix.Identity, SKMatrix.Identity, true) ?? SKMatrix.Identity)
+            .TryInvert(out var inverse))
+        {
+            float radius = (float)(stroke.Size / 2 + (stroke.Pencil ? .5 : 0));
+            var touched = new SKRect((float)stroke.Points.Min(point => point.X) - radius,
+                (float)stroke.Points.Min(point => point.Y) - radius, (float)stroke.Points.Max(point => point.X) + radius,
+                (float)stroke.Points.Max(point => point.Y) + radius);
+            var selection = doc.Selection ?? new Area(0, 0, doc.Width, doc.Height);
+            if (touched.IntersectsWith(SKRect.Create(selection.X, selection.Y, selection.Width, selection.Height)))
+            {
+                touched.Intersect(SKRect.Create(selection.X, selection.Y, selection.Width, selection.Height));
+                var local = inverse.MapRect(touched);
+                bounds = EnclosingPixels(SKRect.Union(SKRect.Create(bounds.X, bounds.Y, bounds.Width, bounds.Height), local));
+            }
+        }
+
+        int width = bounds.Width, height = bounds.Height;
+        var settings = doc.Color;
         var buffer = new PixelBuffer(width, height, settings);
-        if (raster?.Pixels is { } source) buffer.Copy(source, 0, 0, width * height);
-        var world = FindMatrix(doc.Layers, layer.Id, SKMatrix.Identity, SKMatrix.Identity, !mask) ?? SKMatrix.Identity;
-        world = SKMatrix.Concat(world, SKMatrix.CreateTranslation(raster?.X ?? layer.RasterX, raster?.Y ?? layer.RasterY));
+        if (raster?.Pixels is { } source)
+        {
+            if (width == sourceWidth && height == sourceHeight && bounds.X == sourceX && bounds.Y == sourceY)
+                buffer.Copy(source, 0, 0, width * height);
+            else
+                for (int row = 0; row < sourceHeight; row++)
+                    buffer.Copy(source, row * sourceWidth, (sourceY + row - bounds.Y) * width + sourceX - bounds.X, sourceWidth);
+        }
+        bool eightBit = settings.Depth == ChannelDepth.Bit8;
+        var (area, coverage) = StrokeCoverage(doc, layer, stroke, width, height, bounds.X, bounds.Y, eightBit, includeTargetEffects: true);
+        int firstX = area.X, firstY = area.Y, lastX = firstX + area.Width, lastY = firstY + area.Height, stride = area.Width;
+        uint color = Format.Color(stroke.Color);
+        double opacity = stroke.Opacity * (stroke.Erase || stroke.Tone != TonalStroke.None ? 1 : (color >> 24) / 255.0);
+        var painted = buffer.Finish();
+        var tonalRows = painted.Native is null && stroke.Tone != TonalStroke.None ? new byte[256][] : null;
+        for (int y = firstY; y < lastY; y++)
+        for (int x = firstX; x < lastX; x++)
+        {
+            double alpha = opacity * coverage[(y - firstY) * stride + x - firstX] / (eightBit ? 255 : 1);
+            if (alpha == 0) continue;
+            int i = y * width + x;
+            if (tonalRows is not null)
+            {
+                int pixel = i * 4;
+                if (painted.Rgba[pixel + 3] == 0) continue;
+                int coverageByte = (int)coverage[(y - firstY) * stride + x - firstX];
+                var row = tonalRows[coverageByte] ??= ToneLookup(alpha, stroke.Tone == TonalStroke.Dodge);
+                painted.Rgba[pixel] = row[painted.Rgba[pixel]];
+                painted.Rgba[pixel + 1] = row[painted.Rgba[pixel + 1]];
+                painted.Rgba[pixel + 2] = row[painted.Rgba[pixel + 2]];
+                continue;
+            }
+            var backdrop = buffer.Get(i);
+            var foreground = PixelValue.FromArgb(color) with { A = alpha };
+            if (stroke.Erase) buffer.CopyWithAlpha(buffer.Finish(), i, i, backdrop.A * (1 - alpha));
+            else if (stroke.Tone != TonalStroke.None)
+            {
+                bool dodge = stroke.Tone == TonalStroke.Dodge;
+                if (backdrop.A > 0) buffer.Set(i, new(ToneChannel(backdrop.R, alpha, dodge),
+                    ToneChannel(backdrop.G, alpha, dodge), ToneChannel(backdrop.B, alpha, dodge), backdrop.A));
+            }
+            else buffer.Set(i, foreground.Over(backdrop));
+        }
+        if (raster?.Pixels is { } prior && bounds.X == sourceX && bounds.Y == sourceY && width == sourceWidth && height == sourceHeight)
+            strokeDirtyAreas.Add(painted, new(new(prior), new(firstX + sourceX, firstY + sourceY, area.Width, area.Height)));
+        return new(buffer.Finish(), bounds.X, bounds.Y);
+    }
+
+    private static (Area Bounds, float[] Coverage) StrokeCoverage(Document doc, Layer layer, StrokeArgs stroke,
+        int width, int height, int originX, int originY, bool eightBit, bool includeTargetEffects)
+    {
+        var world = FindMatrix(doc.Layers, layer.Id, SKMatrix.Identity, SKMatrix.Identity, includeTargetEffects) ?? SKMatrix.Identity;
+        world = SKMatrix.Concat(world, SKMatrix.CreateTranslation(originX, originY));
         if (!world.TryInvert(out var inverse)) throw new InvalidDataException("Layer transform cannot be inverted.");
         double radius = stroke.Size / 2;
         double radiusSquared = radius * radius;
@@ -1684,8 +1839,6 @@ public sealed partial class SkiaRenderer : IRasterBackend
         double solidRadius = Math.Max(0, radius - feather);
         double solidSquared = solidRadius * solidRadius;
         bool affine = world.Persp0 == 0 && world.Persp1 == 0 && world.Persp2 == 1;
-        uint color = Format.Color(stroke.Color);
-        double opacity = stroke.Opacity * (stroke.Erase || stroke.Tone != TonalStroke.None ? 1 : (color >> 24) / 255.0);
         var selection = doc.Selection ?? new Area(0, 0, doc.Width, doc.Height);
 
         var corners = inverse.MapRect(new SKRect(
@@ -1696,7 +1849,6 @@ public sealed partial class SkiaRenderer : IRasterBackend
         int lastX = (int)Math.Clamp(Math.Ceiling(corners.Right), firstX, width);
         int lastY = (int)Math.Clamp(Math.Ceiling(corners.Bottom), firstY, height);
         int stride = lastX - firstX;
-        bool eightBit = settings.Depth == ChannelDepth.Bit8;
         var coverage = new float[stride * (lastY - firstY)];
 
         void Stamp(PointD point)
@@ -1747,37 +1899,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
             previous = point;
         }
         if (remaining < spacing) Stamp(previous);
-        var painted = buffer.Finish();
-        var tonalRows = painted.Native is null && stroke.Tone != TonalStroke.None ? new byte[256][] : null;
-        for (int y = firstY; y < lastY; y++)
-        for (int x = firstX; x < lastX; x++)
-        {
-            double alpha = opacity * coverage[(y - firstY) * stride + x - firstX] / (eightBit ? 255 : 1);
-            if (alpha == 0) continue;
-            int i = y * width + x;
-            if (tonalRows is not null)
-            {
-                int pixel = i * 4;
-                if (painted.Rgba[pixel + 3] == 0) continue;
-                int coverageByte = (int)coverage[(y - firstY) * stride + x - firstX];
-                var row = tonalRows[coverageByte] ??= ToneLookup(alpha, stroke.Tone == TonalStroke.Dodge);
-                painted.Rgba[pixel] = row[painted.Rgba[pixel]];
-                painted.Rgba[pixel + 1] = row[painted.Rgba[pixel + 1]];
-                painted.Rgba[pixel + 2] = row[painted.Rgba[pixel + 2]];
-                continue;
-            }
-            var backdrop = buffer.Get(i);
-            var foreground = PixelValue.FromArgb(color) with { A = alpha };
-            if (stroke.Erase) buffer.CopyWithAlpha(buffer.Finish(), i, i, backdrop.A * (1 - alpha));
-            else if (stroke.Tone != TonalStroke.None)
-            {
-                bool dodge = stroke.Tone == TonalStroke.Dodge;
-                if (backdrop.A > 0) buffer.Set(i, new(ToneChannel(backdrop.R, alpha, dodge),
-                    ToneChannel(backdrop.G, alpha, dodge), ToneChannel(backdrop.B, alpha, dodge), backdrop.A));
-            }
-            else buffer.Set(i, foreground.Over(backdrop));
-        }
-        return buffer.Finish();
+        return (new(firstX, firstY, stride, lastY - firstY), coverage);
     }
 
     private static byte[] ToneLookup(double amount, bool dodge)

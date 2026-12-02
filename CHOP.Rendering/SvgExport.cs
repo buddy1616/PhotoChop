@@ -12,6 +12,7 @@ public sealed partial class SkiaRenderer
     {
         ImageExportFormat.Png => EncodePng(Composite(document), document.PixelsPerInch),
         ImageExportFormat.Jpeg => EncodeImage(document, SKEncodedImageFormat.Jpeg),
+        ImageExportFormat.AnimatedWebP => EncodeAnimatedWebP(document),
         ImageExportFormat.WebP => EncodeImage(document, SKEncodedImageFormat.Webp),
         ImageExportFormat.Svg => EncodeSvg(document),
         ImageExportFormat.Ico => EncodeIco(document),
@@ -94,6 +95,7 @@ public sealed partial class SkiaRenderer
                         xml.WriteStartElement("rect", ns);
                         Attribute("width", Number(layer.Kind == LayerKind.Fill ? document.Width : layer.Width));
                         Attribute("height", Number(layer.Kind == LayerKind.Fill ? document.Height : layer.Height));
+                        if (layer.CornerRadius > 0) Attribute("rx", Number(Math.Min(layer.CornerRadius, Math.Min(layer.Width, layer.Height) / 2d)));
                         Paint("fill", layer.Color);
                         xml.WriteEndElement();
                         break;
@@ -172,7 +174,7 @@ public sealed partial class SkiaRenderer
     private static bool Supported(Layer layer)
     {
         if (!layer.Visible || layer.Opacity == 0) return true;
-        if (layer.FillOpacity != 1 || layer.Kind == LayerKind.Effect || layer.Clipped || ActiveVectorMask(layer.VectorMask) || (layer.Mask is not null && layer.MaskEnabled) ||
+        if (layer.Layout is not null || layer.FillOpacity != 1 || layer.Kind == LayerKind.Effect || layer.Clipped || ActiveVectorMask(layer.VectorMask) || (layer.Mask is not null && layer.MaskEnabled) ||
             (layer.TransformsEnabled ? CommandEngine.EffectiveBlend(layer) : layer.Blend) != Blend.Normal)
             return false;
         var matrix = ExportMatrix(layer);

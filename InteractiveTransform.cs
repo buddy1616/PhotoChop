@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using Chop.Core;
 using Chop.Rendering;
 
@@ -10,7 +11,7 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
-    private sealed class TransformInteraction(Session session, string id, SpatialKind kind, Area source)
+    private sealed class TransformInteraction(Session session, string id, SpatialKind kind, Area source, bool layoutGroup, bool puppetTransform)
     {
         public Session Session { get; } = session;
         public string Id { get; } = id;
@@ -25,20 +26,32 @@ public partial class MainWindow
         public bool Live { get; set; } = kind != SpatialKind.Skew;
         public bool Changed { get; set; }
         public Point Press { get; set; }
+        public Point StartOrigin { get; set; }
         public Point[]? Start { get; set; }
         public int Handle { get; set; }
         public int Axis { get; set; }
+        public bool LayoutGroup { get; } = layoutGroup;
+        public bool PreserveGroup { get; } = layoutGroup || puppetTransform;
+        public bool PreparingImage { get; set; }
+        public bool RenderingPreview { get; set; }
+        public Command Command => Chop.Core.Command.Of(PreserveGroup ? "layer.warp" : "layer.warpPixels", Args, Id);
         public long LastPreview { get; set; }
+        public EditorCanvas.TransformImage? Image { get; set; }
         public Point Center => new(Corners.Average(p => p.X), Corners.Average(p => p.Y));
         public WarpArgs Args => new(Kind, Source, Corners.Select(p => new PointD(p.X, p.Y)).ToArray());
     }
 
     private TransformInteraction? interactiveTransform;
+    private bool committingTransform;
 
     private void BeginTransform(SpatialKind kind)
     {
+        StopTimeline();
+        SnapTimelineToKey();
         if (active?.Engine.Current is not { } doc || ActiveLayer() is not { } layer) return;
-        var selection = layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text ? null : doc.Selection;
+        if (layer.PuppetPart is not null && kind == SpatialKind.Skew) { Say("Puppet joints support affine transforms."); return; }
+        if (layer.IsLayoutObject || layer.IsLayoutGroup && kind == SpatialKind.Skew) { EditLayout(layer); return; }
+        var selection = layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text || layer.IsLayoutGroup || layer.Puppet is not null || layer.PuppetPart is not null ? null : doc.Selection;
         if (layer.Kind is LayerKind.Effect or LayerKind.Fill || !Editable(doc, layer.Id) || (selection is not null && layer.Kind != LayerKind.Raster))
         {
             Say("Select an unlocked raster layer to transform selected pixels.");
@@ -47,9 +60,19 @@ public partial class MainWindow
         CancelTransform();
         CancelGesture();
         Area source = new(0, 0, doc.Width, doc.Height);
-        if (!Guard(() => source = selection ?? SkiaRenderer.BoundedTextBounds(doc, layer) ?? renderer.VisibleLayerBounds(doc, layer.Id) ??
+        if (!Guard(() => source = selection ?? SkiaRenderer.BoundedTextBounds(doc, layer) ?? ((layer.Kind == LayerKind.Raster || layer.IsLayoutGroup) && SkiaRenderer.MoveBounds(doc, layer) is { } fast && fast.Width >= 1 && fast.Height >= 1
+                ? new Area((int)Math.Floor(fast.Left), (int)Math.Floor(fast.Top), (int)Math.Ceiling(fast.Width), (int)Math.Ceiling(fast.Height))
+                : renderer.VisibleLayerBounds(doc, layer.Id)) ??
             (layer.Kind == LayerKind.Path ? PathControlBounds(doc, layer) : null) ?? source)) return;
-        interactiveTransform = new(active, layer.Id, kind, source);
+        var state = interactiveTransform = new(active, layer.Id, kind, source, layer.IsLayoutGroup, layer.Puppet is not null || layer.PuppetPart is not null);
+        if (layer.PuppetPart is { } joint && SkiaRenderer.WorldMatrix(doc.Layers, layer.Id, SkiaSharp.SKMatrix.Identity) is { } world)
+        {
+            var pivot = (joint.Binding ?? Projective.Identity).Inverse().Map(joint.Pivot.X, joint.Pivot.Y);
+            var position = world.MapPoint((float)pivot.X, (float)pivot.Y);
+            state.Origin = new(position.X, position.Y);
+        }
+        if (kind != SpatialKind.Skew && !state.PreserveGroup && doc.Floating is null)
+            _ = PrepareTransformImage(state, doc, layer);
         ShowTransformBox();
         RefreshTools();
         canvas.Focus();
@@ -68,48 +91,138 @@ public partial class MainWindow
     private void TransformOptions(TransformInteraction state)
     {
         OptionLabel(state.Kind switch { SpatialKind.FreeTransform => "Free Transform", _ => state.Kind.ToString() });
-        if (state.Kind == SpatialKind.Skew)
+        var live = new CheckBox { Content = "Live preview", IsChecked = state.Live, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 8, 0) };
+        live.Click += (_, _) =>
         {
-            var live = new CheckBox { Content = "Live preview", IsChecked = state.Live, VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(10, 0, 8, 0) };
-            live.Click += (_, _) =>
+            state.Live = live.IsChecked == true;
+            if (state.Live) PreviewTransform(force: true);
+            else
             {
-                state.Live = live.IsChecked == true;
-                PreviewTransform(force: true);
-            };
-            ToolOptions.Children.Add(live);
-        }
+                state.Session.View.TransformedPreview = null;
+                preview = null;
+                UpdateCanvas();
+            }
+        };
+        ToolOptions.Children.Add(live);
         ToolOptions.Children.Add(Button("Apply", ApplyTransform, "Apply transform (Enter)"));
         ToolOptions.Children.Add(Button("Cancel", CancelTransform, "Cancel transform (Esc)"));
     }
 
+    private async Task PrepareTransformImage(TransformInteraction state, Document doc, Layer layer)
+    {
+        state.PreparingImage = true;
+        try
+        {
+            var accelerator = preferences.ExperimentalGpu && !state.Session.CpuPreview ? gpu : null;
+            var image = await Task.Run(() =>
+            {
+                using var timing = renderer.Diagnostics?.Measure("Interactive transform preview preparation");
+                var source = doc.Selection is null ? doc with { Selection = state.Source } : doc;
+                if (renderer.PrepareFloatingMove(source, layer.Id, backdrop => accelerator?.TryComposite(renderer, backdrop).Pixels) is { } floating)
+                    return new EditorCanvas.TransformImage(EditorCanvas.Bitmap(floating.Content),
+                        new Matrix(1, 0, 0, 1, floating.Source.X, floating.Source.Y), EditorCanvas.Bitmap(floating.Background));
+                return null;
+            });
+            state.Image = image;
+        }
+        catch (Exception error) when (error is InvalidDataException or InvalidOperationException or OverflowException)
+        { Debug.WriteLine(error.Message); }
+        finally
+        {
+            state.PreparingImage = false;
+            if (ReferenceEquals(interactiveTransform, state)) PreviewTransform(force: true);
+        }
+    }
+
+    private async Task PreviewCompositeTransform(TransformInteraction state)
+    {
+        if (!state.Live || state.RenderingPreview || state.PreparingImage || !state.Changed ||
+            state.Session.Engine.Current is not { } snapshot) return;
+
+        state.RenderingPreview = true;
+        try
+        {
+            while (state.Live && ReferenceEquals(interactiveTransform, state) && ReferenceEquals(active, state.Session) &&
+                ReferenceEquals(snapshot, state.Session.Engine.Current))
+            {
+                var corners = state.Corners;
+                var command = state.Command;
+                var next = await Task.Run(() => state.Session.Engine.Preview(snapshot, command));
+                if (!state.Live || !ReferenceEquals(interactiveTransform, state) || !ReferenceEquals(active, state.Session) ||
+                    !ReferenceEquals(snapshot, state.Session.Engine.Current)) return;
+                preview = next;
+                UpdateCanvas();
+                if (ReferenceEquals(corners, state.Corners)) return;
+            }
+        }
+        catch (Exception error) when (error is InvalidDataException or InvalidOperationException or OverflowException)
+        { Say(error.Message); }
+        finally { state.RenderingPreview = false; }
+    }
+
     private void PreviewTransform(bool force)
     {
-        if (interactiveTransform is not { } state) return;
+        if (interactiveTransform is not { Live: true } state) return;
+        if (state.Kind != SpatialKind.Skew)
+        {
+            if (state.Image is { } ghost && state.Changed)
+            {
+                var matrix = Projective.FromQuad(state.Args.Source, state.Args.Corners);
+                if (Math.Abs(matrix.G) + Math.Abs(matrix.H) < 1e-8)
+                {
+                    var placement = ghost.Placement;
+                    placement.Append(new Matrix(matrix.A, matrix.D, matrix.B, matrix.E, matrix.C, matrix.F));
+                    state.Session.View.TransformedPreview = ghost with { Placement = placement };
+                }
+            }
+            else if (state.Image is null) _ = PreviewCompositeTransform(state);
+            state.Session.View.InvalidateVisual();
+            return;
+        }
         if (!force && Stopwatch.GetElapsedTime(state.LastPreview).TotalMilliseconds < 70) return;
         state.LastPreview = Stopwatch.GetTimestamp();
         preview = null;
         if (state.Live && state.Changed)
         {
-            try { preview = state.Session.Engine.Preview(Command.Of("layer.warp", state.Args, state.Id)); }
+            try { preview = state.Session.Engine.Preview(state.Command); }
             catch (InvalidDataException e) { Say(e.Message); }
         }
         UpdateCanvas();
     }
 
-    private void ApplyTransform()
+    private async void ApplyTransform()
     {
-        if (interactiveTransform is not { } state) return;
+        if (interactiveTransform is not { } state || committingTransform) return;
         var args = state.Args;
         if (state.Changed && !Guard(() => Projective.FromQuad(args.Source, args.Corners))) return;
-        CancelTransform();
-        if (state.Changed) Run("layer.warp", args, state.Id);
+        if (!state.Changed) { CancelTransform(); return; }
+
+        CancelTransform(keepImage: true, render: false);
+        committingTransform = true;
+        try
+        {
+            using var timing = renderer.Diagnostics?.Measure("Interactive transform commit");
+            await state.Session.Engine.ExecuteTransformAsync(state.Command);
+            state.Session.KeepMoveFrame = true;
+            if (ReferenceEquals(active, state.Session)) Refresh();
+        }
+        catch (Exception error) when (error is InvalidDataException or InvalidOperationException or OverflowException)
+        {
+            state.Session.View.TransformedPreview = null;
+            state.Session.View.InvalidateVisual();
+            Say(error.Message);
+        }
+        finally { committingTransform = false; }
     }
 
-    private void CancelTransform()
+    private void CancelTransform() => CancelTransform(keepImage: false, render: true);
+
+    private void CancelTransform(bool keepImage, bool render)
     {
         if (interactiveTransform is not { } state) return;
         interactiveTransform = null;
+        if (!keepImage) state.Session.View.TransformedPreview = null;
         state.Session.View.TransformBox = null;
         state.Session.View.TransformOrigin = null;
         state.Session.View.Cursor = ToolCursor(tool);
@@ -117,7 +230,7 @@ public partial class MainWindow
         if (state.Session.View.IsMouseCaptured) state.Session.View.ReleaseMouseCapture();
         preview = null;
         RefreshTools();
-        UpdateCanvas();
+        if (render) UpdateCanvas();
     }
 
     private static int TransformHit(TransformInteraction state, Point p)
@@ -132,7 +245,7 @@ public partial class MainWindow
                 for (int i = 0; i < 4; i++) if (Distance(Middle(state.Corners[i], state.Corners[(i + 1) % 4])) <= 9) return 4 + i;
             }
         }
-        if (state.Kind != SpatialKind.Skew && !InsideBox(state.Corners, p))
+        if (state.Kind is not (SpatialKind.Skew or SpatialKind.Scale) && !InsideBox(state.Corners, p))
         {
             for (int i = 0; i < 4; i++)
             {
@@ -144,7 +257,7 @@ public partial class MainWindow
                     Vector.Multiply(fromCorner, state.Corners[(i + 3) % 4] - corner) < 0) return 8;
             }
         }
-        return -1;
+        return state.Kind == SpatialKind.FreeTransform && InsideBox(state.Corners, p) ? 9 : -1;
     }
 
     private bool TransformMouseDown(Point point, MouseButton button)
@@ -161,6 +274,7 @@ public partial class MainWindow
         int hit = TransformHit(state, point);
         if (hit < 0) return true;
         state.Press = point;
+        state.StartOrigin = state.Origin;
         state.Start = state.Corners.ToArray();
         state.Handle = hit;
         state.Axis = 0;
@@ -174,21 +288,30 @@ public partial class MainWindow
         if (state.Start is not { } start)
         {
             int hit = TransformHit(state, point);
-            state.Session.View.Cursor = hit switch
+            state.Session.View.Cursor = ToolCursors.Scaled(hit switch
             {
-                < 0 => Cursors.Arrow, 8 => ToolCursors.Rotate,
+                < 0 => Cursors.Arrow, 8 => ToolCursors.Rotate, 9 => Cursors.SizeAll,
                 _ when state.Kind == SpatialKind.Skew => Cursors.SizeAll,
                 0 or 2 => Cursors.SizeNWSE, _ => Cursors.SizeNESW
-            };
+            });
             return true;
         }
 
         var delta = point - state.Press;
         Point[] result;
-        if (state.Handle == 8)
+        if (state.Handle == 9)
+        {
+            result = start.Select(corner => corner + delta).ToArray();
+        }
+        else if (state.Handle == 8)
         {
             double angle = Math.Atan2(point.Y - state.Origin.Y, point.X - state.Origin.X) -
                 Math.Atan2(state.Press.Y - state.Origin.Y, state.Press.X - state.Origin.X);
+            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+            {
+                double step = Math.PI / (ActiveLayer()?.IsLayoutObject == true ? 36 : 4);
+                angle = Math.Round(angle / step, MidpointRounding.AwayFromZero) * step;
+            }
             double c = Math.Cos(angle), s = Math.Sin(angle);
             result = start.Select(p =>
             {
@@ -227,6 +350,8 @@ public partial class MainWindow
             var next = initial + delta;
             double sx = Math.Clamp(Vector.Multiply(next, x) / Vector.Multiply(initial, x), .01, 100);
             double sy = Math.Clamp(Vector.Multiply(next, y) / Vector.Multiply(initial, y), .01, 100);
+            if (state.LayoutGroup || !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+                sx = sy = Math.Clamp(Vector.Multiply(next, initial) / initial.LengthSquared, .01, 100);
             result = start.Select(p => anchor + x * (Vector.Multiply(p - anchor, x) * sx) +
                 y * (Vector.Multiply(p - anchor, y) * sy)).ToArray();
         }
@@ -234,6 +359,7 @@ public partial class MainWindow
         {
             Projective.FromQuad(state.Source, result.Select(p => new PointD(p.X, p.Y)).ToArray());
             state.Corners = result;
+            if (state.Handle == 9) state.Origin = state.StartOrigin + delta;
             state.Changed = true;
             ShowTransformBox();
             PreviewTransform(force: false);

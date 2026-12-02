@@ -34,6 +34,9 @@ public partial class MainWindow : Window
         }
     }
 
+    private sealed record ViewportRender(Pixels? Pixels, System.Windows.Media.Imaging.BitmapSource? Bitmap, string? Backend,
+        WindowsGpuPresentation.Frame? Shared = null, System.Windows.Media.Imaging.BitmapSource? Thumbnail = null);
+
     private sealed class Session(CommandEngine engine)
     {
         public DocumentViewport Viewport { get; } = new();
@@ -50,6 +53,9 @@ public partial class MainWindow : Window
         public bool Recording { get; set; } = true;
         public bool HistoryEdited { get; set; }
         public string? ActiveId { get; set; }
+        public Document? TimelineTween { get; set; }
+        public int TimelineDisplayFrame { get; set; }
+        public (string LayerId, bool Mask, PointD End)? LastPaintStroke { get; set; }
         public HashSet<string> Collapsed { get; } = [];
         public string? MaskTarget { get; set; }
         public double Zoom { get; set; } = 1;
@@ -57,11 +63,26 @@ public partial class MainWindow : Window
         public Pixels? Composite { get; set; }
         public string? RenderBackend { get; set; }
         public bool CpuPreview { get; set; }
+        public FloatingGesture? FloatingGesture { get; set; }
         public WindowsGpuCompositor.DocumentResources GpuResources { get; } = new();
         public System.Windows.Media.Imaging.BitmapSource? Frame { get; set; }
         public Document? Rendered { get; set; }
+        public SharedViewportImage? SharedViewport { get; set; }
+        public bool SharedViewportUnavailable { get; set; }
+        public Document? SharedFrameDocument { get; set; }
+        public System.Windows.Media.Imaging.BitmapSource? NavigationThumbnail { get; set; }
+
+        public void ReleaseSharedViewport()
+        {
+            View.SharedFrame = null;
+            SharedFrameDocument = null;
+            SharedViewport?.Dispose();
+            SharedViewport = null;
+            NavigationThumbnail = null;
+        }
         public bool NeedsFit { get; set; } = true;
         public bool KeepPaintFrame { get; set; }
+        public bool KeepMoveFrame { get; set; }
         public bool KeepTextFrame { get; set; }
         public System.Windows.Media.Imaging.BitmapSource? CommittedTonalFrame { get; set; }
         public Document? TonalDocument { get; set; }
@@ -89,6 +110,7 @@ public partial class MainWindow : Window
         public GpuApproximateEffect[] ApproximateGpuEffects { get; set; } = Enum.GetValues<GpuApproximateEffect>();
         public bool ShowPixelGrid { get; set; } = true;
         public double FillSamplingDiameter { get; set; } = 48;
+        public int CursorSize { get; set; } = 32;
         public int CheckerSize { get; set; } = 8;
         public bool ShowRulers { get; set; } = true;
         public bool ShowGuides { get; set; } = true;
@@ -137,11 +159,12 @@ public partial class MainWindow : Window
         set { if (UsesMaskPalette) preferences.MaskBackground = value; else preferences.ArtworkBackground = value; }
     }
     private double brushSize = 24, hardness = .8, brushOpacity = 1;
-    private enum ShapeToolKind { Rectangle, Ellipse, Line, Triangle, Polygon }
+    private enum ShapeToolKind { Rectangle, RoundedRectangle, Ellipse, Line, Triangle, Polygon }
     private ShapeToolKind shapeKind;
+    private double shapeCornerRadius = 12;
     private int polygonSides = 5;
     private Point? lastCursor;
-    private static readonly string[] ToolNames = ["Selection", "Lasso", "Magic Wand", "Pen", "Path Select", "Text", "Shape", "Eyedropper", "Transform", "Masker", "Move", "Brush", "Eraser", "Burn", "Dodge", "Bucket", "Chop"];
+    private static readonly string[] ToolNames = ["Selection", "Lasso", "Magic Wand", "Pen", "Path Select", "Text", "Shape", "Eyedropper", "Transform", "Rotate", "Scale", "Masker", "Move", "Brush", "Eraser", "Burn", "Dodge", "Bucket", "Chop"];
 
     public MainWindow()
     {
@@ -165,7 +188,12 @@ public partial class MainWindow : Window
             }
         };
         preferences = LoadPreferences();
-        Closed += (_, _) => gpu?.Dispose();
+        ToolCursors.Size = preferences.CursorSize;
+        Closed += (_, _) =>
+        {
+            foreach (var session in sessions) session.ReleaseSharedViewport();
+            gpu?.Dispose();
+        };
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Loaded += (_, _) => WindowPlacement.EnsureVisible(this);
         if (WindowPlacement.TryConstrain(preferences.WindowPosition, out var placement))
@@ -184,7 +212,18 @@ public partial class MainWindow : Window
             };
             preferences.Tools = configured.Concat(added).Concat(new[] { "Burn", "Dodge" }).Distinct().ToArray();
         }
-        preferences.ToolCatalogVersion = 4;
+        if (preferences is { ToolCatalogVersion: < 5, Tools: { } oldTools })
+        {
+            preferences.Tools = oldTools.Concat(["Rotate", "Scale"]).Distinct().ToArray();
+            if (preferences.ToolOrder is { } order)
+            {
+                var tools = order.ToList();
+                int index = tools.IndexOf("Transform");
+                tools.InsertRange(index < 0 ? tools.Count : index + 1, ["Rotate", "Scale"]);
+                preferences.ToolOrder = tools.Distinct().ToArray();
+            }
+        }
+        preferences.ToolCatalogVersion = 5;
         BuildMenus();
         BuildPanels();
         ApplyControlScale();
@@ -218,6 +257,7 @@ public partial class MainWindow : Window
             bool toolsRestored = false;
             serializer.LayoutSerializationCallback += (_, args) =>
             {
+                if (args.Model.ContentId == TimelinePaneName) { args.Cancel = true; return; }
                 if (args.Model.ContentId == "Tools" || args.Model.ContentId == "More Tools" ||
                     ToolSections.Any(section => section.Title == args.Model.ContentId))
                 {
@@ -415,6 +455,7 @@ public partial class MainWindow : Window
         Item(export, "PNG", ExportPng, "Ctrl+Shift+E");
         Item(export, "JPEG", () => ExportImage("JPEG", ".jpg", "*.jpg;*.jpeg", ImageExportFormat.Jpeg));
         Item(export, "WebP", () => ExportImage("WebP", ".webp", "*.webp", ImageExportFormat.WebP));
+        Item(export, "Animated WebP…", ExportAnimatedWebP);
         Item(export, "ICO", () => ExportImage("Windows Icon", ".ico", "*.ico", ImageExportFormat.Ico));
         Item(export, "PSD…", ExportPsd);
         Item(export, "SVG", () => ExportImage("SVG", ".svg", "*.svg", ImageExportFormat.Svg));
@@ -489,6 +530,14 @@ public partial class MainWindow : Window
         Item(addLayerItem, "Vector Mask", AddVectorMask);
         var newLayer = new MenuItem { Header = "New" };
         layer.Items.Add(newLayer);
+        var layoutGroupItem = Item(newLayer, "Layout…", CreateLayoutGroup);
+        var layoutObjectItem = Item(newLayer, "Layout Object…", CreateLayoutObject);
+        newLayer.SubmenuOpened += (_, _) =>
+        {
+            layoutGroupItem.IsEnabled = active?.Engine.Current is not null;
+            layoutObjectItem.IsEnabled = SelectedLayoutGroup() is { Locked: false };
+        };
+        Item(newLayer, "Puppet", CreatePuppetGroup);
         Item(newLayer, "Raster Layer", () => CreateLayer(LayerKind.Raster));
         Item(newLayer, "Fill Layer…", () => CreateLayer(LayerKind.Fill));
         Item(newLayer, "Effect Layer", () => CreateLayer(LayerKind.Effect));
@@ -559,6 +608,9 @@ public partial class MainWindow : Window
         var window = Menu("Window");
         foreach (string title in new[] { "Tools", PalettePane, "Navigation", "Info", "Layers", "Channels", "History", "Command Log" })
             Item(window, title, () => TogglePanel(title));
+        var timelineItem = new MenuItem { Header = TimelinePaneName, IsCheckable = true };
+        timelineItem.Click += (_, _) => ShowTimeline(timelineItem.IsChecked);
+        window.Items.Add(timelineItem);
         Item(window, "Split document to the right", SplitDocument);
         Item(window, "Float document", () => FloatDocument(WindowState.Normal));
         Item(window, "Maximize document window", () => FloatDocument(WindowState.Maximized));
@@ -568,6 +620,7 @@ public partial class MainWindow : Window
         window.SubmenuOpened += (_, e) =>
         {
             if (!ReferenceEquals(e.Source, window)) return;
+            timelineItem.IsChecked = timelineDock?.Root == Dock.Layout && timelineDock.IsVisible;
             openDocuments.Items.Clear();
             openDocuments.IsEnabled = sessions.Count > 0;
             foreach (var session in sessions) Item(openDocuments, session.Title, () => SelectTab(session));
@@ -578,6 +631,7 @@ public partial class MainWindow : Window
             .ToolTip = "Requires a GitHub account. You can also send feedback by email.";
         Item(help, "Email feedback…", () => OpenSupportLink("mailto:buddy.wagner@hotmail.com?subject=PhotoChop%20feedback"));
         Item(help, "Rendering Diagnostics…", ShowRenderingDiagnostics);
+        Item(help, "Run Move Gesture Benchmark…", RunMoveGestureBenchmark);
         var benchmarkMenu = new MenuItem { Header = "Run Rendering Benchmark" };
         help.Items.Add(benchmarkMenu);
         foreach (var profile in Enum.GetValues<RenderBenchmarkProfile>())
@@ -771,6 +825,7 @@ public partial class MainWindow : Window
         pane.Children.Add(session.Tab);
         if (workspace?.Parent is { } parent) parent.RemoveChild(workspace);
         SelectTab(session);
+        ShowTimeline(session.Engine.Current?.Timeline?.Settings.KeyFrames > 1);
     }
 
     private void SelectTab(Session session)
@@ -789,6 +844,7 @@ public partial class MainWindow : Window
     private void Activate(Session? session)
     {
         if (ReferenceEquals(active, session)) return;
+        StopTimeline();
         FinishTextEdit();
         CancelTransform();
         CancelPathEditing();
@@ -942,6 +998,31 @@ public partial class MainWindow : Window
         if (picker.ShowDialog(EditorOwner) == true) Run("document.export", new ExportArgs(picker.FileName, format));
     }
 
+    private async void ExportAnimatedWebP()
+    {
+        if (active is not { } session || session.Engine.Current is null) return;
+        StopTimeline();
+        var picker = new SaveFileDialog { Filter = "Animated WebP (*.webp)|*.webp", DefaultExt = ".webp", AddExtension = true };
+        if (picker.ShowDialog(EditorOwner) != true) return;
+        FinishTextEdit();
+        StartWaiting();
+        try
+        {
+            Say("Exporting animated WebP…");
+            await session.Engine.ExportAnimatedWebPAsync(picker.FileName, timelineLoop.IsChecked == true);
+            Say("Animated WebP exported.");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or OverflowException)
+        {
+            Guard(() => throw error);
+        }
+        finally
+        {
+            StopWaiting();
+            RefreshLog();
+        }
+    }
+
     private bool CanClose(Session session)
     {
         if (ReferenceEquals(session, editingText?.Session)) FinishTextEdit();
@@ -960,6 +1041,7 @@ public partial class MainWindow : Window
     private void RemoveSession(Session session)
     {
         if (!sessions.Remove(session)) return;
+        session.ReleaseSharedViewport();
         _ = gpu?.ReleaseDocument(session.GpuResources);
         if (sessions.Count == 0)
         {
@@ -996,6 +1078,8 @@ public partial class MainWindow : Window
         Action<Session>? beforeRefresh = null, bool updateProperties = true)
     {
         if (active is not { } session) return false;
+        StopTimeline();
+        SnapTimelineToKey();
         if (interactiveTransform is not null) CancelTransform();
         var ok = Guard(() =>
         {
@@ -1051,6 +1135,7 @@ public partial class MainWindow : Window
         finally { syncing = false; }
         RefreshTools();
         RefreshPathOverlay();
+        RefreshTimeline();
         UpdateGuideMenu();
         if (updateCanvas) UpdateCanvas();
         RefreshNavigation();
@@ -1068,6 +1153,7 @@ public partial class MainWindow : Window
         if (active?.Engine.Current is not { } doc)
         {
             canvas.Frame = null;
+            canvas.SharedFrame = null;
             canvas.ImageWidth = canvas.ImageHeight = 0;
             canvas.InvalidateVisual();
             return;
@@ -1084,6 +1170,7 @@ public partial class MainWindow : Window
             active.MaskOnly is null && !active.VectorMaskOnly && active.ChannelView is null or "composite") canvas.Frame = active.Frame is { } priorFrame &&
             priorFrame.PixelWidth == doc.Width && priorFrame.PixelHeight == doc.Height ? priorFrame : null;
         canvas.Guides = preferences.ShowGuides ? doc.Guides : [];
+        RefreshPuppetOverlay(preview ?? active.TimelineTween ?? doc);
         var visibleSelection = interactiveTransform is not null ? preview ?? doc : doc;
         canvas.Selection = visibleSelection.Selection;
         canvas.SelectionMask = visibleSelection.SelectionMask;
@@ -1092,10 +1179,20 @@ public partial class MainWindow : Window
         canvas.Zoom = active.Zoom;
         canvas.Offset = active.Offset;
         UpdateScrollBars(active);
+        if (doc.Floating is not null && active.FloatingGesture is { Failed: false } &&
+            PositionFloatingGesture(active, doc, default)) return;
+        if (!CanPresentFloatingMove(active) || doc.Floating is null && gesture != "Move selection")
+        {
+            if (!CanPresentFloatingMove(active) || active.FloatingGesture is not { } retained ||
+                ReferenceEquals(retained.Source.Layers, doc.Layers))
+                canvas.FloatingMoveImage = null;
+            active.FloatingGesture = null;
+        }
         canvas.InvalidateVisual();
         if (rendering) return;
         rendering = true;
-        bool modalRender = !LiveComboNavigation.IsNavigating && active.CommittedTonalFrame is null && canvas.PendingBrush.Count == 0 && canvas.MovingText is null && !active.KeepTextFrame && gesture is null && preview is null && editingText is null && paintGesture is null && effectDialog is not { IsVisible: true };
+        bool modalRender = timelinePlaying is null && !seekingTimeline && active.TimelineTween is null &&
+            !puppetPropertiesPreviewOpen && !LiveComboNavigation.IsNavigating && active.CommittedTonalFrame is null && canvas.PendingBrush.Count == 0 && canvas.MovingText is null && canvas.FloatingMoveImage is null && !active.KeepTextFrame && !active.KeepMoveFrame && gesture is null && preview is null && editingText is null && paintGesture is null && effectDialog is not { IsVisible: true };
         blockRenderInput = modalRender;
         if (modalRender)
         {
@@ -1111,7 +1208,7 @@ public partial class MainWindow : Window
                 var textDraft = ReferenceEquals(textEdit?.Session, session) && ReferenceEquals(textEdit?.DraftSource, snapshot) &&
                     preview is null ? textEdit?.Draft : null;
                 var textCommand = textDraft is null ? null : textEdit?.DraftCommand;
-                var target = preview ?? textDraft ?? snapshot;
+                var target = preview ?? textDraft ?? session.TimelineTween ?? snapshot;
                 var move = gesture == "Move" ? moveOriginal : null;
                 var shift = selectionDragDelta;
                 string? targetId = moveId;
@@ -1119,13 +1216,14 @@ public partial class MainWindow : Window
                 var channel = (channelList.SelectedItem as ChannelRow) is { Key: not "composite" } component ? component : null;
                 var paintCommand = paintPreview;
                 var paintId = paintGesture;
-                bool isPreview = preview is not null || textDraft is not null || shift is not null || paintCommand is not null;
+                bool isPreview = preview is not null || textDraft is not null || session.TimelineTween is not null || shift is not null || paintCommand is not null;
                 var maskLayer = session.MaskOnly is { } maskId
                     ? target.AllLayers().FirstOrDefault(layer => layer.Id == maskId && layer.Mask is not null) : null;
                 var vectorLayer = session.VectorMaskOnly && session.VectorMaskTarget is { } vectorId
                     ? target.AllLayers().FirstOrDefault(layer => layer.Id == vectorId && layer.VectorMask is not null) : null;
                 bool cached = !isPreview && maskLayer is null && vectorLayer is null && channel is null && session.Rendered is { } prior &&
-                    SameComposite(target, prior);
+                    SameComposite(target, prior) && (session.Frame is not null ||
+                        ReferenceEquals(session.SharedFrameDocument, prior) && StrokeTone(tool) == TonalStroke.None);
                 var diagnostics = renderer.Diagnostics;
                 long requestedAt = diagnostics is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
                 diagnostics?.Count(cached ? "Document frame cache hit" : "Document frame cache miss");
@@ -1137,7 +1235,9 @@ public partial class MainWindow : Window
                     cached ? null : SkiaRenderer.GpuIneligibilityReason(target);
                 var accelerator = !cached && fallback is null ? gpu ??= new WindowsGpuCompositor(preferences.GpuTextureCacheMiB, preferences.GpuResourceCacheMiB,
                     new GpuEffectOptions(preferences.CpuOnlyGpuEffects, preferences.CpuOnlyOuterGlow, preferences.ApproximateGpuEffects)) : null;
-                var frame = cached ? (Pixels: session.Composite!, Frame: session.Frame!, Backend: session.RenderBackend) : await Task.Run(() =>
+                bool shareViewport = !session.SharedViewportUnavailable && StrokeTone(tool) == TonalStroke.None &&
+                    System.Windows.Media.RenderCapability.Tier > 0;
+                var frame = cached ? new ViewportRender(session.Composite, session.Frame, session.RenderBackend) : await Task.Run(() =>
                 {
                     if (shift is { } offset && snapshot.Selection is { } area && targetId is not null &&
                         snapshot.AllLayers().FirstOrDefault(layer => layer.Id == targetId) is { Pixels: not null } layer)
@@ -1150,24 +1250,85 @@ public partial class MainWindow : Window
                         if (session.MaskOnly is { } editMask)
                             maskLayer = target.AllLayers().FirstOrDefault(layer => layer.Id == editMask && layer.Mask is not null);
                     }
-                    var (accelerated, backend) = accelerator?.TryComposite(renderer, target, session.GpuResources) ??
-                        (null, gpuRequested ? $"CPU · {fallback}" : session.CpuPreview ? "CPU · document preview override" : "CPU");
-                    var pixels = accelerated ?? (vectorLayer is not null ? renderer.VectorMaskView(target, vectorLayer) :
+                    var gpuFrame = accelerator?.TryRender(renderer, target, session.GpuResources, shareViewport);
+                    if (gpuFrame?.Shared is { } shared)
+                    {
+                        try
+                        {
+                            return new ViewportRender(null, null, gpuFrame.Backend, shared,
+                                gpuFrame.Thumbnail is { } thumbnail ? EditorCanvas.Bitmap(thumbnail) : null);
+                        }
+                        catch { shared.Dispose(); throw; }
+                    }
+                    var accelerated = gpuFrame?.Pixels;
+                    var backend = gpuFrame?.Backend ??
+                        (gpuRequested ? $"CPU · {fallback}" : session.CpuPreview ? "CPU · document preview override" : "CPU");
+                    var dirty = accelerated is null && maskLayer is null && vectorLayer is null && channel is null &&
+                        session.RenderBackend?.StartsWith("CPU", StringComparison.Ordinal) == true &&
+                        session.Rendered is { } rendered && session.Composite is { } oldFrame
+                        ? renderer.TryCompositeDirtyStroke(rendered, target, oldFrame) : null;
+                    var pixels = accelerated ?? dirty ?? (vectorLayer is not null ? renderer.VectorMaskView(target, vectorLayer) :
                         maskLayer is not null ? renderer.MaskView(target, maskLayer) : RenderChannel(target, channel, selectedLayer));
                     using var conversion = diagnostics?.Measure("Viewport bitmap conversion (CPU)");
-                    return (Pixels: pixels, Frame: EditorCanvas.Bitmap(pixels), Backend: (string?)backend);
+                    return new ViewportRender(pixels, EditorCanvas.Bitmap(pixels), dirty is null ? backend : "CPU · dirty region");
                 });
                 bool currentStroke = paintId is not null && ReferenceEquals(paintId, paintGesture);
                 bool currentMove = move is not null && gesture == "Move" &&
                     ReferenceEquals(move, moveOriginal) && targetId == moveId;
                 bool currentText = textDraft is not null && textEdit?.Draft is not null && preview is null;
-                if (version != renderVersion && !currentStroke && !currentMove && !currentText ||
+                if (version != renderVersion && (frame.Shared is not null || !currentStroke && !currentMove && !currentText) ||
                     gpuRequested != (preferences.ExperimentalGpu && !session.CpuPreview) ||
                     (accelerator is not null && !ReferenceEquals(accelerator, gpu)) || !ReferenceEquals(active, session) ||
                     !ReferenceEquals(snapshot, session.Engine.Current) || !ReferenceEquals(textEdit, editingText))
                 {
+                    frame.Shared?.Dispose();
                     diagnostics?.Count("Obsolete render result");
                     continue;
+                }
+                if (frame.Shared is { } shared)
+                {
+                    if (session.SharedViewport is null)
+                    {
+                        session.SharedViewport = new SharedViewportImage();
+                        session.SharedViewport.Image.IsFrontBufferAvailableChanged += (_, _) =>
+                        {
+                            if (session.SharedViewport?.Image.IsFrontBufferAvailable != false) return;
+                            Dispatcher.BeginInvoke(() =>
+                            {
+                                if (session.SharedViewport?.Image.IsFrontBufferAvailable != false) return;
+                                session.ReleaseSharedViewport();
+                                session.SharedViewportUnavailable = true;
+                                session.Rendered = null;
+                                renderer.Diagnostics?.Count("WPF shared viewport front buffer loss");
+                                if (ReferenceEquals(active, session)) UpdateCanvas();
+                            });
+                        };
+                    }
+                    var viewport = session.SharedViewport;
+                    bool attached;
+                    try
+                    {
+                        using var attach = diagnostics?.Measure("WPF shared viewport attachment (CPU)");
+                        attached = viewport.Attach(shared, target.Width, target.Height);
+                    }
+                    catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)
+                    { attached = false; }
+                    if (!attached)
+                    {
+                        session.ReleaseSharedViewport();
+                        shared.Dispose();
+                        session.SharedViewportUnavailable = true;
+                        diagnostics?.Count("WPF shared viewport attachment fallback");
+                        renderVersion++;
+                        continue;
+                    }
+                    session.View.SharedFrame = viewport.Image;
+                    session.SharedFrameDocument = target;
+                    session.NavigationThumbnail = frame.Thumbnail ?? session.NavigationThumbnail;
+                }
+                else if (frame.Bitmap is not null)
+                {
+                    session.ReleaseSharedViewport();
                 }
                 if (frame.Backend is { } measuredBackend)
                 {
@@ -1179,14 +1340,17 @@ public partial class MainWindow : Window
                     session.Rendered = snapshot;
                     session.RenderBackend = frame.Backend;
                     session.Composite = frame.Pixels;
-                    session.Frame = frame.Frame;
+                    session.Frame = frame.Bitmap;
                 }
                 if (frame.Backend is { } backend) GpuStatus.Content = backend;
-                session.View.Frame = frame.Frame;
+                if (target.Floating is null && gesture != "Move selection") session.View.FloatingMoveImage = null;
+                session.View.Frame = frame.Bitmap;
                 if (textEdit is not null) textEdit.DisplayedCommand = textCommand;
                 if (!isPreview)
                 {
                     session.KeepTextFrame = false;
+                    session.KeepMoveFrame = false;
+                    if (interactiveTransform is null) session.View.TransformedPreview = null;
                     if (!committingPaintStroke) session.View.PendingBrush.Clear();
                     if (!committingPaintStroke && paintGesture is null)
                     {
@@ -1208,7 +1372,11 @@ public partial class MainWindow : Window
         {
             canvas.PendingPaint.Clear();
             canvas.PendingBrush.Clear();
-            if (active is { } failedSession) failedSession.KeepTextFrame = false;
+            if (active is { } failedSession)
+            {
+                failedSession.KeepTextFrame = false;
+                failedSession.KeepMoveFrame = false;
+            }
             canvas.InvalidateVisual();
             Say(error.Message);
         }
@@ -1224,9 +1392,12 @@ public partial class MainWindow : Window
     private void Say(string? message = null)
     {
         var doc = active?.Engine.Current;
+        string maskStatus = active?.VectorMaskTarget is not null
+            ? active.VectorMaskOnly ? "Vector mask selected (mask only)    ·    " : "Vector mask selected    ·    "
+            : active?.MaskTarget is not null ? "Mask selected    ·    " : "";
         Status.Text = message ?? (doc is null ? "Ctrl+N  New document    ·    Ctrl+O  Open document"
             : $"{doc.Width} × {doc.Height} px    ·    {active!.Zoom:P0}    ·    {ActiveLayer()?.Name ?? "No layer"}    ·    " +
-                (lastCursor is { } p ? $"X {Math.Floor(p.X)}  Y {Math.Floor(p.Y)}" : "X —  Y —"));
+                maskStatus + (lastCursor is { } p ? $"X {Math.Floor(p.X)}  Y {Math.Floor(p.Y)}" : "X —  Y —"));
     }
 
     private static Button Button(string text, Action action, string? tip = null)

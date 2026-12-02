@@ -37,16 +37,22 @@ internal static class RenderBenchmark
         {
             bool cold = scenario.Cold || scenario.Name == "Cold render";
             int count = cold ? 1 : scenario.Samples * multiplier;
-            if (!cold) _ = renderer.Composite(scenario.Prepare(engine, document, 0));
+            var current = scenario.Start?.Invoke(engine, document) ?? document;
+            if (!cold)
+            {
+                if (scenario.Start is not null) current = scenario.Prepare(engine, current, 0);
+                _ = renderer.Composite(scenario.Start is null ? scenario.Prepare(engine, document, 0) : current);
+            }
             var before = diagnostics.Snapshot();
             var times = new double[count];
             for (int sample = 0; sample < count; sample++)
             {
-                var stage = scenario.Prepare(engine, document,
+                var stage = scenario.Prepare(engine, current,
                     scenario.ExpectedEffects is null ? sample % scenario.Samples : sample + 1);
                 long start = Stopwatch.GetTimestamp();
                 _ = renderer.Composite(stage);
                 times[sample] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                if (scenario.Start is not null) current = stage;
             }
             Array.Sort(times);
             return new { scenario.Name, samples = count, cold,
@@ -65,9 +71,11 @@ internal static class RenderBenchmark
         var scenarios = RenderBenchmarkWorkload.Scenarios.Select(scenario =>
         {
             var times = new List<double>();
+            var current = scenario.Start?.Invoke(engine, document) ?? document;
             for (int sample = 0; sample < scenario.Samples; sample++)
             {
-                var target = scenario.Prepare(engine, document, sample);
+                var target = scenario.Prepare(engine, current, sample);
+                if (scenario.Start is not null) current = target;
                 long start = Stopwatch.GetTimestamp();
                 _ = renderer.Composite(target);
                 times.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);

@@ -14,10 +14,13 @@ public partial class MainWindow
     private string? gesture;
     private string? moveId;
     private Chop.Core.Transform? moveOriginal;
+    private Rect? moveBounds;
+    private Vector moveVisualDelta;
     private Chop.Core.Transform? movePreview;
     private Document? preview;
     private Command? paintPreview;
     private object? paintGesture;
+    private bool straightPaintStroke;
     private TonalDragPreview? tonalDrag;
     private BrushDragPreview? brushDrag;
     private bool committingPaintStroke;
@@ -105,11 +108,23 @@ public partial class MainWindow
     private void CanvasDown(object sender, MouseButtonEventArgs e)
     {
         if (active?.Engine.Current is not { } doc || gesture is not null || guideDrag is not null) return;
+        StopTimeline();
+        SnapTimelineToKey();
         var view = e.GetPosition(canvas);
         var point = canvas.FromView(view);
         canvas.Focus();
         if (e.ChangedButton == MouseButton.Left && !Keyboard.IsKeyDown(Key.Space) &&
             sampleColorRange?.Invoke(active, point) == true)
+        {
+            e.Handled = true;
+            return;
+        }
+        if (!Keyboard.IsKeyDown(Key.Space) && BeginPuppetDrag(doc, point, e.ChangedButton))
+        {
+            e.Handled = true;
+            return;
+        }
+        if (e.ChangedButton == MouseButton.Right && !Keyboard.IsKeyDown(Key.Space) && BeginLayoutRotation(doc, point))
         {
             e.Handled = true;
             return;
@@ -151,10 +166,16 @@ public partial class MainWindow
             gestureStart = point;
             switch (tool)
             {
+                case "Layout":
+                    if (BeginLayoutDrag(doc, point, e)) canvas.CaptureMouse();
+                    e.Handled = true;
+                    return;
                 case "Text":
                     break;
                 case "Eyedropper": Sample(point); return;
-                case "Transform": ScaleLayer(); return;
+                case "Transform": BeginTransform(SpatialKind.FreeTransform); return;
+                case "Rotate": BeginTransform(SpatialKind.Rotate); return;
+                case "Scale": BeginTransform(SpatialKind.Scale); return;
                 case "Magic Wand":
                     RunLayer("selection.wand", new WandArgs(new PointD(point.X, point.Y), wandTolerance, ModifierSelectionMode()));
                     return;
@@ -193,27 +214,19 @@ public partial class MainWindow
                 case "Move":
                     if (ActiveLayer() is not { Locked: false } target || !Editable(doc, target.Id)) { Say("Select an unlocked layer to move."); return; }
                     if (target.Kind == LayerKind.Fill) { Say("Fill layers cover the canvas and cannot be moved."); return; }
-                    if (target.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } selected)
+                    if (!target.IsLayoutObject && !target.IsLayoutGroup && target.Puppet is null && target.PuppetPart is null && target.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } selected)
                     {
                         if (target.Kind != LayerKind.Raster || !doc.Selected((int)Math.Floor(point.X), (int)Math.Floor(point.Y)) || point.X < selected.X || point.X >= selected.X + selected.Width ||
                             point.Y < selected.Y || point.Y >= selected.Y + selected.Height) return;
                         selectionOrigin = selected;
                         moveId = target.Id;
                         gesture = "Move selection";
+                        BeginFloatingGesture(active, doc, target.Id);
                         canvas.CaptureMouse();
                         e.Handled = true;
                         return;
                     }
-                    moveId = target.Id;
-                    moveOriginal = target.Transform;
-                    moveParentInverse = SKMatrix.Identity;
-                    var parent = doc.AllLayers().FirstOrDefault(layer => layer.Children.Any(child => child.Id == target.Id));
-                    var parentWorld = parent is null ? SKMatrix.Identity :
-                        SkiaRenderer.WorldMatrix(doc.Layers, parent.Id, SKMatrix.Identity) ?? SKMatrix.Identity;
-                    var moveSpace = SKMatrix.Concat(parentWorld,
-                        SKMatrix.CreateScale((float)target.Placement.ScaleX, (float)target.Placement.ScaleY));
-                    if (moveSpace.TryInvert(out var inverted)) moveParentInverse = inverted;
-                    if (target.Kind == LayerKind.Text) ShowTextMovePreview(active, doc, target);
+                    StartLayerMove(doc, target);
                     break;
                 case "Burn":
                 case "Dodge":
@@ -225,7 +238,13 @@ public partial class MainWindow
                     { Say("Select an unlocked raster layer to paint."); return; }
                     if (StrokeTone(tool) != TonalStroke.None && (raster.Kind != LayerKind.Raster || active.MaskTarget == raster.Id))
                     { Say("Select raster pixels to burn or dodge."); return; }
-                    stroke.Add(new(point.X, point.Y));
+                    var hit = new PointD(point.X, point.Y);
+                    bool paintsMask = tool == "Masker" || active.MaskTarget == raster.Id;
+                    straightPaintStroke = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) &&
+                        active.LastPaintStroke is { } anchor && anchor.LayerId == raster.Id && anchor.Mask == paintsMask;
+                    if (straightPaintStroke && active.LastPaintStroke is { } previous && previous.End != hit)
+                        stroke.Add(previous.End);
+                    stroke.Add(hit);
                     if (tool is "Brush" or "Burn" or "Dodge")
                     {
                         paintGesture = new object();
@@ -233,7 +252,7 @@ public partial class MainWindow
                         {
                             brushDrag = new(canvas, doc, new StrokeArgs([], brushSize, hardness, brushOpacity, foreground, false, Pencil: pencilMode));
                             canvas.ActiveBrush = brushDrag;
-                            brushDrag.Add(stroke[^1]);
+                            foreach (var sample in stroke) brushDrag.Add(sample);
                         }
                         else PreviewStroke(raster.Id);
                     }
@@ -252,6 +271,25 @@ public partial class MainWindow
         e.Handled = true;
     }
 
+    private void StartLayerMove(Document doc, Layer target)
+    {
+        using var timing = renderer.Diagnostics?.Measure("Interactive whole-layer pointer down");
+        moveId = target.Id;
+        moveOriginal = target.Transform;
+        moveParentInverse = SKMatrix.Identity;
+        var parent = doc.AllLayers().FirstOrDefault(layer => layer.Children.Any(child => child.Id == target.Id));
+        var parentWorld = parent is null ? SKMatrix.Identity :
+            SkiaRenderer.WorldMatrix(doc.Layers, parent.Id, SKMatrix.Identity) ?? SKMatrix.Identity;
+        var moveSpace = SKMatrix.Concat(parentWorld,
+            SKMatrix.CreateScale((float)target.Placement.ScaleX, (float)target.Placement.ScaleY));
+        if (moveSpace.TryInvert(out var inverted)) moveParentInverse = inverted;
+        moveBounds = SkiaRenderer.MoveBounds(doc, target) is { } bounds
+            ? new Rect(bounds.Left, bounds.Top, Math.Max(0, bounds.Width), Math.Max(0, bounds.Height)) : null;
+        moveVisualDelta = default;
+        PrepareLayoutSnapping(doc, target);
+        _ = PrepareLayerGhost(active!, doc, target);
+    }
+
     private void CanvasMove(object sender, MouseEventArgs e)
     {
         if (active?.Engine.Current is not { } doc) return;
@@ -267,6 +305,13 @@ public partial class MainWindow
             !IsSamplingCanvas(hoveredSession))
             hoveredView.Cursor = HitGuide(hoveredSession, e.GetPosition(hoveredView)) is { } hovered ? GuideCursor(hovered.Axis) : ToolCursor(tool);
         var point = canvas.FromView(view);
+        if (PreviewPuppetDrag(point)) { e.Handled = true; return; }
+        if (gesture == "Layout rotation")
+        {
+            PreviewLayoutRotation(point);
+            e.Handled = true;
+            return;
+        }
         if (sender == canvas && UpdatePathDrag(point)) { e.Handled = true; return; }
         if (polygonDrawing && gesture is null)
         {
@@ -295,7 +340,7 @@ public partial class MainWindow
             case "Masker":
             case "Brush":
             case "Eraser":
-                if (stroke.Count < 99999 && (point - new Point(stroke[^1].X, stroke[^1].Y)).Length >= .25)
+                if (!straightPaintStroke && stroke.Count < 99999 && (point - new Point(stroke[^1].X, stroke[^1].Y)).Length >= .25)
                 {
                     stroke.Add(new(point.X, point.Y));
                     if (brushDrag is { } brush) brush.Add(stroke[^1]);
@@ -314,15 +359,19 @@ public partial class MainWindow
             case "Text":
                 canvas.Marquee = GestureBounds(point);
                 canvas.EllipticalMarquee = gesture == "Selection" && ellipticalMarquee || gesture == "Shape" && shapeKind == ShapeToolKind.Ellipse;
-                canvas.ShapePreview = gesture == "Shape" && shapeKind is not (ShapeToolKind.Rectangle or ShapeToolKind.Ellipse)
+                canvas.ShapePreview = gesture == "Shape" && shapeKind is not (ShapeToolKind.Rectangle or ShapeToolKind.RoundedRectangle or ShapeToolKind.Ellipse)
                     ? ShapePoints(canvas.Marquee.Value, point) : null;
+                canvas.ShapeCornerRadius = gesture == "Shape" && shapeKind == ShapeToolKind.RoundedRectangle ? shapeCornerRadius : 0;
                 canvas.ClosedShapePreview = shapeKind != ShapeToolKind.Line;
                 canvas.InvalidateVisual();
                 break;
             case "Move selection":
                 var selectionDelta = point - gestureStart;
                 selectionDragDelta = new(Math.Round(selectionDelta.X), Math.Round(selectionDelta.Y));
-                UpdateCanvas();
+                if (!PositionFloatingGesture(active, doc, selectionDragDelta.Value)) UpdateCanvas();
+                break;
+            case "Layout endpoint":
+                LayoutEndpointAt(point);
                 break;
             case "Move":
                 PreviewLayerMove(doc, point);
@@ -331,12 +380,17 @@ public partial class MainWindow
         Say();
     }
 
-    private static Layer[] PreviewMove(Layer[] items, string id, Chop.Core.Transform transform) => items.Select(layer =>
-        layer.Id == id ? layer.TranslatePlacement(new PointD(transform.X - layer.Transform.X, transform.Y - layer.Transform.Y))
-        : layer.Children.Length == 0 ? layer : layer with { Children = PreviewMove(layer.Children, id, transform) }).ToArray();
+
 
     private async void CanvasUp(object sender, MouseButtonEventArgs e)
     {
+        if (EndPuppetDrag(canvas.FromView(e.GetPosition(canvas)), e.ChangedButton)) { e.Handled = true; return; }
+        if (e.ChangedButton == MouseButton.Right && gesture == "Layout rotation")
+        {
+            FinishLayoutRotation(canvas.FromView(e.GetPosition(canvas)));
+            e.Handled = true;
+            return;
+        }
         if (e.ChangedButton == MouseButton.Left && FinishPathDrag(canvas.FromView(e.GetPosition(canvas))))
         {
             e.Handled = true;
@@ -361,20 +415,24 @@ public partial class MainWindow
         int x = (int)Math.Floor(bounds.X), y = (int)Math.Floor(bounds.Y);
         var area = new Area(x, y, (int)Math.Ceiling(bounds.Right) - x, (int)Math.Ceiling(bounds.Bottom) - y);
         bool renderedStroke = paintGesture is not null;
-        if (renderedStroke && stroke.Count < 100000 && stroke[^1] != new PointD(end.X, end.Y))
+        if (!straightPaintStroke && stroke.Count is > 0 and < 100000 && stroke[^1] != new PointD(end.X, end.Y))
             stroke.Add(new(end.X, end.Y));
         var brushPreview = brushDrag;
         if (brushPreview is not null)
         {
-            brushPreview.Add(new(end.X, end.Y));
+            brushPreview.Add(stroke[^1]);
             brushPreview.Flush(finish: true);
         }
         var tonal = tonalDrag;
-        tonal?.Add(new(end.X, end.Y), finish: true);
+        if (tonal is not null) tonal.Add(stroke[^1], finish: true);
         var points = stroke.ToArray();
         var lasso = completed == "Lasso" ? lassoPoints.Append(new PointD(end.X, end.Y)).ToArray() : [];
         if (completed == "Move" && active.Engine.Current is { } movingDoc)
             PreviewLayerMove(movingDoc, end);
+        var lineDrag = layoutLineDrag;
+        var lineArgs = completed == "Layout endpoint" ? LayoutEndpointAt(end) : null;
+        var contentDelta = new PointD(moveVisualDelta.X, moveVisualDelta.Y);
+        bool layoutMove = tool == "Layout";
         var moved = movePreview;
         var original = moveOriginal;
         string? id = moveId;
@@ -385,9 +443,17 @@ public partial class MainWindow
         var moveSelection = new PointD(Math.Round(motion.X), Math.Round(motion.Y));
         bool mask = active.MaskTarget is { } maskId && ActiveLayer() is { Mask: not null } layer && layer.Id == maskId;
         bool textMoved = completed == "Move" && canvas.MovingText is not null && moved != original && moved is not null;
+        if (completed == "Move selection" && moveSelection != default && active.Engine.Current is { } floatDoc &&
+            PositionFloatingGesture(active, floatDoc, moveSelection))
+            selectionDragDelta = null;
         CancelGesture(keepPaintFrame: renderedStroke, keepTextPreview: textMoved);
         switch (completed)
         {
+            case "Layout endpoint":
+                if (lineDrag is { } changedLine && lineArgs is not null && (end - gestureStart).LengthSquared > 0)
+                    Run("layout.line", lineArgs, changedLine.Id);
+                RefreshTools();
+                break;
             case "Text":
                 FinishTextEdit();
                 if (active.Engine.Current is { } textDoc)
@@ -423,6 +489,7 @@ public partial class MainWindow
                         await CommitPaintStroke(active, paintTarget, paint, mask, brushPreview);
                         return;
                     }
+                    var paintSession = active;
                     var view = canvas;
                     var overlay = new EditorCanvas.PaintOverlay(paint, active.Engine.Current?.Selection);
                     view.PendingPaint.Add(overlay);
@@ -432,16 +499,25 @@ public partial class MainWindow
                         view.PendingPaint.Remove(overlay);
                         view.InvalidateVisual();
                     }
+                    else paintSession.LastPaintStroke = (paintTarget, mask || completed == "Masker", points[^1]);
                 }
                 break;
             case "Move selection":
+                using (renderer.Diagnostics?.Measure("Interactive move pointer up and command"))
                 if (moveSelection != default) Run("layer.moveSelection", moveSelection, id);
                 break;
             case "Move":
+                using (renderer.Diagnostics?.Measure("Interactive whole-layer pointer up and command"))
                 if (moved is not null && original is not null && moved != original)
                 {
-                    if (!Run("layer.move", new PointD(moved.X - original.X, moved.Y - original.Y), id) && active is { } moveSession)
+                    var moveSession = active;
+                    if (moveSession is not null) moveSession.KeepMoveFrame = true;
+                    var delta = layoutMove ? new PointD(moved.X - original.X, moved.Y - original.Y) : contentDelta;
+                    if (!Run(layoutMove ? "layer.move" : "layer.moveContent", delta, id) && moveSession is not null)
+                    {
+                        moveSession.KeepMoveFrame = false;
                         ClearTextMovePreview(moveSession);
+                    }
                 }
                 break;
             case "Selection":
@@ -457,9 +533,10 @@ public partial class MainWindow
             case "Shape":
                 if (shapeKind == ShapeToolKind.Line ? (end - gestureStart).Length >= 1 : bounds.Width >= 1 && bounds.Height >= 1)
                 {
-                    if (shapeKind is ShapeToolKind.Rectangle or ShapeToolKind.Ellipse)
-                        CreateLayer(shapeKind == ShapeToolKind.Rectangle ? LayerKind.Rectangle : LayerKind.Ellipse,
-                            new(x, y), area.Width, area.Height);
+                    if (shapeKind is ShapeToolKind.Rectangle or ShapeToolKind.RoundedRectangle or ShapeToolKind.Ellipse)
+                        CreateLayer(shapeKind == ShapeToolKind.Ellipse ? LayerKind.Ellipse : LayerKind.Rectangle,
+                            new(x, y), area.Width, area.Height,
+                            cornerRadius: shapeKind == ShapeToolKind.RoundedRectangle ? shapeCornerRadius : 0);
                     else
                     {
                         string shapeId = Format.Id();
@@ -551,6 +628,7 @@ public partial class MainWindow
         try
         {
             await session.Engine.ExecutePaintStrokeAsync(Command.Of(mask ? "mask.paintStroke" : "layer.paintStroke", paint, target));
+            session.LastPaintStroke = (target, mask, paint.Points[^1]);
             if (brush is null) session.TonalDocument = session.Engine.Current;
             committed = true;
         }
@@ -596,7 +674,7 @@ public partial class MainWindow
             var settings = new StrokeArgs([], brushSize, hardness, StrokeOpacity(tool), foreground, false, Tone: tone);
             tonalDrag = new TonalDragPreview(document, frame, layer, raster, inverse, settings);
             session.View.TonalFrame = tonalDrag.Bitmap;
-            tonalDrag.Add(stroke[^1]);
+            foreach (var sample in stroke) tonalDrag.Add(sample);
             session.View.InvalidateVisual();
             return;
         }
@@ -609,6 +687,7 @@ public partial class MainWindow
     {
         bool wasPainting = paintGesture is not null;
         paintGesture = null;
+        straightPaintStroke = false;
         paintPreview = null;
         tonalDrag = null;
         brushDrag?.Stop();
@@ -627,7 +706,15 @@ public partial class MainWindow
         }
         selectionOrigin = null;
         moveId = null;
+        layoutLineDrag = null;
+        layoutRotationDrag = null;
+        puppetDrag = null;
+        layoutSnapGeometry = null;
+        if (tool == "Layout") canvas.Cursor = ToolCursors.LayoutOpen;
         moveOriginal = null;
+        moveBounds = null;
+        moveVisualDelta = default;
+        canvas.MoveOutline = null;
         movePreview = null;
         if (preview is not null || selectionDragDelta is not null)
         {
@@ -642,17 +729,20 @@ public partial class MainWindow
         canvas.Stroke = null;
         canvas.Marquee = null;
         canvas.ShapePreview = null;
+        canvas.ShapeCornerRadius = 0;
         if (canvas.IsMouseCaptured) canvas.ReleaseMouseCapture();
+        if (tool == "Layout") SyncLayoutTool();
         canvas.InvalidateVisual();
     }
 
     private void Sample(Point point)
     {
-        if (active?.Composite is not { } pixels || active.Rendered != active.Engine.Current) return;
+        if (active is not { } session || session.Engine.Current is not { } doc || session.Rendered != doc) return;
         int x = (int)Math.Floor(point.X), y = (int)Math.Floor(point.Y);
-        if (x < 0 || x >= pixels.Width || y < 0 || y >= pixels.Height) return;
-        int i = (y * pixels.Width + x) * 4;
-        var bytes = pixels.Rgba;
+        if (x < 0 || x >= doc.Width || y < 0 || y >= doc.Height) return;
+        var sampled = session.SharedFrameDocument is { } shared ? gpu?.ReadViewportPixel(shared, session.GpuResources, x, y) : null;
+        var bytes = (sampled ?? session.Composite ?? renderer.Composite(doc)).Rgba;
+        int i = sampled is null ? (y * doc.Width + x) * 4 : 0;
         foreground = $"#{bytes[i + 3]:X2}{bytes[i]:X2}{bytes[i + 1]:X2}{bytes[i + 2]:X2}";
         RefreshTools();
     }
@@ -718,11 +808,18 @@ public partial class MainWindow
 
     private void SetTool(string name)
     {
+        if (ActiveLayer()?.IsLayoutObject == true && name != "Layout") return;
         if (name != "Text") FinishTextEdit();
         CancelTransform();
         CancelPathEditing();
         CancelGesture();
+        bool changedTonalPreview = (StrokeTone(tool) == TonalStroke.None) != (StrokeTone(name) == TonalStroke.None);
         tool = name;
+        if (changedTonalPreview && preferences.ExperimentalGpu && active is { } previewSession)
+        {
+            previewSession.Rendered = null;
+            UpdateCanvas();
+        }
         if (active?.VectorMaskTarget is not null && name is not ("Pen" or "Path Select")) FinishVectorMaskEditing();
         foreach (var session in sessions)
         {
@@ -743,17 +840,17 @@ public partial class MainWindow
             session.View.Cursor = IsSamplingCanvas(session) ? ToolCursors.Eyedropper : ToolCursor(tool);
     }
 
-    private static Cursor ToolCursor(string name) => name switch
+    private static Cursor ToolCursor(string name) => ToolCursors.Scaled(name switch
     {
         "Move" => Cursors.SizeAll, "Brush" or "Eraser" or "Masker" or "Burn" or "Dodge" => Cursors.None,
-        "Bucket" => ToolCursors.Bucket, "Pen" => Cursors.Pen, "Path Select" => Cursors.Arrow,
+        "Bucket" => ToolCursors.Bucket, "Pen" => ToolCursors.Pen, "Path Select" => Cursors.Arrow,
         "Magic Wand" => Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ? ToolCursors.WandSubtract :
             Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? ToolCursors.WandAdd : ToolCursors.Wand,
         "Selection" or "Lasso" => Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ? ToolCursors.SelectionSubtract :
             Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? ToolCursors.SelectionAdd : Cursors.Cross, "Chop" => Cursors.SizeNWSE, "Text" => Cursors.IBeam,
         "Shape" => Cursors.SizeNESW, "Eyedropper" => ToolCursors.Eyedropper,
-        "Transform" => Cursors.ScrollAll, _ => Cursors.Arrow
-    };
+        "Transform" or "Scale" => Cursors.ScrollAll, "Rotate" => ToolCursors.Rotate, "Layout" => ToolCursors.LayoutOpen, _ => Cursors.Arrow
+    });
 
     private bool pencilMode;
     private static readonly (string Title, string[] Tools)[] ToolSections =
@@ -761,7 +858,7 @@ public partial class MainWindow
         ("Painting Tools", ["Brush", "Eraser", "Masker", "Burn", "Dodge", "Bucket", "Eyedropper"]),
         ("Selection Tools", ["Selection", "Lasso", "Magic Wand"]),
         ("Vector Tools", ["Pen", "Path Select", "Shape", "Text"]),
-        ("Other Tools", ["Move", "Transform", "Chop"])
+        ("Other Tools", ["Move", "Transform", "Rotate", "Scale", "Chop"])
     ];
     private IEnumerable<string> OrderedTools() => (preferences.ToolOrder ?? ToolSections.SelectMany(section => section.Tools).ToArray())
         .Concat(ToolNames).Where(ToolNames.Contains).Distinct();
@@ -778,15 +875,16 @@ public partial class MainWindow
         "Bucket" => ("bucket", "G"), "Eyedropper" => ("eyedropper", "I"),
         "Selection" => ("⬚", "M"), "Lasso" => ("⤺", "L"), "Magic Wand" => ("wand", "W"),
         "Pen" => ("✒", "P"), "Path Select" => ("➚", "A"), "Shape" => ("△", null),
-        "Text" => ("Ⅰ", "T"), "Move" => ("✥", "V"), "Transform" => ("⤢", null), "Chop" => ("⌗", null),
+        "Text" => ("Ⅰ", "T"), "Move" => ("✥", "V"), "Transform" => ("⤢", null), "Rotate" => ("↻", null), "Scale" => ("↔", null), "Chop" => ("⌗", null),
         _ => throw new ArgumentOutOfRangeException(nameof(name))
     };
 
     private void RefreshTools()
     {
+        SyncLayoutTool();
         toolStack.Children.Clear();
         var visible = preferences.Tools ?? ToolNames;
-        var order = OrderedTools().Where(visible.Contains).ToArray();
+        var order = tool == "Layout" ? [] : OrderedTools().Where(visible.Contains).ToArray();
         foreach (var section in ToolSections)
         {
             var names = order.Where(section.Tools.Contains).ToArray();
@@ -879,6 +977,8 @@ public partial class MainWindow
             var list = new ComboBox { ItemsSource = Enum.GetValues<ShapeToolKind>(), SelectedItem = shapeKind };
             list.SelectionChanged += (_, _) => { if (list.SelectedItem is ShapeToolKind kind) { shapeKind = kind; RefreshTools(); } };
             ToolOptions.Children.Add(list);
+            if (shapeKind == ShapeToolKind.RoundedRectangle)
+                NumberOption("Corner radius (px)", 0, Format.MaxDimension, shapeCornerRadius, value => shapeCornerRadius = value);
             if (shapeKind == ShapeToolKind.Polygon) NumberOption("Sides", 3, 64, polygonSides, value => polygonSides = (int)Math.Round(value));
         }
         if (tool == "Transform")
@@ -1007,7 +1107,7 @@ public partial class MainWindow
 
     private void WorkspaceShortcuts(object sender, PreProcessInputEventArgs args)
     {
-        if ((blockRenderInput || committingPaintStroke) && args.StagingItem.Input is KeyEventArgs or MouseButtonEventArgs or MouseWheelEventArgs or TextCompositionEventArgs)
+        if ((blockRenderInput || committingPaintStroke || committingTransform) && args.StagingItem.Input is KeyEventArgs or MouseButtonEventArgs or MouseWheelEventArgs or TextCompositionEventArgs)
         {
             args.Cancel();
             return;
@@ -1023,13 +1123,33 @@ public partial class MainWindow
         if (Keyboard.FocusedElement is TextBoxBase or PasswordBox ||
             Menus.Items.OfType<MenuItem>().Any(menu => menu.IsSubmenuOpen)) return;
         var modifiers = Keyboard.Modifiers;
-        if ((e.Key == Key.A && modifiers == ModifierKeys.Control) ||
+        if (((e.Key == Key.A || e.Key == Key.T) && modifiers == ModifierKeys.Control) ||
             (e.Key == Key.I && modifiers is ModifierKeys.Control or (ModifierKeys.Control | ModifierKeys.Shift)))
         {
             OnKey(this, e);
             return;
         }
         if (modifiers != ModifierKeys.None) return;
+        if (e.Key == Key.Enter && interactiveTransform is not null)
+        {
+            OnKey(this, e);
+            return;
+        }
+        if (e.Key == Key.Enter && ActiveLayer() is { } selected)
+        {
+            if (selected.Layout is not null)
+            {
+                e.Handled = true;
+                EditLayout(selected);
+                return;
+            }
+            if (selected.Puppet is not null || selected.PuppetPart is not null)
+            {
+                e.Handled = true;
+                EditPuppet(selected);
+                return;
+            }
+        }
         string? shortcut = e.Key switch
         {
             Key.V => "Move", Key.B => "Brush", Key.E => "Eraser", Key.M => "Selection", Key.L => "Lasso",

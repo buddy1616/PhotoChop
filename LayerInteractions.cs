@@ -10,6 +10,8 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
+    private const string TransformClipboardFormat = "CHOP.LayerTransform";
+    private const string EffectsClipboardFormat = "CHOP.LayerEffects";
     private const string MaskClipboardFormat = "CHOP.AlphaMask";
     private LayerDragAdorner? layerDragAdorner;
     private int historyContextIndex = -1;
@@ -51,7 +53,14 @@ public partial class MainWindow
             var layer = active?.Engine.Current?.AllLayers().FirstOrDefault(item => item.Id == target) ?? ActiveLayer();
             if (layer is null) { e.Handled = true; return; }
             string kind = layer.Kind == LayerKind.Group ? "Group" : "Layer";
-            Item(menu, "Properties…", () => { SelectLayer(layer.Id); Rename(); });
+            Item(menu, "Properties…", () => { SelectLayer(layer.Id); if (layer.Puppet is not null || layer.PuppetPart is not null) EditPuppet(layer); else if (layer.Layout is null) Rename(); else EditLayout(layer); });
+            if (PuppetArtwork(layer) && active?.Engine.Current is { } puppetDoc)
+            {
+                if (puppetDoc.AllLayers().Any(item => item.Puppet is not null))
+                    Item(menu, "Convert to Puppet Part…", () => ConvertPuppetArtwork(layer, variant: false));
+                if (puppetDoc.AllLayers().Any(item => item.PuppetPart is not null && !item.Children.Any(child => child.Id == layer.Id)))
+                    Item(menu, "Add as Puppet Artwork Variant…", () => ConvertPuppetArtwork(layer, variant: true));
+            }
             Item(menu, layer.Clipped ? "Release Clipping Mask" : "Create Clipping Mask",
                 () => Run("layer.clipping", !layer.Clipped, layer.Id, layer.Id));
             if (layer.VectorMask is { } vector)
@@ -62,18 +71,51 @@ public partial class MainWindow
                 Item(menu, "Delete Vector Mask", () => Run("vectorMask.remove", 0, layer.Id, layer.Id));
             }
             if (layer.Kind == LayerKind.Text) Item(menu, "Edit Text…", () => EditText(layer));
+            Item(menu, "Copy Effects", () => Guard(() =>
+                Clipboard.SetData(EffectsClipboardFormat, JsonSerializer.Serialize(layer.Effects, Format.Json))))
+                .IsEnabled = layer.Effects.Length > 0;
+            Item(menu, "Paste Effects", () => Guard(() =>
+            {
+                if (Clipboard.GetData(EffectsClipboardFormat) is not string json) return;
+                var effects = JsonSerializer.Deserialize<Effect[]>(json, Format.Json);
+                if (effects is null || !effects.Any(effect => CommandEngine.SupportsEffect(layer, effect.Kind)))
+                {
+                    Say("The clipboard has no effects compatible with this layer.");
+                    return;
+                }
+                Run("effect.paste", effects, layer.Id);
+            })).IsEnabled = Clipboard.ContainsData(EffectsClipboardFormat) && Editable(active!.Engine.Current!, layer.Id);
+            Item(menu, "Copy Transform", () => Guard(() => Clipboard.SetData(TransformClipboardFormat,
+                JsonSerializer.Serialize(TransformClipboard.Capture(layer), Format.Json))))
+                .IsEnabled = TransformClipboard.Supports(layer);
+            Item(menu, "Paste Transform", () => Guard(() =>
+            {
+                if (Clipboard.GetData(TransformClipboardFormat) is not string json) return;
+                if (JsonSerializer.Deserialize<TransformClipboard>(json, Format.Json) is { } transform)
+                    Run("layer.pasteTransform", transform, layer.Id);
+            })).IsEnabled = TransformClipboard.Supports(layer) && Clipboard.ContainsData(TransformClipboardFormat) &&
+                Editable(active!.Engine.Current!, layer.Id);
             Item(menu, "Duplicate", () => Duplicate(layer.Id));
             Item(menu, $"Bake {kind}…", () =>
             {
                 if (Confirm($"Bake this {kind.ToLowerInvariant()} into a single raster layer? This applies its visible transforms, effects, and mask."))
                     Run("layer.bake", 0, layer.Id, layer.Id);
+            }).IsEnabled = layer.Kind != LayerKind.Effect && !layer.IsLayoutObject && Editable(active!.Engine.Current!, layer.Id);
+            var selection = SelectedLayers();
+            var bakeIds = selection.Contains(layer.Id) ? selection : [layer.Id];
+            Item(menu, "Bake into New Layer", () =>
+            {
+                string id = Format.Id();
+                Run("layer.bakeNew", new BakeNewArgs(id, bakeIds), selectId: id);
             }).IsEnabled = layer.Kind != LayerKind.Effect && Editable(active!.Engine.Current!, layer.Id);
+            if (layer.IsLayoutGroup)
+                Item(menu, "Crop Canvas to Layout", () => Run("layout.crop", 0, layer.Id));
             Item(menu, "Delete", () => Run("layer.delete", 0, layer.Id));
         };
         menu.Closed += (_, _) => target = null;
     }
 
-    private void SelectLayer(string id)
+    private void SelectLayer(string id, bool updateCanvas = true)
     {
         if (active is null) return;
         var all = active.Engine.Current?.AllLayers().ToArray() ?? [];
@@ -87,7 +129,7 @@ public partial class MainWindow
         if (active.VectorMaskTarget != id) active.VectorMaskTarget = null;
         active.ActiveId = id;
         active.MaskTarget = active.MaskOnly = null;
-        Refresh();
+        Refresh(updateCanvas: updateCanvas);
     }
 
     private static Button LayerIconButton(string icon, string name, Action click, bool glyph = true)

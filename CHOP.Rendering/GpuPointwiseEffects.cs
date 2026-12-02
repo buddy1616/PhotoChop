@@ -178,8 +178,26 @@ public sealed partial class SkiaRenderer
         }
         """));
 
+    private static readonly Lazy<SKRuntimeEffect?> UnpremultiplyShader = new(() => Compile("""
+        uniform shader inputImage;
+        float4 main(float2 p) {
+            float4 x = inputImage.eval(p);
+            float3 rgb = x.a > 0 ? floor(clamp(x.rgb / x.a, 0, 1) * 255 + .5) / 255 : float3(0);
+            return float4(rgb, x.a);
+        }
+        """));
+
+    private static (string Name, Lazy<SKRuntimeEffect?> Effect)[] RuntimeEffects =>
+    [
+        ("pointwise", PointwiseShader), ("gradient", GradientShader), ("pattern", PatternShader),
+        ("Gaussian", GaussianShader), ("morphology", MorphologyShader), ("stroke", StrokeCoverageShader),
+        ("shadow", ShadowCoverageShader), ("shadow contour", SoftShadowContourShader), ("inner style", InnerStyleShader),
+        ("outer glow", OuterGlowShader), ("bevel distance", BevelDistance), ("bevel relief", BevelBox),
+        ("bevel lighting", BevelLightingShader), ("mask", ApplyRasterMaskShader), ("clipping", RestoreClipAlpha)
+    ];
+
     public static string GpuRuntimeEffectStatus =>
-        $"Pointwise: {Status(PointwiseShader)}; gradient: {Status(GradientShader)}; pattern: {Status(PatternShader)}.";
+        string.Join("; ", RuntimeEffects.Select(item => $"{item.Name}: {Status(item.Effect)}")) + ".";
 
     private static string Status(Lazy<SKRuntimeEffect?> effect) =>
         !effect.IsValueCreated ? "cold" : effect.Value is null ? "unavailable" : "initialized";
@@ -204,13 +222,23 @@ public sealed partial class SkiaRenderer
 
     private static SKShader? BuildPointwiseShader(SKImage source, Effect[] effects, Func<byte[], SKShader?>? tileShader = null)
     {
-        if (PointwiseShader.Value is not { } pointwise || PremultiplyShader.Value is not { } premultiply ||
-            source.AlphaType is not (SKAlphaType.Unpremul or SKAlphaType.Opaque)) return null;
+        if (PointwiseShader.Value is not { } pointwise || PremultiplyShader.Value is not { } premultiply) return null;
         var shader = source.ToRawShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp,
             new SKSamplingOptions(SKFilterMode.Nearest));
         if (shader is null) return null;
         try
         {
+            if (source.AlphaType == SKAlphaType.Premul)
+            {
+                if (UnpremultiplyShader.Value is not { } unpremultiply) return null;
+                var straight = unpremultiply.ToShader(new SKRuntimeEffectUniforms(unpremultiply),
+                    new SKRuntimeEffectChildren(unpremultiply) { ["inputImage"] = shader });
+                if (straight is null) return null;
+                shader.Dispose();
+                shader = straight;
+            }
+            else if (source.AlphaType is not (SKAlphaType.Unpremul or SKAlphaType.Opaque)) return null;
+
             foreach (var effect in effects)
             {
                 var effectShader = effect.Kind switch

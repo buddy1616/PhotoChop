@@ -21,6 +21,10 @@ public static class ProjectFile
     public static void Save(string path, Document document)
     {
         if (document.Floating is not null) throw new InvalidDataException("Resolve the floating pixels before saving the document.");
+        document = document.Timeline is null
+            ? document with { Timeline = new(new(), [AnimationTimeline.Capture(document)]) }
+            : AnimationTimeline.AtKeyFrame(document, 0);
+        AnimationTimeline.Validate(document.Timeline!);
         var full = Path.GetFullPath(path);
         var temp = Path.Combine(Path.GetDirectoryName(full)!, $".{Guid.NewGuid():N}.tmp");
         try
@@ -102,7 +106,7 @@ public static class ProjectFile
                     using var output = archive.CreateEntry(ProfilePath).Open();
                     output.Write(profile);
                 }
-                var json = JsonSerializer.SerializeToUtf8Bytes(new Manifest(14, document, resources, masks, shifts, layerChannels,
+                var json = JsonSerializer.SerializeToUtf8Bytes(new Manifest(15, document, resources, masks, shifts, layerChannels,
                     extraChannels, document.IccProfile is not null), Format.Json);
                 if (json.Length > MaxManifestBytes) throw new InvalidDataException("CHOP manifest exceeds the supported size.");
                 using var manifest = archive.CreateEntry("manifest.json").Open();
@@ -130,7 +134,7 @@ public static class ProjectFile
         using var stream = entry.Open();
         var manifest = JsonSerializer.Deserialize<Manifest>(stream, Format.Json)
             ?? throw new InvalidDataException("Invalid CHOP manifest.");
-        if (manifest.Version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12 or 13 or 14)) throw new InvalidDataException($"Unsupported CHOP version {manifest.Version}.");
+        if (manifest.Version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12 or 13 or 14 or 15)) throw new InvalidDataException($"Unsupported CHOP version {manifest.Version}.");
         var doc = manifest.Document ?? throw new InvalidDataException("Missing document.");
         if (manifest.Resources is null || doc.Layers is null || doc.Metadata is null ||
             !Format.ValidId(doc.Id) || doc.ColorSpace != "sRGB" || doc.PixelsPerInch is < 1 or > 100000 ||
@@ -227,6 +231,15 @@ public static class ProjectFile
                 layer = layer with { Transform = layer.Transform with { Warp = matrix == Projective.Identity ? null : matrix }, SpatialEdits = null };
             }
             Format.Color(layer.Color);
+            if (!double.IsFinite(layer.CornerRadius) || layer.CornerRadius is < 0 or > Format.MaxDimension)
+                throw new InvalidDataException("Invalid shape corner radius.");
+            if (layer.Layout is { } layout)
+            {
+                if (!layer.IsLayoutGroup && !layer.IsLayoutObject) throw new InvalidDataException("Invalid layout layer.");
+                layout.Validate();
+                Format.Dimensions(layer.Width, layer.Height);
+                if (layer.IsLayoutObject) LayoutGeometry.ValidateBuffer(layer);
+            }
             RichText.Check(layer.Typography);
             if (!double.IsFinite(layer.TextBend) || layer.TextBend is < -1 or > 1)
                 throw new InvalidDataException("Invalid text bend.");
@@ -304,8 +317,9 @@ public static class ProjectFile
                     if (originalProxy.Rgba.AsSpan().SequenceEqual(pixels.Rgba)) pixels = originalProxy;
                 }
             }
-            return layer with { Pixels = pixels, Mask = mask, PixelShifts = shifts, SourceChannels = source,
+            var restored = layer with { Pixels = pixels, Mask = mask, PixelShifts = shifts, SourceChannels = source,
                 Children = layer.Children.Select(Restore).ToArray() };
+            return restored.Puppet is not null ? PuppetRig.Synchronize(restored) : restored;
         }
         var channelIds = new HashSet<string>();
         var extra = (manifest.Channels ?? []).Select(channel =>
@@ -327,9 +341,24 @@ public static class ProjectFile
             profileData.ReadExactly(profile);
         }
         var result = doc with { Channels = extra, Layers = doc.Layers.Select(Restore).ToArray(), IccProfile = profile };
+        CheckLayoutTree(result.Layers);
+        if (result.Timeline is { } timeline)
+        {
+            AnimationTimeline.Validate(timeline);
+            result = AnimationTimeline.AtKeyFrame(result, 0);
+        }
         if (manifest.Resources.Keys.Any(id => !ids.Contains(id)) || manifest.Masks?.Keys.Any(id => !ids.Contains(id)) == true ||
             manifest.Shifts?.Keys.Any(id => !ids.Contains(id)) == true || manifest.LayerChannels?.Keys.Any(id => !ids.Contains(id)) == true)
             throw new InvalidDataException("Unreferenced raster resource.");
         return result;
     }
+    private static void CheckLayoutTree(Layer[] layers, Layer? layoutGroup = null)
+    {
+        foreach (var layer in layers)
+        {
+            if (layer.IsLayoutObject != (layoutGroup is not null)) throw new InvalidDataException("Invalid layout group membership.");
+            CheckLayoutTree(layer.Children, layer.IsLayoutGroup ? layer : null);
+        }
+    }
+
 }

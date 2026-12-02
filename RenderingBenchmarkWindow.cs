@@ -120,6 +120,12 @@ public partial class MainWindow
                         int measured = SampleCount(scenario);
                         RenderDiagnosticSnapshot? before = null;
                         EffectBenchmarkFidelity? fidelity = null;
+                        var current = scenario.Start?.Invoke(engine, document) ?? document;
+                        if (scenario.Start is not null)
+                        {
+                            var setup = tryGpu ? gpuBenchmark!.TryComposite(benchmarkRenderer, current, gpuResources).Pixels : null;
+                            _ = setup ?? benchmarkRenderer.Composite(current);
+                        }
                         for (int sample = -unmeasured; sample < measured; sample++)
                         {
                             token.ThrowIfCancellationRequested();
@@ -131,11 +137,50 @@ public partial class MainWindow
                                 before = diagnostics.Snapshot();
                             long start = Stopwatch.GetTimestamp();
                             int index = scenario.ExpectedEffects is null ? Math.Max(sample, 0) % scenario.Samples : sample + 1;
-                            var target = scenario.Prepare(engine, document, Math.Max(index, 0));
+                            var target = scenario.Prepare(engine, current, Math.Max(index, 0));
+                            if (scenario.Start is not null) current = target;
                             double command = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                             start = Stopwatch.GetTimestamp();
-                            var (accelerated, backend) = tryGpu
-                                ? SkiaRenderer.GpuIneligibilityReason(target) is { } reason
+                            WindowsGpuCompositor.Result? viewportResult = null;
+                            if (tryGpu && scenario.ShareViewport)
+                            {
+                                var presented = gpuBenchmark!.TryRender(benchmarkRenderer, target, gpuResources, shareViewport: true);
+                                if (presented.Shared is null)
+                                    viewportResult = presented;
+                                else if (presented.Shared is { } shared)
+                                {
+                                    using (shared)
+                                    {
+                                        double sharedRender = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                                        var attached = await dispatcher.InvokeAsync(() =>
+                                        {
+                                            using var image = new SharedViewportImage();
+                                            long begin = Stopwatch.GetTimestamp();
+                                            bool success;
+                                            try { success = image.Attach(shared, width, height); }
+                                            catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)
+                                            { success = false; }
+                                            diagnostics.RecordElapsed("Benchmark shared WPF surface attachment (CPU)", begin);
+                                            if (success) progress.Value++;
+                                            return (success, Stopwatch.GetElapsedTime(begin).TotalMilliseconds);
+                                        }, DispatcherPriority.Background, token);
+                                        if (attached.success)
+                                        {
+                                            if (sample >= 0)
+                                            {
+                                                backends.Add(presented.Backend);
+                                                diagnostics.Backend(presented.Backend);
+                                                samples.Add((command, sharedRender, 0, attached.Item2));
+                                            }
+                                            continue;
+                                        }
+                                        diagnostics.Count("Benchmark shared WPF surface attachment fallback");
+                                    }
+                                }
+                            }
+                            var (accelerated, backend) = viewportResult is { } tried ? (tried.Pixels, tried.Backend) : tryGpu
+                                ? scenario.ForceCpu ? ((Pixels?)null, "CPU · historical benchmark route") :
+                                    SkiaRenderer.GpuIneligibilityReason(target) is { } reason
                                     ? ((Pixels?)null, $"CPU · {reason}") : gpuBenchmark!.TryComposite(benchmarkRenderer, target, gpuResources)
                                 : ((Pixels?)null, "CPU");
                             var pixels = accelerated ?? benchmarkRenderer.Composite(target);

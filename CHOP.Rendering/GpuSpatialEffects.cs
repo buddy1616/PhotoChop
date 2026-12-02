@@ -76,23 +76,23 @@ public sealed partial class SkiaRenderer
 
     public sealed partial class GpuCompositor
     {
-        private bool TryDrawStroke(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect)
+        private bool TryDrawStroke(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect, StyleStage? stage = null)
         {
             int total = (int)Math.Round(effect.A);
             int outside = effect.Alignment switch { StrokeAlignment.Outside => total, StrokeAlignment.Center => total / 2, _ => 0 };
             int inside = total - outside;
             if (total < 1 || outside > MaxMorphologyRadius || inside > MaxMorphologyRadius ||
-                effect.Stops is { Length: > 0 } || (inside != 0 && effect.Mode != Blend.Normal)) return false;
+                (effect.Stops is { Length: > 0 } && !CanRunPointwise(StrokeGradient(effect)))) return false;
 
-            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect,
+            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect, stage,
                 pixels => new(-outside, -outside, pixels.Width + 2 * outside, pixels.Height + 2 * outside),
                 (image, region) => RenderStroke(image, region.Width, region.Height, outside, inside, effect, CreateSpatialSurface));
         }
 
-        private bool TryDrawHardShadow(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect)
+        private bool TryDrawHardShadow(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect, StyleStage? stage = null)
         {
             if (effect.Spread != 100 || effect.Size > MaxMorphologyRadius) return false;
-            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect,
+            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect, stage,
                 pixels => HardShadowBounds(pixels.Width, pixels.Height, effect).Region,
                 (image, region) =>
                 {
@@ -101,7 +101,7 @@ public sealed partial class SkiaRenderer
                 });
         }
 
-        private bool TryDrawSoftShadow(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect)
+        private bool TryDrawSoftShadow(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner, Effect effect, StyleStage? stage = null)
         {
             double sigma = effect.Size * (1 - effect.Spread / 100);
             int spread = (int)Math.Round(effect.Size * effect.Spread / 100);
@@ -114,7 +114,7 @@ public sealed partial class SkiaRenderer
             int dx = (int)Math.Round(Math.Cos(angle) * effect.B), dy = (int)Math.Round(Math.Sin(angle) * effect.B);
             int left = dx - spread - padding, top = dy - spread - padding;
             int x = Math.Min(0, left), y = Math.Min(0, top);
-            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect,
+            return DrawCachedSpatial(target, layer, fillArea, paint, owner, effect, stage,
                 pixels => new(x, y, pixels.Width + Math.Max(0, dx + spread + padding) - x,
                     pixels.Height + Math.Max(0, dy + spread + padding) - y),
                 (image, region) =>
@@ -155,12 +155,15 @@ public sealed partial class SkiaRenderer
         }
 
         private bool DrawCachedSpatial(SKCanvas target, Layer layer, Area? fillArea, SKPaint paint, object? owner,
-            Effect effect, Func<Pixels, Area> bounds, Func<SKImage, Area, SKImage?> render)
+            Effect effect, StyleStage? stage, Func<SKSizeI, Area> bounds, Func<SKImage, Area, SKImage?> render)
         {
+            if (stage is not null)
+                return DrawStyleStage(stage, effect, bounds, render, owner);
+
             var source = renderer.PrepareLayer(layer, [], fillArea: fillArea);
             if (source is null) return true;
             var pixels = source.Pixels;
-            var region = bounds(pixels);
+            var region = bounds(new(pixels.Width, pixels.Height));
             if (pixels.Native is not null || Math.Max(region.Width, region.Height) > context.MaxRenderTargetSize) return false;
             var diagnostics = renderer.Diagnostics;
             var key = effectKeys.GetOrCreateValue(pixels).Get(pixels, [effect], out var expired);
@@ -186,10 +189,20 @@ public sealed partial class SkiaRenderer
             catch (PointwiseUnavailableException) { return false; }
         }
 
-        private SKSurface? CreateSpatialSurface(int width, int height)
+        private long spatialAllocations;
+
+        private SKSurface? CreateSpatialSurface(int width, int height) =>
+            AllocateSpatialSurface(new(width, height, SKColorType.Rgba8888, SKAlphaType.Premul));
+
+        private SKSurface? AllocateSpatialSurface(SKImageInfo info)
         {
-            var info = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
+            using var timing = renderer.Diagnostics?.Measure("GPU spatial target allocation (CPU)");
             var result = SKSurface.Create(context, true, info);
+            if (result is not null)
+            {
+                spatialAllocations++;
+                renderer.Diagnostics?.Count("GPU spatial target allocation bytes", (long)info.RowBytes * info.Height);
+            }
             result?.Canvas.Clear(SKColors.Transparent);
             return result;
         }
@@ -261,15 +274,38 @@ public sealed partial class SkiaRenderer
         if (coverage is null) return null;
         using var surface = createSurface(width, height);
         if (surface is null) return null;
-        if (inside == 0) DrawPointwiseShader(surface.Canvas, coverage);
-        surface.Canvas.DrawImage(source, outside, outside);
-        if (inside > 0)
+        if (effect.Stops is { Length: > 0 })
         {
-            using var paint = new SKPaint { Shader = coverage };
-            surface.Canvas.DrawPaint(paint);
+            using var outline = createSurface(width, height);
+            if (outline is null) return null;
+            DrawPointwiseShader(outline.Canvas, coverage);
+            using var image = outline.Snapshot();
+            using var gradient = BuildPointwiseShader(image, [StrokeGradient(effect)]);
+            if (gradient is null) return null;
+            if (inside > 0) surface.Canvas.DrawImage(source, outside, outside);
+            DrawOutline(gradient);
+            if (inside == 0) surface.Canvas.DrawImage(source, outside, outside);
+        }
+        else
+        {
+            if (inside == 0) DrawOutline(coverage);
+            surface.Canvas.DrawImage(source, outside, outside);
+            if (inside > 0) DrawOutline(coverage);
         }
         return surface.Snapshot();
+
+        void DrawOutline(SKShader shader)
+        {
+            var mode = inside == 0 ? Blend.Normal : effect.Mode;
+            using var blender = CreateBlender(mode);
+            using var paint = new SKPaint { Shader = shader, BlendMode = ToSkiaBlend(mode) };
+            if (blender is not null) paint.Blender = blender;
+            surface.Canvas.DrawPaint(paint);
+        }
     }
+
+    private static Effect StrokeGradient(Effect effect) =>
+        effect with { Kind = EffectKind.GradientOverlay, A = effect.B, Opacity = 1, Mode = Blend.Normal };
 
     private static SKImage? Morphology(SKShader input, int width, int height, int radius, bool grow,
         Func<int, int, SKSurface?> createSurface)

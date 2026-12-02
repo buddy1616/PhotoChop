@@ -3,7 +3,8 @@ using Chop.Core;
 namespace Chop.Rendering;
 
 public sealed record RenderBenchmarkScenario(string Name, int Samples,
-    Func<CommandEngine, Document, int, Document> Prepare, bool Cold = false, EffectKind[]? ExpectedEffects = null);
+    Func<CommandEngine, Document, int, Document> Prepare, bool Cold = false, EffectKind[]? ExpectedEffects = null, bool ForceCpu = false,
+    Func<CommandEngine, Document, Document>? Start = null, bool ShareViewport = false);
 
 public static partial class RenderBenchmarkWorkload
 {
@@ -17,6 +18,9 @@ public static partial class RenderBenchmarkWorkload
     {
         new("Cold render", 1, (_, doc, _) => doc),
         new("Cached renders", 5, (_, doc, _) => doc),
+        new("Shared viewport / cached frames", 4, (_, doc, _) => doc, ShareViewport: true),
+        new("Shared viewport / opacity edits", 4, (engine, doc, sample) =>
+            engine.Preview(doc, Command.Of("layer.opacity", .9 - sample * .08, "layer-1")), ShareViewport: true),
         new("Move layer", 3, (engine, doc, sample) => engine.Preview(doc,
             Command.Of("layer.move", new PointD(18 + sample * 14, 25), "layer-1"))),
         new("Opacity and blend edits", 3, (engine, doc, sample) =>
@@ -37,9 +41,22 @@ public static partial class RenderBenchmarkWorkload
             return engine.Preview(masked, Command.Of("mask.paintStroke", Stroke(doc, 0, TonalStroke.None) with { Erase = true }, "layer-1"));
         }),
         new("Clipping stack and CPU fallback", 1, (engine, doc, _) => engine.Preview(doc,
-            Command.Of("layer.clipping", true, "layer-2"))),
+            Command.Of("layer.clipping", true, "layer-2")), ForceCpu: true),
         new("Repeated clipping fallback", 3, (engine, doc, _) => engine.Preview(doc,
+            Command.Of("layer.clipping", true, "layer-2")), ForceCpu: true),
+        new("GPU clipping stack", 3, (engine, doc, _) => engine.Preview(doc,
             Command.Of("layer.clipping", true, "layer-2"))),
+        new("GPU raster mask edits", 3, (engine, doc, sample) =>
+        {
+            var clean = IsolateEffect(doc);
+            var masked = engine.Preview(clean, Command.Of("mask.add", 0, "layer-1"));
+            return engine.Preview(masked, Command.Of("mask.paintStroke", Stroke(doc, sample, TonalStroke.None) with { Erase = true }, "layer-1"));
+        }),
+        new("Consecutive raster strokes", 3, (engine, doc, sample) => Paint(engine, doc, sample, TonalStroke.None),
+            Start: (_, doc) => IsolateEffect(doc)),
+        new("Consecutive mask strokes", 3, (engine, doc, sample) => engine.Preview(doc,
+                Command.Of("mask.paintStroke", Stroke(doc, sample, TonalStroke.None) with { Erase = true }, "layer-1")),
+            Start: (engine, doc) => engine.Preview(IsolateEffect(doc), Command.Of("mask.add", 0, "layer-1"))),
         new("Render without effects", 3, (_, doc, _) => IsolateEffect(doc)),
         new("Isolated Color Overlay", 5, (_, doc, sample) => IsolateEffect(doc,
             doc.Layers[1].Effects[1] with { Opacity = .3 + sample * .08 })),

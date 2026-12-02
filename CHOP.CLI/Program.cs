@@ -1,6 +1,14 @@
 using Chop.Core;
 using Chop.Rendering;
 
+if (args is ["benchmark-move"])
+{
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(
+        Enumerable.Range(1, 3).Select(run => new { Run = run, Scenarios = MoveGestureBenchmark.Run(1536, 1024) }),
+        new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+    return 0;
+}
+
 if (args.Length is 1 or 2 && args[0] == "benchmark-render")
 {
     string option = args.Length == 2 ? args[1] : "";
@@ -16,7 +24,7 @@ if (args.Length is 1 or 2 && args[0] == "benchmark-render")
 
 if (args.Length < 2 || args[0] != "run")
 {
-    Console.Error.WriteLine("Usage: chop run script.json [name=JSON ...] or chop benchmark-render [--quick|--targeted|--full|--phase4]");
+    Console.Error.WriteLine("Usage: chop run script.json [name=JSON ...] or chop benchmark-move or chop benchmark-render [--quick|--targeted|--full|--phase4]");
     return 2;
 }
 
