@@ -13,6 +13,7 @@ public partial class MainWindow
 {
     private string? gesture;
     private string? moveId;
+    private string[]? moveContentIds;
     private Chop.Core.Transform? moveOriginal;
     private Rect? moveBounds;
     private Vector moveVisualDelta;
@@ -212,21 +213,19 @@ public partial class MainWindow
                     else if (marqueeStyle != MarqueeStyle.FixedSize) gestureStart = SnapMarqueePoint(point);
                     break;
                 case "Move":
-                    if (ActiveLayer() is not { Locked: false } target || !Editable(doc, target.Id)) { Say("Select an unlocked layer to move."); return; }
-                    if (target.Kind == LayerKind.Fill) { Say("Fill layers cover the canvas and cannot be moved."); return; }
-                    if (!target.IsLayoutObject && !target.IsLayoutGroup && target.Puppet is null && target.PuppetPart is null && target.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } selected)
+                    if (ActiveLayer() is not { } target || !TryMoveTargets(doc, target, out var targets)) return;
+                    if (targets.Length == 1 && UsesSelectionMove(doc, targets[0]) && doc.Selection is { } selected)
                     {
-                        if (target.Kind != LayerKind.Raster || !doc.Selected((int)Math.Floor(point.X), (int)Math.Floor(point.Y)) || point.X < selected.X || point.X >= selected.X + selected.Width ||
-                            point.Y < selected.Y || point.Y >= selected.Y + selected.Height) return;
+                        if (!doc.Selected((int)Math.Floor(point.X), (int)Math.Floor(point.Y))) return;
                         selectionOrigin = selected;
-                        moveId = target.Id;
+                        moveId = targets[0].Id;
                         gesture = "Move selection";
-                        BeginFloatingGesture(active, doc, target.Id);
+                        BeginFloatingGesture(active, doc, targets[0].Id);
                         canvas.CaptureMouse();
                         e.Handled = true;
                         return;
                     }
-                    StartLayerMove(doc, target);
+                    StartLayerMove(doc, target, targets);
                     break;
                 case "Burn":
                 case "Dodge":
@@ -271,11 +270,64 @@ public partial class MainWindow
         e.Handled = true;
     }
 
-    private void StartLayerMove(Document doc, Layer target)
+    private bool TryMoveTargets(Document doc, Layer activeLayer, out Layer[] targets)
+    {
+        var selected = SelectedLayers();
+        var ids = selected.Contains(activeLayer.Id) ? selected : [activeLayer.Id];
+        targets = LayerContentMove.Roots(doc, ids);
+        if (targets.All(layer => LayerContentMove.Supports(layer) && Editable(doc, layer.Id))) return true;
+        Say("Select unlocked layers with movable content.");
+        return false;
+    }
+
+    private static bool UsesSelectionMove(Document doc, Layer layer) =>
+        doc.Selection is not null && layer.Kind == LayerKind.Raster;
+
+    private bool NudgeMove(Key key, ModifierKeys modifiers)
+    {
+        if (tool is not ("Move" or "Layout") || active?.Engine.Current is not { } doc ||
+            ActiveLayer() is not { } layer || interactiveTransform is not null || gesture is not null ||
+            guideDrag is not null || editingText is not null ||
+            Keyboard.FocusedElement is ComboBox or Slider || modifiers is not (ModifierKeys.None or ModifierKeys.Shift))
+            return false;
+        double step = modifiers == ModifierKeys.Shift ? 10 : 1;
+        var delta = key switch
+        {
+            Key.Left => new PointD(-step, 0),
+            Key.Right => new PointD(step, 0),
+            Key.Up => new PointD(0, -step),
+            Key.Down => new PointD(0, step),
+            _ => default
+        };
+        if (delta == default) return false;
+        if (!TryMoveTargets(doc, layer, out var targets) || active is not { } session) return true;
+        session.KeepMoveFrame = true;
+        bool moved = targets.Length == 1
+            ? Run(UsesSelectionMove(doc, targets[0]) ? "layer.moveSelection" : "layer.moveContent", delta, targets[0].Id)
+            : Run("layers.moveContent", new ContentMove(targets.Select(item => item.Id).ToArray(), delta));
+        if (!moved) session.KeepMoveFrame = false;
+        return true;
+    }
+
+    private void StartLayerMove(Document doc, Layer target, Layer[]? targets = null)
     {
         using var timing = renderer.Diagnostics?.Measure("Interactive whole-layer pointer down");
+        if (targets is { Length: 1 }) target = targets[0];
         moveId = target.Id;
         moveOriginal = target.Transform;
+        if (targets is { Length: > 1 })
+        {
+            moveContentIds = targets.Select(item => item.Id).ToArray();
+            moveBounds = null;
+            foreach (var item in targets)
+            {
+                if (SkiaRenderer.MoveBounds(doc, item) is not { } itemBounds) continue;
+                var rect = new Rect(itemBounds.Left, itemBounds.Top, Math.Max(0, itemBounds.Width), Math.Max(0, itemBounds.Height));
+                moveBounds = moveBounds is { } prior ? Rect.Union(prior, rect) : rect;
+            }
+            moveVisualDelta = default;
+            return;
+        }
         moveParentInverse = SKMatrix.Identity;
         var parent = doc.AllLayers().FirstOrDefault(layer => layer.Children.Any(child => child.Id == target.Id));
         var parentWorld = parent is null ? SKMatrix.Identity :
@@ -432,6 +484,7 @@ public partial class MainWindow
         var lineDrag = layoutLineDrag;
         var lineArgs = completed == "Layout endpoint" ? LayoutEndpointAt(end) : null;
         var contentDelta = new PointD(moveVisualDelta.X, moveVisualDelta.Y);
+        var contentIds = moveContentIds;
         bool layoutMove = tool == "Layout";
         var moved = movePreview;
         var original = moveOriginal;
@@ -508,15 +561,22 @@ public partial class MainWindow
                 break;
             case "Move":
                 using (renderer.Diagnostics?.Measure("Interactive whole-layer pointer up and command"))
-                if (moved is not null && original is not null && moved != original)
                 {
-                    var moveSession = active;
-                    if (moveSession is not null) moveSession.KeepMoveFrame = true;
-                    var delta = layoutMove ? new PointD(moved.X - original.X, moved.Y - original.Y) : contentDelta;
-                    if (!Run(layoutMove ? "layer.move" : "layer.moveContent", delta, id) && moveSession is not null)
+                    if (contentIds is not null && contentDelta != default && active is { } batchSession)
                     {
-                        moveSession.KeepMoveFrame = false;
-                        ClearTextMovePreview(moveSession);
+                        batchSession.KeepMoveFrame = true;
+                        if (!Run("layers.moveContent", new ContentMove(contentIds, contentDelta))) batchSession.KeepMoveFrame = false;
+                    }
+                    else if (moved is not null && original is not null && moved != original)
+                    {
+                        var moveSession = active;
+                        if (moveSession is not null) moveSession.KeepMoveFrame = true;
+                        var delta = layoutMove ? new PointD(moved.X - original.X, moved.Y - original.Y) : contentDelta;
+                        if (!Run(layoutMove ? "layer.move" : "layer.moveContent", delta, id) && moveSession is not null)
+                        {
+                            moveSession.KeepMoveFrame = false;
+                            ClearTextMovePreview(moveSession);
+                        }
                     }
                 }
                 break;
@@ -706,6 +766,7 @@ public partial class MainWindow
         }
         selectionOrigin = null;
         moveId = null;
+        moveContentIds = null;
         layoutLineDrag = null;
         layoutRotationDrag = null;
         puppetDrag = null;
@@ -1123,6 +1184,7 @@ public partial class MainWindow
         if (Keyboard.FocusedElement is TextBoxBase or PasswordBox ||
             Menus.Items.OfType<MenuItem>().Any(menu => menu.IsSubmenuOpen)) return;
         var modifiers = Keyboard.Modifiers;
+        if (NudgeMove(e.Key, modifiers)) { e.Handled = true; return; }
         if (((e.Key == Key.A || e.Key == Key.T) && modifiers == ModifierKeys.Control) ||
             (e.Key == Key.I && modifiers is ModifierKeys.Control or (ModifierKeys.Control | ModifierKeys.Shift)))
         {

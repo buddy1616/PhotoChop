@@ -316,12 +316,13 @@ public partial class MainWindow
             for (int x = area.X; x < area.X + area.Width; x++)
             {
                 int pixel = y * width + x, i = pixel * 4;
-                bool target = document.Selected(Math.Min(document.Width - 1, (int)((x + .5) / scale)),
+                byte coverage = document.SelectionAmount(Math.Min(document.Width - 1, (int)((x + .5) / scale)),
                     Math.Min(document.Height - 1, (int)((y + .5) / scale)));
+                bool target = coverage != 0;
                 overlay[i] = 35;
                 overlay[i + 1] = target ? (byte)50 : (byte)235;
                 overlay[i + 2] = target ? (byte)255 : (byte)20;
-                overlay[i + 3] = target ? (byte)120 : mask[pixel] != 0 && thumbnailRgba[i + 3] != 0 ? (byte)93 : (byte)0;
+                overlay[i + 3] = target ? (byte)((120 * coverage + 127) / 255) : mask[pixel] != 0 && thumbnailRgba[i + 3] != 0 ? (byte)93 : (byte)0;
             }
             tint.WritePixels(new Int32Rect(area.X, area.Y, area.Width, area.Height), overlay, width * 4, area.X, area.Y);
             InvalidateVisual();

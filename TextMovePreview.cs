@@ -115,6 +115,18 @@ public partial class MainWindow
             delta += snapped.Location - shifted.Location;
         }
 
+        if (moveContentIds is not null)
+        {
+            moveVisualDelta = delta;
+            if (moveBounds is { } groupOutline)
+            {
+                groupOutline.Offset(delta);
+                canvas.MoveOutline = groupOutline;
+            }
+            canvas.InvalidateVisual();
+            return;
+        }
+
         var mapped = moveParentInverse.MapVector((float)delta.X, (float)delta.Y);
         var original = moveOriginal!;
         var placement = original with { X = original.X + mapped.X, Y = original.Y + mapped.Y };
