@@ -53,6 +53,7 @@ public partial class MainWindow : Window
         public bool Recording { get; set; } = true;
         public bool HistoryEdited { get; set; }
         public string? ActiveId { get; set; }
+        public (string LayerId, bool Mask, PointD End)? LastPaintStroke { get; set; }
         public HashSet<string> Collapsed { get; } = [];
         public string? MaskTarget { get; set; }
         public double Zoom { get; set; } = 1;
@@ -1352,9 +1353,12 @@ public partial class MainWindow : Window
     private void Say(string? message = null)
     {
         var doc = active?.Engine.Current;
+        string maskStatus = active?.VectorMaskTarget is not null
+            ? active.VectorMaskOnly ? "Vector mask selected (mask only)    ·    " : "Vector mask selected    ·    "
+            : active?.MaskTarget is not null ? "Mask selected    ·    " : "";
         Status.Text = message ?? (doc is null ? "Ctrl+N  New document    ·    Ctrl+O  Open document"
             : $"{doc.Width} × {doc.Height} px    ·    {active!.Zoom:P0}    ·    {ActiveLayer()?.Name ?? "No layer"}    ·    " +
-                (lastCursor is { } p ? $"X {Math.Floor(p.X)}  Y {Math.Floor(p.Y)}" : "X —  Y —"));
+                maskStatus + (lastCursor is { } p ? $"X {Math.Floor(p.X)}  Y {Math.Floor(p.Y)}" : "X —  Y —"));
     }
 
     private static Button Button(string text, Action action, string? tip = null)

@@ -11,7 +11,7 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
-    private sealed class TransformInteraction(Session session, string id, SpatialKind kind, Area source, bool layoutGroup, bool puppetGroup)
+    private sealed class TransformInteraction(Session session, string id, SpatialKind kind, Area source, bool layoutGroup, bool puppetTransform)
     {
         public Session Session { get; } = session;
         public string Id { get; } = id;
@@ -31,7 +31,7 @@ public partial class MainWindow
         public int Handle { get; set; }
         public int Axis { get; set; }
         public bool LayoutGroup { get; } = layoutGroup;
-        public bool PreserveGroup { get; } = layoutGroup || puppetGroup;
+        public bool PreserveGroup { get; } = layoutGroup || puppetTransform;
         public bool PreparingImage { get; set; }
         public bool RenderingPreview { get; set; }
         public Command Command => Chop.Core.Command.Of(PreserveGroup ? "layer.warp" : "layer.warpPixels", Args, Id);
@@ -47,9 +47,9 @@ public partial class MainWindow
     private void BeginTransform(SpatialKind kind)
     {
         if (active?.Engine.Current is not { } doc || ActiveLayer() is not { } layer) return;
-        if (layer.PuppetPart is not null) { EditPuppet(layer); return; }
+        if (layer.PuppetPart is not null && kind == SpatialKind.Skew) { Say("Puppet joints support affine transforms."); return; }
         if (layer.IsLayoutObject || layer.IsLayoutGroup && kind == SpatialKind.Skew) { EditLayout(layer); return; }
-        var selection = layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text || layer.IsLayoutGroup || layer.Puppet is not null ? null : doc.Selection;
+        var selection = layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text || layer.IsLayoutGroup || layer.Puppet is not null || layer.PuppetPart is not null ? null : doc.Selection;
         if (layer.Kind is LayerKind.Effect or LayerKind.Fill || !Editable(doc, layer.Id) || (selection is not null && layer.Kind != LayerKind.Raster))
         {
             Say("Select an unlocked raster layer to transform selected pixels.");
@@ -62,7 +62,13 @@ public partial class MainWindow
                 ? new Area((int)Math.Floor(fast.Left), (int)Math.Floor(fast.Top), (int)Math.Ceiling(fast.Width), (int)Math.Ceiling(fast.Height))
                 : renderer.VisibleLayerBounds(doc, layer.Id)) ??
             (layer.Kind == LayerKind.Path ? PathControlBounds(doc, layer) : null) ?? source)) return;
-        var state = interactiveTransform = new(active, layer.Id, kind, source, layer.IsLayoutGroup, layer.Puppet is not null);
+        var state = interactiveTransform = new(active, layer.Id, kind, source, layer.IsLayoutGroup, layer.Puppet is not null || layer.PuppetPart is not null);
+        if (layer.PuppetPart is { } joint && SkiaRenderer.WorldMatrix(doc.Layers, layer.Id, SkiaSharp.SKMatrix.Identity) is { } world)
+        {
+            var pivot = (joint.Binding ?? Projective.Identity).Inverse().Map(joint.Pivot.X, joint.Pivot.Y);
+            var position = world.MapPoint((float)pivot.X, (float)pivot.Y);
+            state.Origin = new(position.X, position.Y);
+        }
         if (kind != SpatialKind.Skew && !state.PreserveGroup && doc.Floating is null)
             _ = PrepareTransformImage(state, doc, layer);
         ShowTransformBox();

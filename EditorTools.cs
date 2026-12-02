@@ -20,6 +20,7 @@ public partial class MainWindow
     private Document? preview;
     private Command? paintPreview;
     private object? paintGesture;
+    private bool straightPaintStroke;
     private TonalDragPreview? tonalDrag;
     private BrushDragPreview? brushDrag;
     private bool committingPaintStroke;
@@ -235,7 +236,13 @@ public partial class MainWindow
                     { Say("Select an unlocked raster layer to paint."); return; }
                     if (StrokeTone(tool) != TonalStroke.None && (raster.Kind != LayerKind.Raster || active.MaskTarget == raster.Id))
                     { Say("Select raster pixels to burn or dodge."); return; }
-                    stroke.Add(new(point.X, point.Y));
+                    var hit = new PointD(point.X, point.Y);
+                    bool paintsMask = tool == "Masker" || active.MaskTarget == raster.Id;
+                    straightPaintStroke = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) &&
+                        active.LastPaintStroke is { } anchor && anchor.LayerId == raster.Id && anchor.Mask == paintsMask;
+                    if (straightPaintStroke && active.LastPaintStroke is { } previous && previous.End != hit)
+                        stroke.Add(previous.End);
+                    stroke.Add(hit);
                     if (tool is "Brush" or "Burn" or "Dodge")
                     {
                         paintGesture = new object();
@@ -243,7 +250,7 @@ public partial class MainWindow
                         {
                             brushDrag = new(canvas, doc, new StrokeArgs([], brushSize, hardness, brushOpacity, foreground, false, Pencil: pencilMode));
                             canvas.ActiveBrush = brushDrag;
-                            brushDrag.Add(stroke[^1]);
+                            foreach (var sample in stroke) brushDrag.Add(sample);
                         }
                         else PreviewStroke(raster.Id);
                     }
@@ -331,7 +338,7 @@ public partial class MainWindow
             case "Masker":
             case "Brush":
             case "Eraser":
-                if (stroke.Count < 99999 && (point - new Point(stroke[^1].X, stroke[^1].Y)).Length >= .25)
+                if (!straightPaintStroke && stroke.Count < 99999 && (point - new Point(stroke[^1].X, stroke[^1].Y)).Length >= .25)
                 {
                     stroke.Add(new(point.X, point.Y));
                     if (brushDrag is { } brush) brush.Add(stroke[^1]);
@@ -406,16 +413,16 @@ public partial class MainWindow
         int x = (int)Math.Floor(bounds.X), y = (int)Math.Floor(bounds.Y);
         var area = new Area(x, y, (int)Math.Ceiling(bounds.Right) - x, (int)Math.Ceiling(bounds.Bottom) - y);
         bool renderedStroke = paintGesture is not null;
-        if (renderedStroke && stroke.Count < 100000 && stroke[^1] != new PointD(end.X, end.Y))
+        if (!straightPaintStroke && stroke.Count is > 0 and < 100000 && stroke[^1] != new PointD(end.X, end.Y))
             stroke.Add(new(end.X, end.Y));
         var brushPreview = brushDrag;
         if (brushPreview is not null)
         {
-            brushPreview.Add(new(end.X, end.Y));
+            brushPreview.Add(stroke[^1]);
             brushPreview.Flush(finish: true);
         }
         var tonal = tonalDrag;
-        tonal?.Add(new(end.X, end.Y), finish: true);
+        if (tonal is not null) tonal.Add(stroke[^1], finish: true);
         var points = stroke.ToArray();
         var lasso = completed == "Lasso" ? lassoPoints.Append(new PointD(end.X, end.Y)).ToArray() : [];
         if (completed == "Move" && active.Engine.Current is { } movingDoc)
@@ -480,6 +487,7 @@ public partial class MainWindow
                         await CommitPaintStroke(active, paintTarget, paint, mask, brushPreview);
                         return;
                     }
+                    var paintSession = active;
                     var view = canvas;
                     var overlay = new EditorCanvas.PaintOverlay(paint, active.Engine.Current?.Selection);
                     view.PendingPaint.Add(overlay);
@@ -489,6 +497,7 @@ public partial class MainWindow
                         view.PendingPaint.Remove(overlay);
                         view.InvalidateVisual();
                     }
+                    else paintSession.LastPaintStroke = (paintTarget, mask || completed == "Masker", points[^1]);
                 }
                 break;
             case "Move selection":
@@ -617,6 +626,7 @@ public partial class MainWindow
         try
         {
             await session.Engine.ExecutePaintStrokeAsync(Command.Of(mask ? "mask.paintStroke" : "layer.paintStroke", paint, target));
+            session.LastPaintStroke = (target, mask, paint.Points[^1]);
             if (brush is null) session.TonalDocument = session.Engine.Current;
             committed = true;
         }
@@ -662,7 +672,7 @@ public partial class MainWindow
             var settings = new StrokeArgs([], brushSize, hardness, StrokeOpacity(tool), foreground, false, Tone: tone);
             tonalDrag = new TonalDragPreview(document, frame, layer, raster, inverse, settings);
             session.View.TonalFrame = tonalDrag.Bitmap;
-            tonalDrag.Add(stroke[^1]);
+            foreach (var sample in stroke) tonalDrag.Add(sample);
             session.View.InvalidateVisual();
             return;
         }
@@ -675,6 +685,7 @@ public partial class MainWindow
     {
         bool wasPainting = paintGesture is not null;
         paintGesture = null;
+        straightPaintStroke = false;
         paintPreview = null;
         tonalDrag = null;
         brushDrag?.Stop();

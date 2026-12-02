@@ -48,6 +48,31 @@ public sealed class PuppetTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task FreeTransformUsesJointSpaceAndPreservesDescendantsAndRotationLimits()
+    {
+        var engine = Assembly(new SkiaRenderer());
+        var before = engine.Current!;
+        var arm = LayerAt(before, "arm");
+        var hand = LayerAt(before, "hand");
+        var originalHand = hand.PuppetPart!.LocalMatrix.Map(40, 30);
+        var source = new Area(10, 20, 20, 20);
+        var corners = new PointD[] { new(30, 20), new(30, 40), new(10, 40), new(10, 20) };
+        var warp = new WarpArgs(SpatialKind.Rotate, source, corners);
+        await engine.ExecuteTransformAsync(Command.Of("layer.warp", warp, arm.Id));
+        var after = engine.Current!;
+        var posed = LayerAt(after, "arm").PuppetPart!;
+        Assert.Equal(90, posed.Joint.Rotation, 8);
+        Assert.Same(arm.Children, LayerAt(after, "arm").Children);
+        var movement = PuppetRig.Matrices(LayerAt(after, "rig"))["hand"].Map(40, 30);
+        Assert.Equal(20, movement.X, 8);
+        Assert.Equal(originalHand.X + 10, movement.Y, 8);
+
+        engine.Execute(Command.Of("puppet.configure", posed with { LockRotation = true }, arm.Id));
+        await engine.ExecuteTransformAsync(Command.Of("layer.warp", warp, arm.Id));
+        Assert.Equal(90, LayerAt(engine.Current!, arm.Id).PuppetPart!.Joint.Rotation, 8);
+    }
+
+    [Fact]
     public void ReparentAndPivotChangesPreserveAppearanceAndRejectCycles()
     {
         var renderer = new SkiaRenderer();
