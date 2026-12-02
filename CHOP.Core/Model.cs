@@ -71,6 +71,8 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
 {
     public Transform Transform { get; init; } = new();
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public LayoutSettings? Layout { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public PuppetGroup? Puppet { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public PuppetPart? PuppetPart { get; init; }
     [JsonIgnore] public bool IsLayoutGroup => Layout is not null && Kind == LayerKind.Group;
     [JsonIgnore] public bool IsLayoutObject => Layout is not null && Kind == LayerKind.Rectangle;
     public bool Visible { get; init; } = true;

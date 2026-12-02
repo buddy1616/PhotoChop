@@ -532,6 +532,7 @@ public partial class MainWindow : Window
             layoutGroupItem.IsEnabled = active?.Engine.Current is not null;
             layoutObjectItem.IsEnabled = SelectedLayoutGroup() is { Locked: false };
         };
+        Item(newLayer, "Puppet Group", CreatePuppetGroup);
         Item(newLayer, "Raster Layer", () => CreateLayer(LayerKind.Raster));
         Item(newLayer, "Fill Layer…", () => CreateLayer(LayerKind.Fill));
         Item(newLayer, "Effect Layer", () => CreateLayer(LayerKind.Effect));
@@ -1130,6 +1131,7 @@ public partial class MainWindow : Window
             active.MaskOnly is null && !active.VectorMaskOnly && active.ChannelView is null or "composite") canvas.Frame = active.Frame is { } priorFrame &&
             priorFrame.PixelWidth == doc.Width && priorFrame.PixelHeight == doc.Height ? priorFrame : null;
         canvas.Guides = preferences.ShowGuides ? doc.Guides : [];
+        RefreshPuppetOverlay(puppetDrag is not null ? preview ?? doc : doc);
         var visibleSelection = interactiveTransform is not null ? preview ?? doc : doc;
         canvas.Selection = visibleSelection.Selection;
         canvas.SelectionMask = visibleSelection.SelectionMask;

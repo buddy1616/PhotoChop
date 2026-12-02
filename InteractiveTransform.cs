@@ -11,7 +11,7 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
-    private sealed class TransformInteraction(Session session, string id, SpatialKind kind, Area source, bool layoutGroup)
+    private sealed class TransformInteraction(Session session, string id, SpatialKind kind, Area source, bool layoutGroup, bool puppetGroup)
     {
         public Session Session { get; } = session;
         public string Id { get; } = id;
@@ -26,13 +26,15 @@ public partial class MainWindow
         public bool Live { get; set; } = kind != SpatialKind.Skew;
         public bool Changed { get; set; }
         public Point Press { get; set; }
+        public Point StartOrigin { get; set; }
         public Point[]? Start { get; set; }
         public int Handle { get; set; }
         public int Axis { get; set; }
         public bool LayoutGroup { get; } = layoutGroup;
+        public bool PreserveGroup { get; } = layoutGroup || puppetGroup;
         public bool PreparingImage { get; set; }
         public bool RenderingPreview { get; set; }
-        public Command Command => Chop.Core.Command.Of(LayoutGroup ? "layer.warp" : "layer.warpPixels", Args, Id);
+        public Command Command => Chop.Core.Command.Of(PreserveGroup ? "layer.warp" : "layer.warpPixels", Args, Id);
         public long LastPreview { get; set; }
         public EditorCanvas.TransformImage? Image { get; set; }
         public Point Center => new(Corners.Average(p => p.X), Corners.Average(p => p.Y));
@@ -45,8 +47,9 @@ public partial class MainWindow
     private void BeginTransform(SpatialKind kind)
     {
         if (active?.Engine.Current is not { } doc || ActiveLayer() is not { } layer) return;
+        if (layer.PuppetPart is not null) { EditPuppet(layer); return; }
         if (layer.IsLayoutObject || layer.IsLayoutGroup && kind == SpatialKind.Skew) { EditLayout(layer); return; }
-        var selection = layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text || layer.IsLayoutGroup ? null : doc.Selection;
+        var selection = layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text || layer.IsLayoutGroup || layer.Puppet is not null ? null : doc.Selection;
         if (layer.Kind is LayerKind.Effect or LayerKind.Fill || !Editable(doc, layer.Id) || (selection is not null && layer.Kind != LayerKind.Raster))
         {
             Say("Select an unlocked raster layer to transform selected pixels.");
@@ -59,8 +62,8 @@ public partial class MainWindow
                 ? new Area((int)Math.Floor(fast.Left), (int)Math.Floor(fast.Top), (int)Math.Ceiling(fast.Width), (int)Math.Ceiling(fast.Height))
                 : renderer.VisibleLayerBounds(doc, layer.Id)) ??
             (layer.Kind == LayerKind.Path ? PathControlBounds(doc, layer) : null) ?? source)) return;
-        var state = interactiveTransform = new(active, layer.Id, kind, source, layer.IsLayoutGroup);
-        if (kind != SpatialKind.Skew && !layer.IsLayoutGroup && doc.Floating is null)
+        var state = interactiveTransform = new(active, layer.Id, kind, source, layer.IsLayoutGroup, layer.Puppet is not null);
+        if (kind != SpatialKind.Skew && !state.PreserveGroup && doc.Floating is null)
             _ = PrepareTransformImage(state, doc, layer);
         ShowTransformBox();
         RefreshTools();
@@ -171,7 +174,7 @@ public partial class MainWindow
         preview = null;
         if (state.Live && state.Changed)
         {
-            try { preview = state.Session.Engine.Preview(Command.Of("layer.warpPixels", state.Args, state.Id)); }
+            try { preview = state.Session.Engine.Preview(state.Command); }
             catch (InvalidDataException e) { Say(e.Message); }
         }
         UpdateCanvas();
@@ -243,7 +246,7 @@ public partial class MainWindow
                     Vector.Multiply(fromCorner, state.Corners[(i + 3) % 4] - corner) < 0) return 8;
             }
         }
-        return -1;
+        return state.Kind == SpatialKind.FreeTransform && InsideBox(state.Corners, p) ? 9 : -1;
     }
 
     private bool TransformMouseDown(Point point, MouseButton button)
@@ -260,6 +263,7 @@ public partial class MainWindow
         int hit = TransformHit(state, point);
         if (hit < 0) return true;
         state.Press = point;
+        state.StartOrigin = state.Origin;
         state.Start = state.Corners.ToArray();
         state.Handle = hit;
         state.Axis = 0;
@@ -275,7 +279,7 @@ public partial class MainWindow
             int hit = TransformHit(state, point);
             state.Session.View.Cursor = ToolCursors.Scaled(hit switch
             {
-                < 0 => Cursors.Arrow, 8 => ToolCursors.Rotate,
+                < 0 => Cursors.Arrow, 8 => ToolCursors.Rotate, 9 => Cursors.SizeAll,
                 _ when state.Kind == SpatialKind.Skew => Cursors.SizeAll,
                 0 or 2 => Cursors.SizeNWSE, _ => Cursors.SizeNESW
             });
@@ -284,7 +288,11 @@ public partial class MainWindow
 
         var delta = point - state.Press;
         Point[] result;
-        if (state.Handle == 8)
+        if (state.Handle == 9)
+        {
+            result = start.Select(corner => corner + delta).ToArray();
+        }
+        else if (state.Handle == 8)
         {
             double angle = Math.Atan2(point.Y - state.Origin.Y, point.X - state.Origin.X) -
                 Math.Atan2(state.Press.Y - state.Origin.Y, state.Press.X - state.Origin.X);
@@ -340,6 +348,7 @@ public partial class MainWindow
         {
             Projective.FromQuad(state.Source, result.Select(p => new PointD(p.X, p.Y)).ToArray());
             state.Corners = result;
+            if (state.Handle == 9) state.Origin = state.StartOrigin + delta;
             state.Changed = true;
             ShowTransformBox();
             PreviewTransform(force: false);

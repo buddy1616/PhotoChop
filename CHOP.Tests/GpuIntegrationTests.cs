@@ -9,6 +9,24 @@ namespace Chop.Tests;
 public sealed class GpuIntegrationTests
 {
     [EglFact]
+    public void PosedPuppetRendersOnGpuWithCpuFidelity()
+    {
+        using var egl = new EglContext();
+        var renderer = new SkiaRenderer { Diagnostics = new() };
+        var engine = PuppetTests.Assembly(renderer, 1024);
+        using var gpu = renderer.CreateGpuCompositor(egl.Skia);
+        var owner = new object();
+        Assert.NotNull(gpu.Composite(engine.Current!, cacheOwner: owner));
+        engine.Execute(Command.Of("puppet.joint", new PuppetJoint(Rotation: 90), "arm"));
+        var posed = engine.Current!;
+        var actual = Assert.IsType<Pixels>(gpu.Composite(posed, cacheOwner: owner));
+        Assert.Contains(renderer.Diagnostics.Snapshot().Metrics, metric => metric.Name == "GPU dirty region composite");
+        var fidelity = EffectBenchmarkReport.Compare(renderer.Composite(posed), actual);
+        Assert.InRange(fidelity.MaxAlphaDelta, 0, 2);
+        Assert.InRange(fidelity.MaxPremultipliedColorDelta, 0, 2);
+    }
+
+    [EglFact]
     public void SpatialAndPointwiseStylesStayResidentAndRespectCpuOverrides()
     {
         using var egl = new EglContext();

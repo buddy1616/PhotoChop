@@ -160,6 +160,9 @@ internal sealed class EditorCanvas : FrameworkElement
         presentationCollector = null;
     }
 
+    public PuppetHandle[] PuppetHandles { get; set; } = [];
+    private static readonly Pen puppetLink = new(Brushes.DeepSkyBlue, 1.5);
+
     protected override void OnRender(DrawingContext dc)
     {
         var collector = Renderer?.Diagnostics;
@@ -313,6 +316,13 @@ internal sealed class EditorCanvas : FrameworkElement
             dc.DrawGeometry(null, textBoundsBacking, geometry);
             dc.DrawGeometry(null, textBoundsPen, geometry);
         }
+        foreach (var joint in PuppetHandles)
+        {
+            var point = ToView(joint.Point);
+            if (joint.Parent is { } parent) dc.DrawLine(puppetLink, point, ToView(parent));
+        }
+        foreach (var joint in PuppetHandles)
+            dc.DrawEllipse(joint.Selected ? Brushes.DeepSkyBlue : Brushes.Black, puppetLink, ToView(joint.Point), 5, 5);
         dc.Pop();
         if (BrushPointer is { } pointer && MouseCursorVisible())
         {
