@@ -357,6 +357,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "puppet.variant" => "Switch Puppet Artwork",
         "puppet.addVariant" => "Add Puppet Artwork",
         "puppet.options" => "Set Puppet Mode",
+        "effect.paste" => "Paste Layer Effects",
         "layer.mergeDown" => "Merge Down",
         "guide.set" => $"Set {command.Read<Guide>().Axis.ToString().ToLowerInvariant()} guide",
         "guide.remove" => "Remove guide",
@@ -707,14 +708,26 @@ public sealed class CommandEngine(IRasterBackend backend)
             return path with { Transform = new Transform(Warp: backend.ParentCoordinates(staged, path).Inverse()) };
         }
 
+        Projective PuppetParentCoordinates(Layer part, PuppetPart joint)
+        {
+            var parent = backend.ParentCoordinates(doc, part);
+            if (joint.ParentId is not { } parentId) return parent;
+            var puppet = doc.AllLayers().Single(item => item.Children.Any(child => child.Id == part.Id));
+            return PuppetRig.Matrices(puppet)[parentId].Then(parent);
+        }
+
         Document ApplySpatial(Projective transform)
         {
             var layer = Wanted();
             EnsureEditable(layers, layer.Id);
-            if (layer.PuppetPart is not null)
-                throw new InvalidDataException("Edit the part’s local transform in Puppet Properties.");
             if (layer.Kind is LayerKind.Effect or LayerKind.Fill) throw new InvalidDataException("This layer type does not have transforms.");
             if (transform == Projective.Identity) return doc;
+            if (layer.PuppetPart is { } joint)
+            {
+                var parent = PuppetParentCoordinates(layer, joint);
+                var jointSpace = parent.Then(transform).Then(parent.Inverse());
+                return Edit(item => item with { PuppetPart = PuppetRig.ApplyAffine(joint, jointSpace) });
+            }
             if (layer.IsLayoutGroup)
             {
                 var mappedX = Math.Sqrt(transform.A * transform.A + transform.D * transform.D);
@@ -1330,12 +1343,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                     if (layer.PuppetPart is { } puppetPart)
                     {
                         if (puppetPart.LockPosition) return layer;
-                        var parent = backend.ParentCoordinates(doc, layer);
-                        if (puppetPart.ParentId is { } parentId)
-                        {
-                            var rig = doc.AllLayers().Single(item => item.Children.Any(child => child.Id == layer.Id));
-                            parent = PuppetRig.Matrices(rig)[parentId].Then(parent);
-                        }
+                        var parent = PuppetParentCoordinates(layer, puppetPart);
                         var local = parent.Then(PuppetRig.Translation(contentDelta.X, contentDelta.Y)).Then(parent.Inverse());
                         return layer with { PuppetPart = puppetPart with { Local = puppetPart.Joint with
                         { Position = new(puppetPart.Joint.Position.X + local.C, puppetPart.Joint.Position.Y + local.F) } } };
@@ -1719,22 +1727,41 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return With([new(flat, "Flattened", LayerKind.Raster) { Pixels = backend.CompositeForStorage(doc) }]);
             case "document.globalLight":
                 return SetLight(doc, command.Read<double>());
+            case "effect.paste":
+            {
+                var incoming = command.Read<Effect[]>();
+                var target = Wanted();
+                EnsureEditable(layers, target.Id);
+                var compatible = incoming.Where(effect => SupportsEffect(target, effect.Kind)).ToArray();
+                if (compatible.Length == 0) return doc;
+                var used = target.Effects.Select(effect => effect.Id).ToHashSet(StringComparer.Ordinal);
+                int index = 0;
+                var pastedEffects = compatible.Select(effect =>
+                {
+                    string effectId;
+                    do { effectId = $"pasted-effect-{++index}"; } while (!used.Add(effectId));
+                    var copy = effect with
+                    {
+                        Id = effectId,
+                        A = effect.UseGlobalLight ? Effect.LightAngle(effect.Kind, doc.GlobalLightAngle) : effect.A
+                    };
+                    CheckEffect(copy);
+                    return copy;
+                }).ToArray();
+                return Edit(layer => layer with { Effects = [.. layer.Effects, .. pastedEffects] });
+            }
             case "effect.add":
                 var effect = command.Read<Effect>();
                 CheckEffect(effect);
-                if (effect.Kind == EffectKind.PathFill && Wanted().Kind != LayerKind.Path)
-                    throw new InvalidDataException("The Fill effect requires a Path layer.");
-                if (effect.Kind == EffectKind.Transform && Wanted().Kind is (LayerKind.Effect or LayerKind.Fill))
-                    throw new InvalidDataException("This layer type does not have transforms.");
+                if (!SupportsEffect(Wanted(), effect.Kind))
+                    throw new InvalidDataException("This effect is incompatible with the target layer.");
                 return UpdateLightForEffect(Edit(layer => layer.Effects.Any(item => item.Id == effect.Id)
                     ? throw new InvalidDataException("Effect ID already exists.") : layer with { Effects = [.. layer.Effects, effect] }), effect);
             case "effect.update":
                 var update = command.Read<Effect>();
                 CheckEffect(update);
-                if (update.Kind == EffectKind.PathFill && Wanted().Kind != LayerKind.Path)
-                    throw new InvalidDataException("The Fill effect requires a Path layer.");
-                if (update.Kind == EffectKind.Transform && Wanted().Kind is (LayerKind.Effect or LayerKind.Fill))
-                    throw new InvalidDataException("This layer type does not have transforms.");
+                if (!SupportsEffect(Wanted(), update.Kind))
+                    throw new InvalidDataException("This effect is incompatible with the target layer.");
                 return UpdateLightForEffect(Edit(layer => layer with { Effects = UpdateEffects(layer.Effects, update.Id, list =>
                     list[list.FindIndex(item => item.Id == update.Id)] = update) }), update);
             case "effect.remove":
@@ -2165,6 +2192,13 @@ public sealed class CommandEngine(IRasterBackend backend)
         Range(t.Rotation, -360_000, 360_000);
         t.Warp?.Inverse();
     }
+
+    public static bool SupportsEffect(Layer layer, EffectKind kind) => kind switch
+    {
+        EffectKind.PathFill => layer.Kind == LayerKind.Path,
+        EffectKind.Transform => layer.Kind is not (LayerKind.Effect or LayerKind.Fill),
+        _ => Enum.IsDefined(kind)
+    };
 
     internal static void CheckEffect(Effect effect)
     {

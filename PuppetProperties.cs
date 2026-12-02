@@ -72,14 +72,19 @@ public partial class MainWindow
             fields.Children.Add(check);
             return check;
         }
-        TextBox Input(string title, string text)
+        TextBox Input(string title, string text, bool rotary = false)
         {
             Label(title);
             var box = new TextBox { Text = text };
-            fields.Children.Add(box);
+            fields.Children.Add(rotary ? AngleRow(box, signed: true) : box);
             return box;
         }
-        TextBox Number(string title, double? value) => Input(title, value?.ToString("G", CultureInfo.CurrentCulture) ?? "");
+        TextBox Number(string title, double? value, bool rotary = false)
+        {
+            var box = Input(title, value?.ToString("G", CultureInfo.CurrentCulture) ?? "", rotary);
+            NumericWheel.Enable(box);
+            return box;
+        }
         static double Read(TextBox box) => double.Parse(box.Text, CultureInfo.CurrentCulture);
         static double? Optional(TextBox box) => string.IsNullOrWhiteSpace(box.Text) ? null : Read(box);
 
@@ -112,15 +117,15 @@ public partial class MainWindow
             }
             var x = Number("Local X", part.Joint.Position.X);
             var y = Number("Local Y", part.Joint.Position.Y);
-            var angle = Number("Local rotation (degrees)", part.Joint.Rotation);
+            var angle = Number("Local rotation (degrees)", part.Joint.Rotation, rotary: true);
             var sx = Number("Scale X", part.Joint.ScaleX);
             var sy = Number("Scale Y", part.Joint.ScaleY);
             x.IsEnabled = y.IsEnabled = !part.LockPosition;
-            angle.IsEnabled = !part.LockRotation;
+            ((FrameworkElement)angle.Parent).IsEnabled = !part.LockRotation;
             sx.IsEnabled = sy.IsEnabled = !part.LockScale;
             fields.Children.Add(Button("Apply Local Transform", () => Guard(() =>
             {
-                if (Run("puppet.joint", new PuppetJoint(new(Read(x), Read(y)), Read(angle), Read(sx), Read(sy)), selected.Id))
+                if (Run("puppet.joint", part.Joint with { Position = new(Read(x), Read(y)), Rotation = Read(angle), ScaleX = Read(sx), ScaleY = Read(sy) }, selected.Id))
                     dialog.Close();
             })));
             var variant = Choice("Active artwork", selected.Children,
@@ -143,6 +148,7 @@ public partial class MainWindow
                 Save(action + " Pose", () => poses.SelectedItem is string old &&
                     Run("puppet.pose", new PuppetPoseAction(action.ToLowerInvariant(), old, name.Text), group.Id));
         }
+        fields.Children.Add(GroupPassThrough(selected));
         fields.Children.Add(Button("Close", dialog.Close));
         dialog.ShowDialog();
     }

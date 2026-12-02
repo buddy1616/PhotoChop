@@ -162,6 +162,7 @@ public partial class MainWindow
         private readonly List<SamplingStroke> strokes = [];
         private readonly double scale;
         private List<PointD>? points;
+        private bool straightSampleStroke;
         private bool sampleAll, strokeInclude;
         private double strokeRadius;
         private Point? brush;
@@ -253,7 +254,8 @@ public partial class MainWindow
         protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
         {
             if (!ImageBounds.Contains(e.GetPosition(this))) return;
-            points = [];
+            straightSampleStroke = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && strokes.Count != 0;
+            points = straightSampleStroke ? [strokes[^1].Points[^1]] : [];
             strokeRadius = Radius;
             strokeInclude = IncludesSamples;
             CaptureMouse();
@@ -265,7 +267,7 @@ public partial class MainWindow
         {
             brush = e.GetPosition(this);
             RefreshCursor();
-            if (points is not null) Sample(DocumentPoint(brush.Value));
+            if (points is not null && !straightSampleStroke) Sample(DocumentPoint(brush.Value));
             InvalidateVisual();
         }
 
@@ -273,7 +275,7 @@ public partial class MainWindow
 
         protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
         {
-            if (points is not null) Sample(DocumentPoint(e.GetPosition(this)));
+            if (points is not null && !straightSampleStroke) Sample(DocumentPoint(e.GetPosition(this)));
             ReleaseMouseCapture();
         }
 

@@ -10,6 +10,7 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
+    private const string EffectsClipboardFormat = "CHOP.LayerEffects";
     private const string MaskClipboardFormat = "CHOP.AlphaMask";
     private LayerDragAdorner? layerDragAdorner;
     private int historyContextIndex = -1;
@@ -69,6 +70,20 @@ public partial class MainWindow
                 Item(menu, "Delete Vector Mask", () => Run("vectorMask.remove", 0, layer.Id, layer.Id));
             }
             if (layer.Kind == LayerKind.Text) Item(menu, "Edit Text…", () => EditText(layer));
+            Item(menu, "Copy Effects", () => Guard(() =>
+                Clipboard.SetData(EffectsClipboardFormat, JsonSerializer.Serialize(layer.Effects, Format.Json))))
+                .IsEnabled = layer.Effects.Length > 0;
+            Item(menu, "Paste Effects", () => Guard(() =>
+            {
+                if (Clipboard.GetData(EffectsClipboardFormat) is not string json) return;
+                var effects = JsonSerializer.Deserialize<Effect[]>(json, Format.Json);
+                if (effects is null || !effects.Any(effect => CommandEngine.SupportsEffect(layer, effect.Kind)))
+                {
+                    Say("The clipboard has no effects compatible with this layer.");
+                    return;
+                }
+                Run("effect.paste", effects, layer.Id);
+            })).IsEnabled = Clipboard.ContainsData(EffectsClipboardFormat) && Editable(active!.Engine.Current!, layer.Id);
             Item(menu, "Duplicate", () => Duplicate(layer.Id));
             Item(menu, $"Bake {kind}…", () =>
             {

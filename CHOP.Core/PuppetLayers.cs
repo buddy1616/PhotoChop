@@ -2,10 +2,10 @@ namespace Chop.Core;
 
 public enum PuppetMode { Rig, Pose }
 
-public sealed record PuppetJoint(PointD Position = default, double Rotation = 0, double ScaleX = 1, double ScaleY = 1)
+public sealed record PuppetJoint(PointD Position = default, double Rotation = 0, double ScaleX = 1, double ScaleY = 1, Projective? Affine = null)
 {
     public Projective Matrix(PointD pivot, PointD attachment) =>
-        PuppetRig.Translation(-pivot.X, -pivot.Y)
+        (Affine ?? Projective.Identity).Then(PuppetRig.Translation(-pivot.X, -pivot.Y))
             .Then(new Transform(Position.X + attachment.X, Position.Y + attachment.Y, ScaleX, ScaleY, Rotation).NativeMatrix());
 }
 
@@ -119,6 +119,30 @@ public static class PuppetRig
             children = children.OrderBy(part => order.GetValueOrDefault(part.Id, int.MaxValue)).ToArray();
         }
         return group with { Children = children };
+    }
+
+    internal static PuppetPart ApplyAffine(PuppetPart part, Projective transform)
+    {
+        var desired = part.Joint.Matrix(part.Pivot, part.Attachment).Then(transform);
+        if (Math.Abs(desired.G) + Math.Abs(desired.H) > 1e-8 || Math.Abs(desired.I - 1) > 1e-8)
+            throw new InvalidDataException("Puppet joints support affine transforms.");
+        double scaleX = Math.Sqrt(desired.A * desired.A + desired.D * desired.D);
+        double scaleY = (desired.A * desired.E - desired.B * desired.D) / scaleX;
+        if (scaleX <= 0 || scaleY <= 0)
+            throw new InvalidDataException("Puppet joint scales must be positive.");
+
+        double angle = Math.Atan2(desired.D, desired.A) * 180 / Math.PI;
+        double rotation = part.Joint.Rotation + Math.IEEERemainder(angle - part.Joint.Rotation, 360);
+        var pivot = desired.Map(part.Pivot.X, part.Pivot.Y);
+        var requested = new PuppetJoint(new(pivot.X - part.Attachment.X, pivot.Y - part.Attachment.Y), rotation, scaleX, scaleY);
+        var limited = Constrain(part, requested, honorLocks: true);
+        // Save shear with the pose so recalling an earlier pose also restores its local geometry.
+        if (limited == requested && Math.Abs(desired.A * desired.B + desired.D * desired.E) > 1e-8)
+            limited = limited with { Affine = desired.Then(limited.Matrix(part.Pivot, part.Attachment).Inverse()) };
+        else if (limited != requested) limited = limited with { Affine = part.Joint.Affine };
+        var result = part with { Local = limited };
+        Validate(result);
+        return result;
     }
 
     internal static PuppetJoint Constrain(PuppetPart part, PuppetJoint next, bool honorLocks) => next with
