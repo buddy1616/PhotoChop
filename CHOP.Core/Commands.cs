@@ -281,6 +281,9 @@ public sealed class CommandEngine(IRasterBackend backend)
 
     private static string HistoryLabel(Command command) => command.Name switch
     {
+        "layout.createGroup" => "Create Layout Group",
+        "layout.createObject" => "Create Layout Object",
+        "layout.update" => "Update Layout Properties",
         "layer.createChop" => "Create Chop Layer",
         "layer.rebakeChop" => "Re-bake Chop Layer",
         "layer.createPath" => "Create Path",
@@ -572,21 +575,41 @@ public sealed class CommandEngine(IRasterBackend backend)
             ?? throw new InvalidDataException("The target layer does not exist.");
         Document With(Layer[] value)
         {
-            Layer Normalize(Layer layer)
+            Layer Normalize(Layer layer, bool inLayout)
             {
+                if (layer.IsLayoutObject != inLayout)
+                    throw new InvalidDataException("Layout objects must stay inside a layout group.");
                 var pixels = layer.Pixels is { } source ? PixelBuffer.Convert(source, doc.Color) : null;
-                var children = layer.Children.Select(Normalize).ToArray();
+                var children = layer.Children.Select(child => Normalize(child, layer.IsLayoutGroup)).ToArray();
                 if (ReferenceEquals(pixels, layer.Pixels) && children.SequenceEqual(layer.Children, ReferenceEqualityComparer.Instance))
                     return layer;
                 return layer with { Pixels = pixels, Children = children };
             }
-            return doc with { Layers = value.Select(Normalize).ToArray() };
+            return doc with { Layers = value.Select(layer => Normalize(layer, false)).ToArray() };
         }
         Document Edit(Func<Layer, Layer> edit, bool checkLock = true)
         {
             var layer = Wanted();
             if (checkLock) EnsureEditable(layers, layer.Id);
             return With(Update(layers, layer.Id, edit));
+        }
+        Layer LayoutParent(string? id) => doc.AllLayers().FirstOrDefault(layer => layer.Id == id && layer.IsLayoutGroup)
+            ?? throw new InvalidDataException("Select a layout group.");
+        Layer ConfigureLayout(Layer layer, LayoutSettings settings, string? parent)
+        {
+            if (settings is null) throw new InvalidDataException("Layout settings are required.");
+            settings.Validate();
+            if (layer.IsLayoutObject) return LayoutGeometry.SizeObject(LayoutParent(parent), layer with { Layout = settings });
+            if (!layer.IsLayoutGroup) throw new InvalidDataException("Select a layout layer.");
+            double width = settings.Inches(settings.Width), height = settings.Inches(settings.Height);
+            double half = Math.Min(doc.Width, doc.Height) / 2d;
+            if (settings.StrokeWidth >= half) throw new InvalidDataException("The layout stroke is wider than the canvas.");
+            double inset = Math.Min(settings.StrokeWidth + 1, half - .5);
+            double scale = Math.Min((doc.Width - 2 * inset) / width, (doc.Height - 2 * inset) / height);
+            int w = Math.Max(1, (int)Math.Floor(width * scale)), h = Math.Max(1, (int)Math.Floor(height * scale));
+            var updated = layer with { Layout = settings, Width = w, Height = h, Opacity = settings.Opacity,
+                Transform = layer.Transform with { X = (doc.Width - w) / 2d, Y = (doc.Height - h) / 2d } };
+            return updated with { Children = layer.Children.Select(child => LayoutGeometry.SizeObject(updated, child)).ToArray() };
         }
         static Document SetLight(Document target, double angle)
         {
@@ -639,6 +662,23 @@ public sealed class CommandEngine(IRasterBackend backend)
             EnsureEditable(layers, layer.Id);
             if (layer.Kind is LayerKind.Effect or LayerKind.Fill) throw new InvalidDataException("This layer type does not have transforms.");
             if (transform == Projective.Identity) return doc;
+            if (layer.IsLayoutObject)
+            {
+                var localTransform = backend.ToParentSpace(doc, layer, transform);
+                var current = layer.Transform;
+                double angle = current.Rotation * Math.PI / 180, c = Math.Cos(angle), s = Math.Sin(angle);
+                var combinedTransform = new Projective(c * current.ScaleX, -s * current.ScaleY, current.X,
+                    s * current.ScaleX, c * current.ScaleY, current.Y).Then(localTransform);
+                double scaleX = Math.Sqrt(combinedTransform.A * combinedTransform.A + combinedTransform.D * combinedTransform.D);
+                double determinant = combinedTransform.A * combinedTransform.E - combinedTransform.B * combinedTransform.D;
+                if (scaleX < 1e-6 || Math.Abs(combinedTransform.G) > 1e-8 || Math.Abs(combinedTransform.H) > 1e-8 ||
+                    Math.Abs(combinedTransform.A * combinedTransform.B + combinedTransform.D * combinedTransform.E) > 1e-5)
+                    throw new InvalidDataException("Layout objects support rotation and scale without skew.");
+                var result = new Transform(combinedTransform.C, combinedTransform.F, scaleX, determinant / scaleX,
+                    Math.Atan2(combinedTransform.D, combinedTransform.A) * 180 / Math.PI);
+                CheckTransform(result);
+                return Edit(item => LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, item.Id)), item, result));
+            }
             if (layer.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } area)
                 return TransformSelected(doc, layer, area, transform);
             var local = backend.ToParentSpace(doc, layer, transform);
@@ -855,6 +895,17 @@ public sealed class CommandEngine(IRasterBackend backend)
                     result = Insert(result, conversionGroup, beforePath, extracted);
                 }
                 return ReferenceEquals(result, layers) ? doc : With(result);
+            case "layout.createGroup":
+            case "layout.createObject":
+                var layout = command.Read<LayoutLayerArgs>();
+                NewId(layout.Id);
+                CheckParent(layout.Parent);
+                var layoutLayer = new Layer(layout.Id, Name(layout.Name),
+                    command.Name == "layout.createGroup" ? LayerKind.Group : LayerKind.Rectangle) { Layout = layout.Settings };
+                return With(Insert(layers, layout.Parent, null, ConfigureLayout(layoutLayer, layout.Settings, layout.Parent)));
+            case "layout.update":
+                var options = command.Read<LayoutSettings>();
+                return Edit(layer => ConfigureLayout(layer, options, ParentOf(layers, layer.Id)));
             case "layer.create":
                 var create = command.Read<LayerArgs>();
                 NewId(create.Id);
@@ -1019,6 +1070,9 @@ public sealed class CommandEngine(IRasterBackend backend)
                 Range(movement.Y, -1000000, 1000000);
                 return Edit(layer =>
                 {
+                    if (layer.IsLayoutObject)
+                        return LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, layer.Id)), layer,
+                            layer.Transform with { X = layer.Transform.X + movement.X, Y = layer.Transform.Y + movement.Y });
                     var moved = layer.TranslatePlacement(movement);
                     if (layer.Kind != LayerKind.Raster || layer.PixelShifts.Length == 0 ||
                         backend.ResolveRaster(layer) is not { } raster) return moved;
@@ -1027,8 +1081,10 @@ public sealed class CommandEngine(IRasterBackend backend)
             case "layer.transform":
                 var transform = command.Read<Transform>();
                 CheckTransform(transform);
-                return Edit(layer => layer.Kind is LayerKind.Effect or LayerKind.Fill
-                    ? throw new InvalidDataException("This layer type does not have transforms.") : layer with { Transform = transform });
+                return Edit(layer => layer.IsLayoutObject
+                    ? LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, layer.Id)), layer, transform)
+                    : layer.Kind is LayerKind.Effect or LayerKind.Fill
+                        ? throw new InvalidDataException("This layer type does not have transforms.") : layer with { Transform = transform });
             case "layer.text":
                 var text = command.Read<TextArgs>();
                 Format.Color(text.Color);
@@ -1606,15 +1662,24 @@ public sealed class CommandEngine(IRasterBackend backend)
 
     private static Layer[] Insert(Layer[] layers, string? parent, string? before, Layer item)
     {
-        Layer[] Add(Layer[] items)
+        Layer[] Add(Layer[] items, Layer? inserted = null)
         {
             int index = before is null ? items.Length : Array.FindIndex(items, layer => layer.Id == before);
             if (index < 0) throw new InvalidDataException("The insertion target is not a sibling.");
-            return [.. items.Take(index), item, .. items.Skip(index)];
+            return [.. items.Take(index), inserted ?? item, .. items.Skip(index)];
         }
-        if (parent is null) return Add(layers);
-        var updated = Update(layers, parent, layer => layer.Kind == LayerKind.Group
-            ? layer with { Children = Add(layer.Children) } : throw new InvalidDataException("Destination is not a group."));
+        if (parent is null)
+        {
+            if (item.IsLayoutObject) throw new InvalidDataException("A layout object must stay in a layout group.");
+            return Add(layers);
+        }
+        var updated = Update(layers, parent, layer =>
+        {
+            if (layer.Kind != LayerKind.Group) throw new InvalidDataException("Destination is not a group.");
+            if (layer.IsLayoutGroup != item.IsLayoutObject)
+                throw new InvalidDataException("Layout groups can contain only layout objects, and layout objects must stay inside layout groups.");
+            return layer with { Children = Add(layer.Children, layer.IsLayoutGroup ? LayoutGeometry.SizeObject(layer, item) : item) };
+        });
         if (ReferenceEquals(updated, layers)) throw new InvalidDataException("Group does not exist or is inside the moved layer.");
         return updated;
     }

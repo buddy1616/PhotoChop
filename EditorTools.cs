@@ -14,6 +14,8 @@ public partial class MainWindow
     private string? gesture;
     private string? moveId;
     private Chop.Core.Transform? moveOriginal;
+    private Rect? moveBounds;
+    private Vector moveVisualDelta;
     private Chop.Core.Transform? movePreview;
     private Document? preview;
     private Command? paintPreview;
@@ -193,7 +195,7 @@ public partial class MainWindow
                 case "Move":
                     if (ActiveLayer() is not { Locked: false } target || !Editable(doc, target.Id)) { Say("Select an unlocked layer to move."); return; }
                     if (target.Kind == LayerKind.Fill) { Say("Fill layers cover the canvas and cannot be moved."); return; }
-                    if (target.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } selected)
+                    if (!target.IsLayoutObject && !target.IsLayoutGroup && target.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } selected)
                     {
                         if (target.Kind != LayerKind.Raster || !doc.Selected((int)Math.Floor(point.X), (int)Math.Floor(point.Y)) || point.X < selected.X || point.X >= selected.X + selected.Width ||
                             point.Y < selected.Y || point.Y >= selected.Y + selected.Height) return;
@@ -213,7 +215,10 @@ public partial class MainWindow
                     var moveSpace = SKMatrix.Concat(parentWorld,
                         SKMatrix.CreateScale((float)target.Placement.ScaleX, (float)target.Placement.ScaleY));
                     if (moveSpace.TryInvert(out var inverted)) moveParentInverse = inverted;
-                    if (target.Kind == LayerKind.Text) ShowTextMovePreview(active, doc, target);
+                    moveBounds = SkiaRenderer.MoveBounds(doc, target) is { } bounds
+                        ? new Rect(bounds.Left, bounds.Top, Math.Max(0, bounds.Width), Math.Max(0, bounds.Height)) : null;
+                    moveVisualDelta = default;
+                    _ = PrepareLayerGhost(active, doc, target);
                     break;
                 case "Burn":
                 case "Dodge":
@@ -331,9 +336,7 @@ public partial class MainWindow
         Say();
     }
 
-    private static Layer[] PreviewMove(Layer[] items, string id, Chop.Core.Transform transform) => items.Select(layer =>
-        layer.Id == id ? layer.TranslatePlacement(new PointD(transform.X - layer.Transform.X, transform.Y - layer.Transform.Y))
-        : layer.Children.Length == 0 ? layer : layer with { Children = PreviewMove(layer.Children, id, transform) }).ToArray();
+
 
     private async void CanvasUp(object sender, MouseButtonEventArgs e)
     {
@@ -628,6 +631,9 @@ public partial class MainWindow
         selectionOrigin = null;
         moveId = null;
         moveOriginal = null;
+        moveBounds = null;
+        moveVisualDelta = default;
+        canvas.MoveOutline = null;
         movePreview = null;
         if (preview is not null || selectionDragDelta is not null)
         {

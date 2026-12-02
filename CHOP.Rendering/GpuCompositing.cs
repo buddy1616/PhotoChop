@@ -36,7 +36,7 @@ public sealed partial class SkiaRenderer
 
     // An isolated group can be prepared on the CPU without reading the GPU backdrop.
     private static bool CanDrawGroupDirectly(Layer layer) =>
-        layer.Placement == new Placement() && SpatialMatrix(layer) == SKMatrix.Identity &&
+        !layer.IsLayoutGroup && layer.Placement == new Placement() && SpatialMatrix(layer) == SKMatrix.Identity &&
         (layer.Mask is null || !layer.MaskEnabled) && !ActiveVectorMask(layer.VectorMask) &&
         (!layer.TransformsEnabled || !layer.Effects.Any(ProcessesPixels)) &&
         (layer.TransformsEnabled ? CommandEngine.EffectiveBlend(layer) : layer.Blend) == Blend.Normal;

@@ -70,6 +70,9 @@ public sealed record PixelShift(Area Source, byte[] Bits, int Dx, int Dy, bool C
 public sealed record Layer(string Id, string Name, LayerKind Kind)
 {
     public Transform Transform { get; init; } = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public LayoutSettings? Layout { get; init; }
+    [JsonIgnore] public bool IsLayoutGroup => Layout is not null && Kind == LayerKind.Group;
+    [JsonIgnore] public bool IsLayoutObject => Layout is not null && Kind == LayerKind.Rectangle;
     public bool Visible { get; init; } = true;
     public bool Locked { get; init; }
     public double Opacity { get; init; } = 1;
