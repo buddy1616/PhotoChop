@@ -11,7 +11,7 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
-    private sealed class TransformInteraction(Session session, string id, SpatialKind kind, Area source)
+    private sealed class TransformInteraction(Session session, string id, SpatialKind kind, Area source, bool layoutGroup)
     {
         public Session Session { get; } = session;
         public string Id { get; } = id;
@@ -29,6 +29,10 @@ public partial class MainWindow
         public Point[]? Start { get; set; }
         public int Handle { get; set; }
         public int Axis { get; set; }
+        public bool LayoutGroup { get; } = layoutGroup;
+        public bool PreparingImage { get; set; }
+        public bool RenderingPreview { get; set; }
+        public Command Command => Chop.Core.Command.Of(LayoutGroup ? "layer.warp" : "layer.warpPixels", Args, Id);
         public long LastPreview { get; set; }
         public EditorCanvas.TransformImage? Image { get; set; }
         public Point Center => new(Corners.Average(p => p.X), Corners.Average(p => p.Y));
@@ -41,8 +45,8 @@ public partial class MainWindow
     private void BeginTransform(SpatialKind kind)
     {
         if (active?.Engine.Current is not { } doc || ActiveLayer() is not { } layer) return;
-        if (layer.Layout is not null) { EditLayout(layer); return; }
-        var selection = layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text ? null : doc.Selection;
+        if (layer.IsLayoutObject || layer.IsLayoutGroup && kind == SpatialKind.Skew) { EditLayout(layer); return; }
+        var selection = layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text || layer.IsLayoutGroup ? null : doc.Selection;
         if (layer.Kind is LayerKind.Effect or LayerKind.Fill || !Editable(doc, layer.Id) || (selection is not null && layer.Kind != LayerKind.Raster))
         {
             Say("Select an unlocked raster layer to transform selected pixels.");
@@ -51,12 +55,13 @@ public partial class MainWindow
         CancelTransform();
         CancelGesture();
         Area source = new(0, 0, doc.Width, doc.Height);
-        if (!Guard(() => source = selection ?? SkiaRenderer.BoundedTextBounds(doc, layer) ?? (layer.Kind == LayerKind.Raster && SkiaRenderer.MoveBounds(doc, layer) is { } fast && fast.Width >= 1 && fast.Height >= 1
+        if (!Guard(() => source = selection ?? SkiaRenderer.BoundedTextBounds(doc, layer) ?? ((layer.Kind == LayerKind.Raster || layer.IsLayoutGroup) && SkiaRenderer.MoveBounds(doc, layer) is { } fast && fast.Width >= 1 && fast.Height >= 1
                 ? new Area((int)Math.Floor(fast.Left), (int)Math.Floor(fast.Top), (int)Math.Ceiling(fast.Width), (int)Math.Ceiling(fast.Height))
                 : renderer.VisibleLayerBounds(doc, layer.Id)) ??
             (layer.Kind == LayerKind.Path ? PathControlBounds(doc, layer) : null) ?? source)) return;
-        var state = interactiveTransform = new(active, layer.Id, kind, source);
-        if (kind != SpatialKind.Skew) _ = PrepareTransformImage(state, doc, layer);
+        var state = interactiveTransform = new(active, layer.Id, kind, source, layer.IsLayoutGroup);
+        if (kind != SpatialKind.Skew && !layer.IsLayoutGroup && doc.Floating is null)
+            _ = PrepareTransformImage(state, doc, layer);
         ShowTransformBox();
         RefreshTools();
         canvas.Focus();
@@ -92,6 +97,7 @@ public partial class MainWindow
 
     private async Task PrepareTransformImage(TransformInteraction state, Document doc, Layer layer)
     {
+        state.PreparingImage = true;
         try
         {
             var accelerator = preferences.ExperimentalGpu && !state.Session.CpuPreview ? gpu : null;
@@ -102,19 +108,43 @@ public partial class MainWindow
                 if (renderer.PrepareFloatingMove(source, layer.Id, backdrop => accelerator?.TryComposite(renderer, backdrop).Pixels) is { } floating)
                     return new EditorCanvas.TransformImage(EditorCanvas.Bitmap(floating.Content),
                         new Matrix(1, 0, 0, 1, floating.Source.X, floating.Source.Y), EditorCanvas.Bitmap(floating.Background));
-                if (doc.Selection is not null && layer.Kind == LayerKind.Raster && renderer.CopyPixels(doc, layer.Id) is { } cut)
-                    return new EditorCanvas.TransformImage(EditorCanvas.Bitmap(cut.Pixels), new Matrix(1, 0, 0, 1, cut.X, cut.Y), null);
-                if (renderer.MoveGhost(doc, layer) is not { } ghost) return null;
-                var world = ghost.World;
-                return new EditorCanvas.TransformImage(EditorCanvas.Bitmap(ghost.Pixels),
-                    new Matrix(world.ScaleX, world.SkewY, world.SkewX, world.ScaleY, world.TransX, world.TransY), null);
+                return null;
             });
-            if (!ReferenceEquals(interactiveTransform, state)) return;
             state.Image = image;
-            PreviewTransform(force: true);
         }
         catch (Exception error) when (error is InvalidDataException or InvalidOperationException or OverflowException)
         { Debug.WriteLine(error.Message); }
+        finally
+        {
+            state.PreparingImage = false;
+            if (ReferenceEquals(interactiveTransform, state)) PreviewTransform(force: true);
+        }
+    }
+
+    private async Task PreviewCompositeTransform(TransformInteraction state)
+    {
+        if (state.RenderingPreview || state.PreparingImage || !state.Changed ||
+            state.Session.Engine.Current is not { } snapshot) return;
+
+        state.RenderingPreview = true;
+        try
+        {
+            while (ReferenceEquals(interactiveTransform, state) && ReferenceEquals(active, state.Session) &&
+                ReferenceEquals(snapshot, state.Session.Engine.Current))
+            {
+                var corners = state.Corners;
+                var command = state.Command;
+                var next = await Task.Run(() => state.Session.Engine.Preview(snapshot, command));
+                if (!ReferenceEquals(interactiveTransform, state) || !ReferenceEquals(active, state.Session) ||
+                    !ReferenceEquals(snapshot, state.Session.Engine.Current)) return;
+                preview = next;
+                UpdateCanvas();
+                if (ReferenceEquals(corners, state.Corners)) return;
+            }
+        }
+        catch (Exception error) when (error is InvalidDataException or InvalidOperationException or OverflowException)
+        { Say(error.Message); }
+        finally { state.RenderingPreview = false; }
     }
 
     private void PreviewTransform(bool force)
@@ -132,6 +162,7 @@ public partial class MainWindow
                     state.Session.View.TransformedPreview = ghost with { Placement = placement };
                 }
             }
+            else if (state.Image is null) _ = PreviewCompositeTransform(state);
             state.Session.View.InvalidateVisual();
             return;
         }
@@ -158,7 +189,7 @@ public partial class MainWindow
         try
         {
             using var timing = renderer.Diagnostics?.Measure("Interactive transform commit");
-            await state.Session.Engine.ExecutePixelTransformAsync(args, state.Id);
+            await state.Session.Engine.ExecuteTransformAsync(state.Command);
             state.Session.KeepMoveFrame = true;
             if (ReferenceEquals(active, state.Session)) Refresh();
         }
@@ -300,7 +331,7 @@ public partial class MainWindow
             var next = initial + delta;
             double sx = Math.Clamp(Vector.Multiply(next, x) / Vector.Multiply(initial, x), .01, 100);
             double sy = Math.Clamp(Vector.Multiply(next, y) / Vector.Multiply(initial, y), .01, 100);
-            if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+            if (state.LayoutGroup || !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
                 sx = sy = Math.Clamp(Vector.Multiply(next, initial) / initial.LengthSquared, .01, 100);
             result = start.Select(p => anchor + x * (Vector.Multiply(p - anchor, x) * sx) +
                 y * (Vector.Multiply(p - anchor, y) * sy)).ToArray();

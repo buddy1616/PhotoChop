@@ -75,6 +75,53 @@ public sealed class LayoutRotationTests
         Assert.Contains(renderer.Diagnostics.Snapshot().Metrics, metric => metric.Name == "Whole raster pixel transform");
     }
 
+    [Fact]
+    public async Task FreeTransformScalesLayoutWithoutBakingItsObjects()
+    {
+        var engine = new CommandEngine(new SkiaRenderer());
+        engine.Execute(Command.Of("document.create", new NewArgs("doc", 200, 150)));
+        engine.Execute(Command.Of("layout.createGroup", new LayoutLayerArgs("room", "Room", new(20, 15))));
+        engine.Execute(Command.Of("layout.createObject", new LayoutLayerArgs("desk", "Desk", new(4, 2), "room")));
+        var room = engine.Current!.AllLayers().Single(layer => layer.Id == "room");
+        var source = new Area(0, 0, 200, 150);
+        WarpArgs warp = new(SpatialKind.FreeTransform, source, [new(10, 20), new(110, 20), new(110, 95), new(10, 95)]);
+        var command = Command.Of("layer.warp", warp, room.Id);
+
+        var draft = engine.Preview(command);
+        Assert.Same(room, engine.Current.AllLayers().Single(layer => layer.Id == room.Id));
+        await engine.ExecuteTransformAsync(command);
+        var transformed = engine.Current.AllLayers().Single(layer => layer.Id == room.Id);
+        Assert.True(transformed.IsLayoutGroup);
+        Assert.Same(room.Children, transformed.Children);
+        Assert.Equal(draft.AllLayers().Single(layer => layer.Id == room.Id).Transform, transformed.Transform);
+        Assert.Equal(new Projective(.5, 0, 10, 0, .5, 20), transformed.Transform.Warp);
+
+        var stretched = warp with { Corners = [new(10, 20), new(110, 20), new(110, 120), new(10, 120)] };
+        Assert.Throws<InvalidDataException>(() => engine.Preview(Command.Of("layer.warp", stretched, room.Id)));
+    }
+
+    [Fact]
+    public void CompositedRotationPreviewClearsTheOriginalPosition()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        engine.Execute(Command.Of("document.create", new NewArgs("doc", 64, 48, Color: PixelBuffer.Rgba8)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("art", "Art", LayerKind.Raster)));
+        engine.Execute(Command.Of("layer.paintStroke",
+            new StrokeArgs([new(8, 8), new(14, 8)], 4, 1, 1, "#FFFF0000", false), "art"));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("above", "Above", LayerKind.Raster)));
+        var doc = engine.Current!;
+        var source = new Area(0, 0, 20, 20);
+        Assert.Null(renderer.PrepareFloatingMove(doc with { Selection = source }, "art"));
+        WarpArgs args = new(SpatialKind.Rotate, source, [new(40, 15), new(40, 35), new(20, 35), new(20, 15)]);
+        var preview = engine.Preview(doc, Command.Of("layer.warpPixels", args, "art"));
+        var rendered = renderer.Composite(preview);
+        byte AlphaAt(int x, int y) => rendered.Rgba[(y * rendered.Width + x) * 4 + 3];
+        Assert.Equal(0, AlphaAt(8, 8));
+        Assert.Equal(255, AlphaAt(31, 23));
+        Assert.Same(doc, engine.Current);
+    }
+
     private static Area AlphaBounds(Pixels pixels)
     {
         int left = pixels.Width, top = pixels.Height, right = -1, bottom = -1;
