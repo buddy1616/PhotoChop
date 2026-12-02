@@ -160,7 +160,9 @@ public partial class MainWindow
                 case "Text":
                     break;
                 case "Eyedropper": Sample(point); return;
-                case "Transform": ScaleLayer(); return;
+                case "Transform": BeginTransform(SpatialKind.FreeTransform); return;
+                case "Rotate": BeginTransform(SpatialKind.Rotate); return;
+                case "Scale": BeginTransform(SpatialKind.Scale); return;
                 case "Magic Wand":
                     RunLayer("selection.wand", new WandArgs(new PointD(point.X, point.Y), wandTolerance, ModifierSelectionMode()));
                     return;
@@ -206,6 +208,7 @@ public partial class MainWindow
                         selectionOrigin = selected;
                         moveId = target.Id;
                         gesture = "Move selection";
+                        BeginFloatingGesture(active, doc, target.Id);
                         canvas.CaptureMouse();
                         e.Handled = true;
                         return;
@@ -251,6 +254,7 @@ public partial class MainWindow
 
     private void StartLayerMove(Document doc, Layer target)
     {
+        using var timing = renderer.Diagnostics?.Measure("Interactive whole-layer pointer down");
         moveId = target.Id;
         moveOriginal = target.Transform;
         moveParentInverse = SKMatrix.Identity;
@@ -336,7 +340,7 @@ public partial class MainWindow
             case "Move selection":
                 var selectionDelta = point - gestureStart;
                 selectionDragDelta = new(Math.Round(selectionDelta.X), Math.Round(selectionDelta.Y));
-                UpdateCanvas();
+                if (!PositionFloatingGesture(active, doc, selectionDragDelta.Value)) UpdateCanvas();
                 break;
             case "Layout endpoint":
                 LayoutEndpointAt(point);
@@ -402,6 +406,9 @@ public partial class MainWindow
         var moveSelection = new PointD(Math.Round(motion.X), Math.Round(motion.Y));
         bool mask = active.MaskTarget is { } maskId && ActiveLayer() is { Mask: not null } layer && layer.Id == maskId;
         bool textMoved = completed == "Move" && canvas.MovingText is not null && moved != original && moved is not null;
+        if (completed == "Move selection" && moveSelection != default && active.Engine.Current is { } floatDoc &&
+            PositionFloatingGesture(active, floatDoc, moveSelection))
+            selectionDragDelta = null;
         CancelGesture(keepPaintFrame: renderedStroke, keepTextPreview: textMoved);
         switch (completed)
         {
@@ -457,9 +464,11 @@ public partial class MainWindow
                 }
                 break;
             case "Move selection":
+                using (renderer.Diagnostics?.Measure("Interactive move pointer up and command"))
                 if (moveSelection != default) Run("layer.moveSelection", moveSelection, id);
                 break;
             case "Move":
+                using (renderer.Diagnostics?.Measure("Interactive whole-layer pointer up and command"))
                 if (moved is not null && original is not null && moved != original)
                 {
                     if (!Run("layer.move", new PointD(moved.X - original.X, moved.Y - original.Y), id) && active is { } moveSession)
@@ -779,17 +788,17 @@ public partial class MainWindow
             session.View.Cursor = IsSamplingCanvas(session) ? ToolCursors.Eyedropper : ToolCursor(tool);
     }
 
-    private static Cursor ToolCursor(string name) => name switch
+    private static Cursor ToolCursor(string name) => ToolCursors.Scaled(name switch
     {
         "Move" => Cursors.SizeAll, "Brush" or "Eraser" or "Masker" or "Burn" or "Dodge" => Cursors.None,
-        "Bucket" => ToolCursors.Bucket, "Pen" => Cursors.Pen, "Path Select" => Cursors.Arrow,
+        "Bucket" => ToolCursors.Bucket, "Pen" => ToolCursors.Pen, "Path Select" => Cursors.Arrow,
         "Magic Wand" => Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ? ToolCursors.WandSubtract :
             Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? ToolCursors.WandAdd : ToolCursors.Wand,
         "Selection" or "Lasso" => Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ? ToolCursors.SelectionSubtract :
             Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? ToolCursors.SelectionAdd : Cursors.Cross, "Chop" => Cursors.SizeNWSE, "Text" => Cursors.IBeam,
         "Shape" => Cursors.SizeNESW, "Eyedropper" => ToolCursors.Eyedropper,
-        "Transform" => Cursors.ScrollAll, "Layout" => ToolCursors.LayoutOpen, _ => Cursors.Arrow
-    };
+        "Transform" or "Scale" => Cursors.ScrollAll, "Rotate" => ToolCursors.Rotate, "Layout" => ToolCursors.LayoutOpen, _ => Cursors.Arrow
+    });
 
     private bool pencilMode;
     private static readonly (string Title, string[] Tools)[] ToolSections =
@@ -797,7 +806,7 @@ public partial class MainWindow
         ("Painting Tools", ["Brush", "Eraser", "Masker", "Burn", "Dodge", "Bucket", "Eyedropper"]),
         ("Selection Tools", ["Selection", "Lasso", "Magic Wand"]),
         ("Vector Tools", ["Pen", "Path Select", "Shape", "Text"]),
-        ("Other Tools", ["Move", "Transform", "Chop"])
+        ("Other Tools", ["Move", "Transform", "Rotate", "Scale", "Chop"])
     ];
     private IEnumerable<string> OrderedTools() => (preferences.ToolOrder ?? ToolSections.SelectMany(section => section.Tools).ToArray())
         .Concat(ToolNames).Where(ToolNames.Contains).Distinct();
@@ -814,7 +823,7 @@ public partial class MainWindow
         "Bucket" => ("bucket", "G"), "Eyedropper" => ("eyedropper", "I"),
         "Selection" => ("⬚", "M"), "Lasso" => ("⤺", "L"), "Magic Wand" => ("wand", "W"),
         "Pen" => ("✒", "P"), "Path Select" => ("➚", "A"), "Shape" => ("△", null),
-        "Text" => ("Ⅰ", "T"), "Move" => ("✥", "V"), "Transform" => ("⤢", null), "Chop" => ("⌗", null),
+        "Text" => ("Ⅰ", "T"), "Move" => ("✥", "V"), "Transform" => ("⤢", null), "Rotate" => ("↻", null), "Scale" => ("↔", null), "Chop" => ("⌗", null),
         _ => throw new ArgumentOutOfRangeException(nameof(name))
     };
 

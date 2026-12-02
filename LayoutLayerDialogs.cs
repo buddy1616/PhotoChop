@@ -57,7 +57,7 @@ public partial class MainWindow
         {
             var box = new TextBox { Text = value.ToString("G", CultureInfo.CurrentCulture) };
             NumericWheel.Enable(box);
-            Add(label, box);
+            Add(label, label == "Rotation (degrees)" ? AngleRow(box, signed: true) : box);
             return box;
         }
 
@@ -70,21 +70,41 @@ public partial class MainWindow
             Add("Shape", shapes);
             sides = Number("Polygon sides", initial.Sides);
             var sidesBox = sides;
-            void ShapeChanged() => sidesBox.IsEnabled = shapes.SelectedItem is LayoutShape.Polygon;
+            void ShapeChanged()
+            {
+                sidesBox.IsEnabled = shapes.SelectedItem is LayoutShape.Polygon;
+                sidesBox.Opacity = sidesBox.IsEnabled ? 1 : .38;
+            }
             shapes.SelectionChanged += (_, _) => ShapeChanged();
             ShapeChanged();
         }
         var units = new ComboBox { ItemsSource = Enum.GetValues<LayoutUnit>(), SelectedItem = initial.Unit };
         Add("Units", units);
-        var width = Number(isObject ? "Width" : "Length", initial.Width);
-        var height = Number(isObject ? "Height" : "Width", initial.Height);
+        var width = Number("Length", initial.Width);
+        var height = Number("Width", initial.Height);
+        TextBox? lineFont = isObject ? Number("Maximum line font size (px)", initial.LineMaxFontSize) : null;
+        var linePlacement = new ComboBox { ItemsSource = Enum.GetValues<LineLabelPlacement>(), SelectedItem = initial.LinePlacement };
+        var lineDirection = new ComboBox { ItemsSource = Enum.GetValues<LineLabelDirection>(), SelectedItem = initial.LineDirection };
+        if (isObject)
+        {
+            Add("Line label placement", linePlacement);
+            Add("Line label direction", lineDirection);
+        }
         void UpdateDimensions()
         {
             bool show = !isObject || shapes.SelectedItem is not LayoutShape.Line;
-            foreach (var field in new[] { width, height })
+            SetVisibility(width, show);
+            SetVisibility(height, show);
+            if (lineFont is not null)
+            {
+                SetVisibility(lineFont, !show);
+                SetVisibility(linePlacement, !show);
+                SetVisibility(lineDirection, !show);
+            }
+            void SetVisibility(FrameworkElement field, bool visible)
             {
                 int index = fields.Children.IndexOf(field);
-                field.Visibility = fields.Children[index - 1].Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                field.Visibility = fields.Children[index - 1].Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             }
         }
         shapes.SelectionChanged += (_, _) => UpdateDimensions();
@@ -122,7 +142,8 @@ public partial class MainWindow
                     fill, stroke, Parse(strokeWidth), opacity.Slider.Value / 100, label.Text,
                     (LayoutShape)shapes.SelectedItem, sides?.IsEnabled == true ? int.Parse(sides.Text, CultureInfo.CurrentCulture) : initial.Sides,
                     shadowX is not null && useShadow.IsChecked == true ? new(shadowColor, Parse(shadowX), Parse(shadowY!), Parse(shadowBlur!)) : null,
-                    rotation is null ? null : Parse(rotation));
+                    rotation is null ? null : Parse(rotation), line && lineFont is not null ? Parse(lineFont) : initial.LineMaxFontSize,
+                    (LineLabelPlacement)linePlacement.SelectedItem, (LineLabelDirection)lineDirection.SelectedItem);
                 result.Validate();
                 window.DialogResult = true;
             }

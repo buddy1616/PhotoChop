@@ -100,6 +100,14 @@ Use **Layer → New → Layout** to plan a room or site. The group fits the canv
 
 Layout scripts use `layout.createGroup`, `layout.createObject`, `layout.update`, `layout.line`, and `layout.crop`. The layer context menu’s **Bake New Layer** uses `layer.bakeNew` to create a raster copy above the selected layers. Normal Free Transform constrains proportions by default. Hold Shift while scaling to resize each axis independently.
 
+## Interactive Move and Transform
+
+Whole-layer dragging reuses a cached ghost and commits placement on mouse-up. An eligible floating selection on a topmost normal raster layer uses a cached cutout and underlay. Repeated drags reuse the same source. Final raster changes occur when the floating selection is committed. Layers with blend, mask, effects, clipping, or color dependencies use the composited preview.
+
+**Help → Run Move Gesture Benchmark** measures whole-layer and rectangular, irregular, and repeated floating selection gestures separately from the standard rendering benchmark. Its desktop viewport measurement submits offscreen WPF frames. The headless `chop benchmark-move` variant measures preparation and pixel commitment without WPF.
+
+Free Transform, Scale, and Rotate transform layer content through `layer.warpPixels`. This can rasterize editable vector and text layers. Layer Properties provides non-destructive transforms. Preferences has a sidebar for navigating its settings and a tool cursor size control under Interface.
+
 ## Rendering diagnostics and baseline
 
 Open **Help → Rendering Diagnostics** to collect samples. Closing it disables collection. **Live charts** shows the last two minutes for a selected metric, sampled once per second while the window is open. For recorded events, choose interval timing, sample or transfer rates, or cumulative statistics. Idle intervals leave gaps in timing averages. **Totals** and **Benchmark** retain the detailed reports. The report covers document and layer timings, CPU effect work, cache activity, GPU texture transfers and memory estimates, backend selection, bitmap conversion, and viewport redraws. Layer times are inclusive and can overlap their child or effect timings. OpenGL 3.3 timer queries are polled on subsequent renders and the report separately shows CPU submission and readback (including wait and transfer). With diagnostics closed the renderer does not issue the extra profiling flush. The viewport rates and latencies measure WPF drawing callbacks, before screen presentation. Texture and Skia memory estimates can overlap and do not describe free VRAM.

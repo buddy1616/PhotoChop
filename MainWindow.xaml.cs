@@ -60,6 +60,7 @@ public partial class MainWindow : Window
         public Pixels? Composite { get; set; }
         public string? RenderBackend { get; set; }
         public bool CpuPreview { get; set; }
+        public FloatingGesture? FloatingGesture { get; set; }
         public WindowsGpuCompositor.DocumentResources GpuResources { get; } = new();
         public System.Windows.Media.Imaging.BitmapSource? Frame { get; set; }
         public Document? Rendered { get; set; }
@@ -105,6 +106,7 @@ public partial class MainWindow : Window
         public GpuApproximateEffect[] ApproximateGpuEffects { get; set; } = [];
         public bool ShowPixelGrid { get; set; } = true;
         public double FillSamplingDiameter { get; set; } = 48;
+        public int CursorSize { get; set; } = 32;
         public int CheckerSize { get; set; } = 8;
         public bool ShowRulers { get; set; } = true;
         public bool ShowGuides { get; set; } = true;
@@ -157,7 +159,7 @@ public partial class MainWindow : Window
     private ShapeToolKind shapeKind;
     private int polygonSides = 5;
     private Point? lastCursor;
-    private static readonly string[] ToolNames = ["Selection", "Lasso", "Magic Wand", "Pen", "Path Select", "Text", "Shape", "Eyedropper", "Transform", "Masker", "Move", "Brush", "Eraser", "Burn", "Dodge", "Bucket", "Chop"];
+    private static readonly string[] ToolNames = ["Selection", "Lasso", "Magic Wand", "Pen", "Path Select", "Text", "Shape", "Eyedropper", "Transform", "Rotate", "Scale", "Masker", "Move", "Brush", "Eraser", "Burn", "Dodge", "Bucket", "Chop"];
 
     public MainWindow()
     {
@@ -181,6 +183,7 @@ public partial class MainWindow : Window
             }
         };
         preferences = LoadPreferences();
+        ToolCursors.Size = preferences.CursorSize;
         Closed += (_, _) =>
         {
             foreach (var session in sessions) session.ReleaseSharedViewport();
@@ -605,6 +608,7 @@ public partial class MainWindow : Window
             .ToolTip = "Requires a GitHub account. You can also send feedback by email.";
         Item(help, "Email feedback…", () => OpenSupportLink("mailto:buddy.wagner@hotmail.com?subject=PhotoChop%20feedback"));
         Item(help, "Rendering Diagnostics…", ShowRenderingDiagnostics);
+        Item(help, "Run Move Gesture Benchmark…", RunMoveGestureBenchmark);
         var benchmarkMenu = new MenuItem { Header = "Run Rendering Benchmark" };
         help.Items.Add(benchmarkMenu);
         foreach (var profile in Enum.GetValues<RenderBenchmarkProfile>())
@@ -1121,10 +1125,19 @@ public partial class MainWindow : Window
         canvas.Zoom = active.Zoom;
         canvas.Offset = active.Offset;
         UpdateScrollBars(active);
+        if (doc.Floating is not null && active.FloatingGesture is { Failed: false } &&
+            PositionFloatingGesture(active, doc, default)) return;
+        if (!CanPresentFloatingMove(active) || doc.Floating is null && gesture != "Move selection")
+        {
+            if (!CanPresentFloatingMove(active) || active.FloatingGesture is not { } retained ||
+                ReferenceEquals(retained.Source.Layers, doc.Layers))
+                canvas.FloatingMoveImage = null;
+            active.FloatingGesture = null;
+        }
         canvas.InvalidateVisual();
         if (rendering) return;
         rendering = true;
-        bool modalRender = !LiveComboNavigation.IsNavigating && active.CommittedTonalFrame is null && canvas.PendingBrush.Count == 0 && canvas.MovingText is null && !active.KeepTextFrame && gesture is null && preview is null && editingText is null && paintGesture is null && effectDialog is not { IsVisible: true };
+        bool modalRender = !LiveComboNavigation.IsNavigating && active.CommittedTonalFrame is null && canvas.PendingBrush.Count == 0 && canvas.MovingText is null && canvas.FloatingMoveImage is null && !active.KeepTextFrame && gesture is null && preview is null && editingText is null && paintGesture is null && effectDialog is not { IsVisible: true };
         blockRenderInput = modalRender;
         if (modalRender)
         {
@@ -1275,6 +1288,7 @@ public partial class MainWindow : Window
                     session.Frame = frame.Bitmap;
                 }
                 if (frame.Backend is { } backend) GpuStatus.Content = backend;
+                if (target.Floating is null && gesture != "Move selection") session.View.FloatingMoveImage = null;
                 session.View.Frame = frame.Bitmap;
                 if (textEdit is not null) textEdit.DisplayedCommand = textCommand;
                 if (!isPreview)

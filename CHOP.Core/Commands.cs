@@ -285,7 +285,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layout.createObject" => "Create Layout Object",
         "layout.crop" => "Crop Canvas to Layout",
         "layout.line" => "Move Layout Line Endpoint",
-        "layer.bakeNew" => "Bake New Layer",
+        "layer.bakeNew" => "Bake into New Layer",
         "layout.update" => "Update Layout Properties",
         "layer.createChop" => "Create Chop Layer",
         "layer.rebakeChop" => "Re-bake Chop Layer",
@@ -307,6 +307,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "effect.update" => $"Edit {EffectLabel(command.Read<Effect>().Kind)}",
         "layer.scale" => "Scale",
         "layer.contentAwareFill" => "Content-Aware Fill",
+        "layer.warpPixels" => "Transform layer pixels",
         "layer.move" => "Move layer",
         "layer.moveSelection" => "Move floating pixels",
         "selection.wand" => "Magic Wand",
@@ -1143,10 +1144,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                     if (layer.IsLayoutObject)
                         return LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, layer.Id)), layer,
                             layer.Transform with { X = layer.Transform.X + movement.X, Y = layer.Transform.Y + movement.Y });
-                    var moved = layer.TranslatePlacement(movement);
-                    if (layer.Kind != LayerKind.Raster || layer.PixelShifts.Length == 0 ||
-                        backend.ResolveRaster(layer) is not { } raster) return moved;
-                    return moved with { Pixels = raster.Pixels, RasterX = raster.X, RasterY = raster.Y, PixelShifts = [] };
+                    return layer.TranslatePlacement(movement);
                 });
             case "layer.transform":
                 var transform = command.Read<Transform>();
@@ -1196,6 +1194,41 @@ public sealed class CommandEngine(IRasterBackend backend)
                     ?? new Area(0, 0, doc.Width, doc.Height);
                 return ApplySpatial(Projective.Anchored(horizontal ? -1 : 1, horizontal ? 1 : -1,
                         flipArea.X + flipArea.Width / 2d, flipArea.Y + flipArea.Height / 2d));
+            case "layer.warpPixels":
+            {
+                var target = Wanted();
+                EnsureEditable(layers, target.Id);
+                if (target.Layout is not null || target.Kind is LayerKind.Effect or LayerKind.Fill)
+                    throw new InvalidDataException("This layer cannot be transformed as pixels.");
+                var args = command.Read<WarpArgs>();
+                var matrix = Projective.FromQuad(args.Source, args.Corners);
+                if (matrix == Projective.Identity) return doc;
+                var working = doc;
+                if (target.Kind != LayerKind.Raster)
+                {
+                    if (doc.Selection is not null) throw new InvalidDataException("Select a raster layer to transform selected pixels.");
+                    RequireEditableSubtree(layers, [target]);
+                    var raster = backend.RasterizeLayer(doc, target with { Opacity = 1, Blend = Blend.Normal,
+                        Effects = target.Effects.Where(effect => effect.Kind != EffectKind.BlendMode).ToArray() });
+                    target = new Layer(target.Id, target.Name, LayerKind.Raster)
+                    {
+                        Pixels = raster.Pixels, RasterX = raster.X, RasterY = raster.Y, Width = raster.Pixels.Width,
+                        Height = raster.Pixels.Height, Opacity = target.Opacity, Visible = target.Visible,
+                        Blend = CommandEngine.EffectiveBlend(target), Clipped = target.Clipped
+                    };
+                    working = doc.ReplaceLayer(target.Id, target);
+                }
+                var editable = backend.PrepareRasterEditing(working, target);
+                working = working.ReplaceLayer(target.Id, editable);
+                if (doc.Selection is { } rasterSelection)
+                    return TransformSelected(working, editable, rasterSelection, matrix);
+                working = working with { Selection = args.Source, SelectionMask = null };
+                var transformed = backend.TransformPixels(working, editable, args.Source, matrix);
+                return transformed?.Shift is null ? doc : doc.ReplaceLayer(target.Id, editable with
+                {
+                    Pixels = transformed.Pixels, RasterX = transformed.X, RasterY = transformed.Y, PixelShifts = []
+                });
+            }
             case "layer.warp":
                 var warp = command.Read<WarpArgs>();
                 if (warp.Kind is not (SpatialKind.FreeTransform or SpatialKind.Rotate or SpatialKind.Skew))
@@ -1695,7 +1728,14 @@ public sealed class CommandEngine(IRasterBackend backend)
     private static Document TranslateSelection(Document doc, int dx, int dy)
     {
         if (doc.Selection is not { } selection || (dx == 0 && dy == 0)) return doc;
-        if (doc.SelectionMask is not null) return SelectCoverage(doc, (x, y) => doc.SelectionAmount(x - dx, y - dy));
+        if (doc.SelectionMask is { } mask)
+        {
+            var bounds = mask.Bounds with { X = checked(mask.Bounds.X + dx), Y = checked(mask.Bounds.Y + dy) };
+            if (!Intersects(bounds, doc)) return WithSelection(doc, (null, null));
+            var clipped = Clip(bounds, doc);
+            if (clipped == bounds) return WithSelection(doc, (bounds, mask with { Bounds = bounds }));
+            return WithSelection(doc, PixelSelection.CreateCoverage(clipped, (x, y) => mask.Amount(x - dx, y - dy)));
+        }
         var shifted = selection with { X = selection.X + dx, Y = selection.Y + dy };
         return WithSelection(doc, (Intersects(shifted, doc) ? Clip(shifted, doc) : null, null));
     }
