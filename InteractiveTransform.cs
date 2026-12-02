@@ -48,7 +48,7 @@ public partial class MainWindow
         CancelTransform();
         CancelGesture();
         Area source = new(0, 0, doc.Width, doc.Height);
-        if (!Guard(() => source = selection ?? SkiaRenderer.BoundedTextBounds(doc, layer) ?? (layer.Kind != LayerKind.Text && SkiaRenderer.MoveBounds(doc, layer) is { } fast && fast.Width >= 1 && fast.Height >= 1
+        if (!Guard(() => source = selection ?? SkiaRenderer.BoundedTextBounds(doc, layer) ?? (layer.Kind == LayerKind.Raster && layer.Effects.Length == 0 && SkiaRenderer.MoveBounds(doc, layer) is { } fast && fast.Width >= 1 && fast.Height >= 1
                 ? new Area((int)Math.Floor(fast.Left), (int)Math.Floor(fast.Top), (int)Math.Ceiling(fast.Width), (int)Math.Ceiling(fast.Height))
                 : renderer.VisibleLayerBounds(doc, layer.Id)) ??
             (layer.Kind == LayerKind.Path ? PathControlBounds(doc, layer) : null) ?? source)) return;
@@ -94,7 +94,7 @@ public partial class MainWindow
         preview = null;
         if (state.Live && state.Changed)
         {
-            try { preview = state.Session.Engine.Preview(Command.Of("layer.warp", state.Args, state.Id)); }
+            try { preview = state.Session.Engine.Preview(Command.Of("layer.warpPixels", state.Args, state.Id)); }
             catch (InvalidDataException e) { Say(e.Message); }
         }
         UpdateCanvas();
@@ -106,7 +106,7 @@ public partial class MainWindow
         var args = state.Args;
         if (state.Changed && !Guard(() => Projective.FromQuad(args.Source, args.Corners))) return;
         CancelTransform();
-        if (state.Changed) Run("layer.warp", args, state.Id);
+        if (state.Changed) Run("layer.warpPixels", args, state.Id);
     }
 
     private void CancelTransform()
@@ -135,7 +135,7 @@ public partial class MainWindow
                 for (int i = 0; i < 4; i++) if (Distance(Middle(state.Corners[i], state.Corners[(i + 1) % 4])) <= 9) return 4 + i;
             }
         }
-        if (state.Kind != SpatialKind.Skew && !InsideBox(state.Corners, p))
+        if (state.Kind is not (SpatialKind.Skew or SpatialKind.Scale) && !InsideBox(state.Corners, p))
         {
             for (int i = 0; i < 4; i++)
             {
@@ -177,12 +177,12 @@ public partial class MainWindow
         if (state.Start is not { } start)
         {
             int hit = TransformHit(state, point);
-            state.Session.View.Cursor = hit switch
+            state.Session.View.Cursor = ToolCursors.Scaled(hit switch
             {
                 < 0 => Cursors.Arrow, 8 => ToolCursors.Rotate,
                 _ when state.Kind == SpatialKind.Skew => Cursors.SizeAll,
                 0 or 2 => Cursors.SizeNWSE, _ => Cursors.SizeNESW
-            };
+            });
             return true;
         }
 

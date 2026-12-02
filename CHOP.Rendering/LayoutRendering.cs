@@ -108,7 +108,10 @@ public sealed partial class SkiaRenderer
             var maxWidth = Math.Max(1, bounds.Width * proportion - (float)(2 * style.StrokeWidth));
             var maxHeight = Math.Max(1, bounds.Height * proportion - (float)(2 * style.StrokeWidth));
             var words = style.Label.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            float low = 1, high = maxHeight;
+            bool isLine = style.Shape == LayoutShape.Line;
+            if (isLine && style.LinePlacement != LineLabelPlacement.Center)
+                maxHeight = Math.Max(1, maxHeight / 2);
+            float low = 1, high = isLine ? Math.Min(maxHeight, (float)style.LineMaxFontSize) : maxHeight;
             List<string> lines = [];
             for (int pass = 0; pass < 12; pass++)
             {
@@ -123,12 +126,23 @@ public sealed partial class SkiaRenderer
             }
             font.Size = low;
             float center = style.Shape == LayoutShape.Triangle ? bounds.Height * .62f : bounds.MidY;
+            if (isLine)
+                center += style.LinePlacement switch
+                {
+                    LineLabelPlacement.Above => -(font.Spacing + (float)style.StrokeWidth) / 2,
+                    LineLabelPlacement.Below => (font.Spacing + (float)style.StrokeWidth) / 2,
+                    _ => 0
+                };
             float baseline = center - font.Spacing * lines.Count / 2 - font.Metrics.Ascent;
+            canvas.Save();
+            if (isLine && style.LineDirection == LineLabelDirection.Reverse)
+                canvas.RotateDegrees(180, bounds.MidX, center);
             foreach (var line in lines)
             {
                 canvas.DrawText(line, bounds.MidX, baseline, SKTextAlign.Center, font, paint);
                 baseline += font.Spacing;
             }
+            canvas.Restore();
 
             List<string> Wrap()
             {

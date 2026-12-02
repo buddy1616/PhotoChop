@@ -38,7 +38,9 @@ public partial class MainWindow
 
     private static PointD[]? LayoutLinePoints(Document doc, Layer line)
     {
-        if (SkiaRenderer.WorldMatrix(doc.Layers, line.Id, SKMatrix.Identity) is not { } matrix) return null;
+        if (!line.Visible || line.Opacity == 0 ||
+            !doc.AllLayers().Any(layer => layer.IsLayoutGroup && layer.Visible && layer.Opacity > 0 && layer.Children.Any(child => child.Id == line.Id)) ||
+            SkiaRenderer.WorldMatrix(doc.Layers, line.Id, SKMatrix.Identity) is not { } matrix) return null;
         var start = matrix.MapPoint(0, line.Height / 2f);
         var end = matrix.MapPoint(line.Width, line.Height / 2f);
         return [new(start.X, start.Y), new(end.X, end.Y)];
@@ -46,6 +48,7 @@ public partial class MainWindow
 
     private Layer? HitLayoutObject(Document doc, Layer group, Point point)
     {
+        if (!group.Visible || group.Opacity == 0) return null;
         foreach (var item in group.Children.Reverse())
         {
             if (!item.Visible || item.Opacity == 0 ||
@@ -59,7 +62,7 @@ public partial class MainWindow
 
     private bool BeginLayoutDrag(Document doc, Point point, MouseButtonEventArgs e)
     {
-        if (SelectedLayoutGroup() is not { } group || active is null) return false;
+        if (SelectedLayoutGroup() is not { Visible: true, Opacity: > 0 } group || active is null) return false;
         var item = HitLayoutObject(doc, group, point);
         if (ActiveLayer() is { IsLayoutObject: true, Layout.Shape: LayoutShape.Line } line &&
             LayoutLinePoints(doc, line) is { } points && !line.Locked && !group.Locked &&

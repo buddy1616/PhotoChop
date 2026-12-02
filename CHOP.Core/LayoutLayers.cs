@@ -1,11 +1,15 @@
 namespace Chop.Core;
 
+public enum LineLabelPlacement { Above, Center, Below }
+public enum LineLabelDirection { Forward, Reverse }
+
 public enum LayoutUnit { Feet, Inches, Meters, Centimeters, Millimeters }
 public enum LayoutShape { Rectangle, Circle, Ellipse, Triangle, Polygon, Line }
 
 public sealed record LayoutSettings(double Width, double Height, LayoutUnit Unit = LayoutUnit.Feet,
     string Fill = "#FFDDE4E9", string Stroke = "#FF344656", double StrokeWidth = 1, double Opacity = 1,
-    string Label = "", LayoutShape Shape = LayoutShape.Rectangle, int Sides = 5, LayoutShadow? Shadow = null, double? Rotation = null)
+    string Label = "", LayoutShape Shape = LayoutShape.Rectangle, int Sides = 5, LayoutShadow? Shadow = null, double? Rotation = null, double LineMaxFontSize = 24,
+    LineLabelPlacement LinePlacement = LineLabelPlacement.Center, LineLabelDirection LineDirection = LineLabelDirection.Forward)
 {
     public double Inches(double length) => Unit switch
     {
@@ -22,6 +26,9 @@ public sealed record LayoutSettings(double Width, double Height, LayoutUnit Unit
             throw new InvalidDataException("Invalid layout dimensions or appearance.");
         if (Rotation is { } rotation && (!double.IsFinite(rotation) || Math.Abs(rotation) > 360_000))
             throw new InvalidDataException("Invalid layout rotation.");
+        if (!double.IsFinite(LineMaxFontSize) || LineMaxFontSize is < 1 or > 512 ||
+            !Enum.IsDefined(LinePlacement) || !Enum.IsDefined(LineDirection))
+            throw new InvalidDataException("Invalid layout line label settings.");
         Format.Color(Fill);
         Format.Color(Stroke);
         if (Shadow is { } shadow)

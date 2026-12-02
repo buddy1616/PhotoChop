@@ -77,6 +77,7 @@ public partial class MainWindow
         {
             var result = await Task.Run(() =>
             {
+                using var extraction = renderer.Diagnostics?.Measure("Interactive whole-layer ghost preparation");
                 if (renderer.MoveGhost(doc, layer) is not { } ghost) return ((BitmapSource?, SKMatrix, SKRect))(null, default, default);
                 return (EditorCanvas.Bitmap(ghost.Pixels), ghost.World, ghost.Bounds);
             });
@@ -96,6 +97,7 @@ public partial class MainWindow
 
     private void PreviewLayerMove(Document doc, Point end)
     {
+        using var timing = renderer.Diagnostics?.Measure("Interactive whole-layer pointer update");
         var delta = end - gestureStart;
         if (delta.LengthSquared > 0 && moveBounds is { } bounds)
         {

@@ -54,6 +54,7 @@ internal sealed class EditorCanvas : FrameworkElement
     }
 
     public TextOverlay? MovingText { get; set; }
+    public TextOverlay? FloatingMoveImage { get; set; }
     public BitmapSource? TonalFrame { get; set; }
     public double Zoom { get; set; } = 1;
     public Point Offset { get; set; }
@@ -174,7 +175,15 @@ internal sealed class EditorCanvas : FrameworkElement
         var imageArea = new Rect(Offset.X, Offset.Y, ImageWidth * Zoom, ImageHeight * Zoom);
         dc.DrawRectangle(checker, border, imageArea);
         dc.PushClip(new RectangleGeometry(imageArea));
-        if (((ImageSource?)(TonalFrame ?? MovingText?.Underlay ?? Frame) ?? SharedFrame) is { } frame) dc.DrawImage(frame, imageArea);
+        if (((ImageSource?)(TonalFrame ?? FloatingMoveImage?.Underlay ?? MovingText?.Underlay ?? Frame) ?? SharedFrame) is { } frame) dc.DrawImage(frame, imageArea);
+        if (FloatingMoveImage is { } floating)
+        {
+            using var overlayTiming = collector?.Measure("Interactive floating viewport drawing submission");
+            var area = new Rect(Offset.X + (floating.Placement.OffsetX + floating.Delta.X) * Zoom,
+                Offset.Y + (floating.Placement.OffsetY + floating.Delta.Y) * Zoom,
+                floating.Image.PixelWidth * Zoom, floating.Image.PixelHeight * Zoom);
+            dc.DrawImage(floating.Image, area);
+        }
         if (MoveOutline is { } movingBounds)
         {
             var outline = new Rect(Offset.X + movingBounds.X * Zoom, Offset.Y + movingBounds.Y * Zoom,

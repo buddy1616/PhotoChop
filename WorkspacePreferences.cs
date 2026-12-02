@@ -39,18 +39,22 @@ public partial class MainWindow
 
     private void EditPreferences()
     {
-        var dialog = new Window { Owner = this, Title = "Preferences", Width = 500, SizeToContent = SizeToContent.Height,
+        var dialog = new Window { Owner = this, Title = "Preferences", Width = 680, Height = 510,
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
         var root = new DockPanel { Margin = new Thickness(14) };
-        var pages = new TabControl { MinHeight = 210 };
+        var sections = new TreeView { Width = 175, Margin = new Thickness(0, 0, 10, 0) };
+        var page = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        DockPanel.SetDock(sections, System.Windows.Controls.Dock.Left);
+        sections.SelectedItemChanged += (_, e) => page.Content = (e.NewValue as TreeViewItem)?.Tag;
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         DockPanel.SetDock(actions, System.Windows.Controls.Dock.Bottom);
         root.Children.Add(actions);
-        root.Children.Add(pages);
+        root.Children.Add(sections);
+        root.Children.Add(page);
         StackPanel Page(string name)
         {
             var content = new StackPanel { Margin = new Thickness(12) };
-            pages.Items.Add(new TabItem { Header = name, Content = content });
+            sections.Items.Add(new TreeViewItem { Header = name, Tag = content });
             return content;
         }
         static CheckBox Check(Panel page, string name, bool value)
@@ -63,6 +67,10 @@ public partial class MainWindow
         var uiScale = StyleFields.Range(preferences.UiScale * 100, 75, 125);
         appearance.Children.Add(new Label { Content = "UI control scale (%)", Target = uiScale.Input });
         appearance.Children.Add(uiScale.Row);
+        var cursorSize = new TextBox { Text = preferences.CursorSize.ToString(), Width = 72, HorizontalAlignment = HorizontalAlignment.Left };
+        NumericWheel.Enable(cursorSize, 16, 64);
+        appearance.Children.Add(new Label { Content = "Tool cursor size (px)", Target = cursorSize });
+        appearance.Children.Add(cursorSize);
         var performance = Page("Performance");
         var useGpu = Check(performance, "Use experimental GPU compositing", preferences.ExperimentalGpu);
         TextBox CacheBudget(string title, int value)
@@ -77,7 +85,8 @@ public partial class MainWindow
         var textures = CacheBudget("GPU texture cache (MiB)", preferences.GpuTextureCacheMiB);
         var resources = CacheBudget("Skia GPU resource cache (MiB)", preferences.GpuResourceCacheMiB);
         performance.Children.Add(new TextBlock { Text = "Use 0 for an automatic budget.", Margin = new Thickness(0, 8, 0, 0) });
-        var gpuEffects = Page("GPU Effects");
+        var gpuEffects = performance;
+        gpuEffects.Children.Add(new Label { Content = "GPU Effects" });
         gpuEffects.Children.Add(new TextBlock { Text = "Uncheck an effect to evaluate it on the CPU while keeping eligible GPU compositing.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
         var effectChecks = new Dictionary<EffectKind, CheckBox>();
@@ -103,7 +112,8 @@ public partial class MainWindow
         foreach (var (kind, label) in supported)
             effectChecks.Add(kind, Check(switches, label, policy.Allows(kind)));
         var outerGlow = Check(switches, "Outer Glow (Normal blend)", !preferences.CpuOnlyOuterGlow);
-        var approximatePage = Page("GPU Alternatives");
+        var approximatePage = performance;
+        approximatePage.Children.Add(new Label { Content = "GPU Alternatives" });
         approximatePage.Children.Add(new TextBlock { Text = "Allow additional GPU settings for these effects. The preview may differ from CPU rendering.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
         var alternatives = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
@@ -136,6 +146,7 @@ public partial class MainWindow
         guides.Children.Add(size);
         var apply = Button("OK", () =>
         {
+            if (!int.TryParse(cursorSize.Text, out int cursorPixels) || cursorPixels is < 16 or > 64) return;
             if (!int.TryParse(size.Text, out int tile) || tile is < 2 or > 64) return;
             if (!int.TryParse(textures.Text, out int textureBudget) || textureBudget is < 0 or > GpuCacheBudget.MaximumOverrideMiB ||
                 !int.TryParse(resources.Text, out int resourceBudget) || resourceBudget is < 0 or > GpuCacheBudget.MaximumOverrideMiB) return;
@@ -159,6 +170,9 @@ public partial class MainWindow
             preferences.GuideColor = ink;
             preferences.ShowPixelGrid = pixelGrid.IsChecked == true;
             preferences.CheckerSize = tile;
+            preferences.CursorSize = cursorPixels;
+            ToolCursors.Size = cursorPixels;
+            foreach (var session in sessions) session.View.Cursor = ToolCursor(tool);
             preferences.UiScale = uiScale.Slider.Value / 100;
             ApplyControlScale();
             Guard(SavePreferences);
@@ -169,6 +183,7 @@ public partial class MainWindow
         actions.Children.Add(apply);
         actions.Children.Add(new Button { Content = "Cancel", IsCancel = true, Margin = new Thickness(3) });
         dialog.Content = root;
+        ((TreeViewItem)sections.Items[0]).IsSelected = true;
         if (dialog.ShowDialog() == true)
         {
             UpdateRulers();

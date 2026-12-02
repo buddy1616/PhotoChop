@@ -66,7 +66,14 @@ public partial class MainWindow
         panel.Children.Add(buttons);
         dialog.Content = panel;
         dialog.Loaded += (_, _) => { horizontal.Focus(); horizontal.SelectAll(); };
-        if (dialog.ShowDialog() == true && result is not null) Run("layer.scale", result, layer.Id);
+        if (dialog.ShowDialog() != true || result is null) return;
+        var bounds = doc.Selection ?? renderer.VisibleLayerBounds(doc, layer.Id);
+        if (bounds is not { } box) return;
+        var matrix = Projective.Anchored(result.X, result.Y, box.X + box.Width * result.AnchorX / 2d,
+            box.Y + box.Height * result.AnchorY / 2d);
+        Run("layer.warpPixels", new WarpArgs(SpatialKind.Scale, box,
+            [matrix.Map(box.X, box.Y), matrix.Map(box.X + box.Width, box.Y),
+             matrix.Map(box.X + box.Width, box.Y + box.Height), matrix.Map(box.X, box.Y + box.Height)]), layer.Id);
     }
 
     private void BitCrush()

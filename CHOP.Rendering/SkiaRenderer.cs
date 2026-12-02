@@ -1225,7 +1225,12 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return painted;
     }
 
-    private readonly ConditionalWeakTable<Layer, RasterEdit> resolved = new();
+    private sealed class ResolvedRasterEntry
+    {
+        public RasterEdit? Raster;
+        public int X, Y;
+    }
+    private readonly ConditionalWeakTable<PixelShift[], ConditionalWeakTable<Pixels, ResolvedRasterEntry>> resolved = new();
     private readonly Dictionary<(string Color, int Width, int Height), WeakReference<Pixels>> fills = new();
 
     private Pixels FillSource(Layer layer, int width, int height)
@@ -1268,12 +1273,17 @@ public sealed partial class SkiaRenderer : IRasterBackend
     {
         if (layer.Pixels is not { } source) return null;
         if (layer.PixelShifts.Length == 0) return new(source, layer.RasterX, layer.RasterY);
-        return resolved.GetValue(layer, _ =>
+        var entry = resolved.GetOrCreateValue(layer.PixelShifts).GetOrCreateValue(source);
+        lock (entry)
         {
+            if (entry.Raster is { } cached && entry.X == layer.RasterX && entry.Y == layer.RasterY)
+                return cached;
             var edited = new RasterEdit(source, layer.RasterX, layer.RasterY);
             foreach (var shift in layer.PixelShifts) edited = ApplyShift(edited, shift);
-            return edited;
-        });
+            entry.X = layer.RasterX;
+            entry.Y = layer.RasterY;
+            return entry.Raster = edited;
+        }
     }
 
     public RasterEdit PaintArea(Document doc, Layer layer, Area bounds, Func<int, int, bool> contains, uint color) =>
@@ -1490,7 +1500,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         var layer = doc.AllLayers().FirstOrDefault(item => item.Id == floating.LayerId);
         if (layer is null) return committed;
         var original = committed with { Selection = floating.Source, SelectionMask = floating.Mask };
-        var moved = MoveSelection(original, layer, floating.Source, floating.X, floating.Y);
+        var moved = CommitCachedMove(original, layer, floating) ?? MoveSelection(original, layer, floating.Source, floating.X, floating.Y);
         return moved is null ? committed : committed.ReplaceLayer(layer.Id, moved);
     }
 

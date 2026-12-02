@@ -70,7 +70,7 @@ public partial class MainWindow
             }).IsEnabled = layer.Kind != LayerKind.Effect && !layer.IsLayoutObject && Editable(active!.Engine.Current!, layer.Id);
             var selection = SelectedLayers();
             var bakeIds = selection.Contains(layer.Id) ? selection : [layer.Id];
-            Item(menu, "Bake New Layer", () =>
+            Item(menu, "Bake into New Layer", () =>
             {
                 string id = Format.Id();
                 Run("layer.bakeNew", new BakeNewArgs(id, bakeIds), selectId: id);

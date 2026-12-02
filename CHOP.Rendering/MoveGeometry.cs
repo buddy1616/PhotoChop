@@ -30,6 +30,9 @@ public sealed partial class SkiaRenderer
         return world.MapRect(boundsLocal);
     }
 
+    private sealed record GhostImage(Pixels Pixels, SKRect ContentBounds);
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pixels, GhostImage> moveGhosts = new();
+
     public unsafe (Pixels Pixels, SKMatrix World, SKRect Bounds)? MoveGhost(Document doc, Layer layer)
     {
         if (layer.Kind is LayerKind.Group or LayerKind.Effect or LayerKind.Fill || !layer.Visible ||
@@ -37,9 +40,20 @@ public sealed partial class SkiaRenderer
         var frame = PrepareLayer(layer with { Mask = null, VectorMask = null, FillOpacity = 1 }, [], fillArea: null);
         if (frame is null) return null;
         var source = frame.Pixels;
-        var bounds = world.MapRect(ContentBounds(source, frame.X, frame.Y));
+        var ghost = moveGhosts.GetValue(source, CreateGhostImage);
+        var local = ghost.ContentBounds;
+        local.Offset(frame.X, frame.Y);
+        var bounds = world.MapRect(local);
         world = SKMatrix.Concat(world, SKMatrix.CreateTranslation(frame.X, frame.Y));
-        if (Math.Max(source.Width, source.Height) <= 768) return (source, world, bounds);
+        world = SKMatrix.Concat(world, SKMatrix.CreateScale(source.Width / (float)ghost.Pixels.Width,
+            source.Height / (float)ghost.Pixels.Height));
+        return (ghost.Pixels, world, bounds);
+    }
+
+    private static unsafe GhostImage CreateGhostImage(Pixels source)
+    {
+        var bounds = ContentBounds(source, 0, 0);
+        if (Math.Max(source.Width, source.Height) <= 768) return new(source, bounds);
         double factor = 768d / Math.Max(source.Width, source.Height);
         int width = Math.Max(1, (int)Math.Round(source.Width * factor)), height = Math.Max(1, (int)Math.Round(source.Height * factor));
         using var preview = Surface(width, height);
@@ -50,13 +64,13 @@ public sealed partial class SkiaRenderer
             var info = new SKImageInfo(source.Width, source.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
             using var pixmap = new SKPixmap(info, (IntPtr)bytes, info.RowBytes);
             using var image = SKImage.FromPixels(pixmap);
-            if (image is null) return null;
+            if (image is null) return new(source, bounds);
             canvas.DrawImage(image, SKRect.Create(width, height), new SKSamplingOptions(SKFilterMode.Linear));
             canvas.Flush();
         }
-        world = SKMatrix.Concat(world, SKMatrix.CreateScale(source.Width / (float)width, source.Height / (float)height));
-        return (Unpremultiply(preview), world, bounds);
+        return new(Unpremultiply(preview), bounds);
     }
+
     private static SKRect ContentBounds(Pixels pixels, int x, int y)
     {
         int left = pixels.Width, right = -1, top = pixels.Height, bottom = -1;

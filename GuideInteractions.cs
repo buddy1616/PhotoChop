@@ -165,7 +165,7 @@ public partial class MainWindow
         source.CaptureMouse();
     }
 
-    private static Cursor GuideCursor(GuideAxis axis) => axis == GuideAxis.Horizontal ? Cursors.SizeNS : Cursors.SizeWE;
+    private static Cursor GuideCursor(GuideAxis axis) => ToolCursors.Scaled(axis == GuideAxis.Horizontal ? Cursors.SizeNS : Cursors.SizeWE);
 
     private Guide? HitGuide(Session session, Point position)
     {
