@@ -11,7 +11,7 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
-    private sealed class TransformInteraction(Session session, string id, SpatialKind kind, Area source, bool layoutGroup, bool puppetGroup)
+    private sealed class TransformInteraction(Session session, string id, SpatialKind kind, Area source, bool layoutGroup, bool puppetTransform)
     {
         public Session Session { get; } = session;
         public string Id { get; } = id;
@@ -31,7 +31,7 @@ public partial class MainWindow
         public int Handle { get; set; }
         public int Axis { get; set; }
         public bool LayoutGroup { get; } = layoutGroup;
-        public bool PreserveGroup { get; } = layoutGroup || puppetGroup;
+        public bool PreserveGroup { get; } = layoutGroup || puppetTransform;
         public bool PreparingImage { get; set; }
         public bool RenderingPreview { get; set; }
         public Command Command => Chop.Core.Command.Of(PreserveGroup ? "layer.warp" : "layer.warpPixels", Args, Id);
@@ -46,10 +46,12 @@ public partial class MainWindow
 
     private void BeginTransform(SpatialKind kind)
     {
+        StopTimeline();
+        SnapTimelineToKey();
         if (active?.Engine.Current is not { } doc || ActiveLayer() is not { } layer) return;
-        if (layer.PuppetPart is not null) { EditPuppet(layer); return; }
+        if (layer.PuppetPart is not null && kind == SpatialKind.Skew) { Say("Puppet joints support affine transforms."); return; }
         if (layer.IsLayoutObject || layer.IsLayoutGroup && kind == SpatialKind.Skew) { EditLayout(layer); return; }
-        var selection = layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text || layer.IsLayoutGroup || layer.Puppet is not null ? null : doc.Selection;
+        var selection = layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text || layer.IsLayoutGroup || layer.Puppet is not null || layer.PuppetPart is not null ? null : doc.Selection;
         if (layer.Kind is LayerKind.Effect or LayerKind.Fill || !Editable(doc, layer.Id) || (selection is not null && layer.Kind != LayerKind.Raster))
         {
             Say("Select an unlocked raster layer to transform selected pixels.");
@@ -62,7 +64,13 @@ public partial class MainWindow
                 ? new Area((int)Math.Floor(fast.Left), (int)Math.Floor(fast.Top), (int)Math.Ceiling(fast.Width), (int)Math.Ceiling(fast.Height))
                 : renderer.VisibleLayerBounds(doc, layer.Id)) ??
             (layer.Kind == LayerKind.Path ? PathControlBounds(doc, layer) : null) ?? source)) return;
-        var state = interactiveTransform = new(active, layer.Id, kind, source, layer.IsLayoutGroup, layer.Puppet is not null);
+        var state = interactiveTransform = new(active, layer.Id, kind, source, layer.IsLayoutGroup, layer.Puppet is not null || layer.PuppetPart is not null);
+        if (layer.PuppetPart is { } joint && SkiaRenderer.WorldMatrix(doc.Layers, layer.Id, SkiaSharp.SKMatrix.Identity) is { } world)
+        {
+            var pivot = (joint.Binding ?? Projective.Identity).Inverse().Map(joint.Pivot.X, joint.Pivot.Y);
+            var position = world.MapPoint((float)pivot.X, (float)pivot.Y);
+            state.Origin = new(position.X, position.Y);
+        }
         if (kind != SpatialKind.Skew && !state.PreserveGroup && doc.Floating is null)
             _ = PrepareTransformImage(state, doc, layer);
         ShowTransformBox();
@@ -83,17 +91,20 @@ public partial class MainWindow
     private void TransformOptions(TransformInteraction state)
     {
         OptionLabel(state.Kind switch { SpatialKind.FreeTransform => "Free Transform", _ => state.Kind.ToString() });
-        if (state.Kind == SpatialKind.Skew)
+        var live = new CheckBox { Content = "Live preview", IsChecked = state.Live, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 8, 0) };
+        live.Click += (_, _) =>
         {
-            var live = new CheckBox { Content = "Live preview", IsChecked = state.Live, VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(10, 0, 8, 0) };
-            live.Click += (_, _) =>
+            state.Live = live.IsChecked == true;
+            if (state.Live) PreviewTransform(force: true);
+            else
             {
-                state.Live = live.IsChecked == true;
-                PreviewTransform(force: true);
-            };
-            ToolOptions.Children.Add(live);
-        }
+                state.Session.View.TransformedPreview = null;
+                preview = null;
+                UpdateCanvas();
+            }
+        };
+        ToolOptions.Children.Add(live);
         ToolOptions.Children.Add(Button("Apply", ApplyTransform, "Apply transform (Enter)"));
         ToolOptions.Children.Add(Button("Cancel", CancelTransform, "Cancel transform (Esc)"));
     }
@@ -126,19 +137,19 @@ public partial class MainWindow
 
     private async Task PreviewCompositeTransform(TransformInteraction state)
     {
-        if (state.RenderingPreview || state.PreparingImage || !state.Changed ||
+        if (!state.Live || state.RenderingPreview || state.PreparingImage || !state.Changed ||
             state.Session.Engine.Current is not { } snapshot) return;
 
         state.RenderingPreview = true;
         try
         {
-            while (ReferenceEquals(interactiveTransform, state) && ReferenceEquals(active, state.Session) &&
+            while (state.Live && ReferenceEquals(interactiveTransform, state) && ReferenceEquals(active, state.Session) &&
                 ReferenceEquals(snapshot, state.Session.Engine.Current))
             {
                 var corners = state.Corners;
                 var command = state.Command;
                 var next = await Task.Run(() => state.Session.Engine.Preview(snapshot, command));
-                if (!ReferenceEquals(interactiveTransform, state) || !ReferenceEquals(active, state.Session) ||
+                if (!state.Live || !ReferenceEquals(interactiveTransform, state) || !ReferenceEquals(active, state.Session) ||
                     !ReferenceEquals(snapshot, state.Session.Engine.Current)) return;
                 preview = next;
                 UpdateCanvas();
@@ -152,7 +163,7 @@ public partial class MainWindow
 
     private void PreviewTransform(bool force)
     {
-        if (interactiveTransform is not { } state) return;
+        if (interactiveTransform is not { Live: true } state) return;
         if (state.Kind != SpatialKind.Skew)
         {
             if (state.Image is { } ghost && state.Changed)

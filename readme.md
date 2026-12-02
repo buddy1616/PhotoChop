@@ -100,13 +100,25 @@ Use **Layer → New → Layout** to plan a room or site. The group fits the canv
 
 Layout scripts use `layout.createGroup`, `layout.createObject`, `layout.update`, `layout.line`, and `layout.crop`. The layer context menu’s **Bake New Layer** uses `layer.bakeNew` to create a raster copy above the selected layers. Normal Free Transform constrains proportions by default. Hold Shift while scaling to resize each axis independently.
 
+Shift-click with a painting tool to draw a straight stroke from the last endpoint on the same layer or mask. In Content-Aware Fill, Shift-click connects the sampling brush to its previous endpoint. The Layers context menu can copy an effect stack and append compatible effects to a different layer.
+
 ## Puppet layers
 
 Choose **Layer → New → Puppet**. Use **Convert to Puppet Part** on an existing raster, shape, path, text, or CHOP layer to place editable artwork in the rig. Add interchangeable artwork with **Add as Puppet Artwork Variant**. Parts can be reordered in Layers independently of their joint parents.
 
-Open **Puppet Properties** on the group to switch between Rig and Pose, hide canvas handles, capture a rest pose, or manage named poses. Open a part’s properties to set its parent, adjust its pivot and attachment, set locks and rotation limits, enter transforms, or switch artwork. In Rig mode, drag a pivot to reposition it. In Pose mode, right-drag a joint to rotate it. Shift snaps to 45° increments. Left-drag translates a joint, and dragging a root translates the puppet. A released gesture creates one history entry. Overlays appear only in the editor.
+Double-click the puppet in Layers to open **Puppet Properties** to switch between Rig and Pose, hide canvas handles, capture a rest pose, or manage named poses. Double-click a part to set its parent, adjust its pivot and attachment, set locks and rotation limits, enter transforms, or switch artwork. In Rig mode, drag a pivot to reposition it. In Pose mode, right-drag a joint to rotate it. Shift snaps to 45° increments. Left-drag translates a joint, and dragging a root translates the puppet. Free Transform, Scale, and Rotate also work directly on parts and respect joint limits and locks. A released gesture creates one history entry. Overlays appear only in the editor.
 
 Scripts can use `puppet.create`, `puppet.wrap`, `puppet.reparent`, `puppet.configure`, `puppet.joint`, `puppet.addVariant`, `puppet.variant`, `puppet.pose`, and `puppet.options`. Native files preserve joints, artwork variants, and poses. Duplicating a puppet remaps its part, parent, and variant IDs. Simple raster poses can use dirty-region compositing on CPU or GPU. More complex stacks use the standard compositor.
+
+## Timeline
+
+Open **Window → Timeline** to dock the timeline below the canvas. Documents with multiple keyframes open with it visible. Set the keyframe count, transition frames between each pair of keys, and playback FPS, then click **Apply**. Diamonds mark keyframes on the timeline. Scrub with the slider or use **Play**, **Stop**, the first/last frame buttons, and **Loop**.
+
+Edit on a keyframe to capture visibility, opacity, fill opacity, effect enablement, layer transforms, and puppet joint transforms. Transition frames interpolate opacity and transforms. Visibility and effect switches take effect at the next keyframe. Starting an edit while viewing a transition returns to the preceding keyframe. Artwork, masks, and layer structure are shared across all frames.
+
+Existing projects open with a single frame and gain an explicit timeline when saved. Animated projects reopen on the first keyframe. Scripts can use `timeline.configure` with `keyFrames`, `transitionFrames`, and `framesPerSecond`, and `timeline.seek` with a zero-based keyframe index. Recorded edits include their keyframe for replay.
+
+Puppet Properties offers **Live preview** for local transforms. Interactive transform tools offer the same toggle in the context toolbar. Preview changes stay temporary until Apply. When adding an editable operation that can render a temporary result, include a Live preview option.
 
 ## Interactive Move and Transform
 
