@@ -110,6 +110,16 @@ Double-click the puppet in Layers to open **Puppet Properties** to switch betwee
 
 Scripts can use `puppet.create`, `puppet.wrap`, `puppet.reparent`, `puppet.configure`, `puppet.joint`, `puppet.addVariant`, `puppet.variant`, `puppet.pose`, and `puppet.options`. Native files preserve joints, artwork variants, and poses. Duplicating a puppet remaps its part, parent, and variant IDs. Simple raster poses can use dirty-region compositing on CPU or GPU. More complex stacks use the standard compositor.
 
+## Timeline
+
+Open **Window → Timeline** to dock the timeline below the canvas. Documents with multiple keyframes open with it visible. Set the keyframe count, transition frames between each pair of keys, and playback FPS, then click **Apply**. Diamonds mark keyframes on the timeline. Scrub with the slider or use **Play**, **Stop**, the first/last frame buttons, and **Loop**.
+
+Edit on a keyframe to capture visibility, opacity, fill opacity, effect enablement, layer transforms, and puppet joint transforms. Transition frames interpolate opacity and transforms. Visibility and effect switches take effect at the next keyframe. Starting an edit while viewing a transition returns to the preceding keyframe. Artwork, masks, and layer structure are shared across all frames.
+
+Existing projects open with a single frame and gain an explicit timeline when saved. Animated projects reopen on the first keyframe. Scripts can use `timeline.configure` with `keyFrames`, `transitionFrames`, and `framesPerSecond`, and `timeline.seek` with a zero-based keyframe index. Recorded edits include their keyframe for replay.
+
+Puppet Properties offers **Live preview** for local transforms. Interactive transform tools offer the same toggle in the context toolbar. Preview changes stay temporary until Apply. When adding an editable operation that can render a temporary result, include a Live preview option.
+
 ## Interactive Move and Transform
 
 Whole-layer dragging reuses a cached ghost and moves raster content on mouse-up. Further brush strokes can extend the raster into the uncovered canvas. Layer Properties still controls non-destructive positioning. An eligible floating selection on a topmost normal raster layer uses a cached cutout and underlay. Repeated drags reuse the same source. Final raster changes occur when the floating selection is committed. Layers with blend, mask, effects, clipping, or color dependencies use the composited preview.

@@ -130,6 +130,7 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
 
 public sealed record Document(string Id, int Width, int Height)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public AnimationTimeline? Timeline { get; init; }
     public double GlobalLightAngle { get; init; } = 225;
     public double PixelsPerInch { get; init; } = 72;
     public string ColorSpace { get; init; } = "sRGB";

@@ -74,8 +74,8 @@ public static class PuppetRig
             string? active = part.PuppetPart!.ActiveVariant;
             if (active is not null && !part.Children.Any(art => art.Id == active))
                 throw new InvalidDataException("The active variant must belong to this part.");
-            var art = part.Children.Select(layer => layer.Visible == (layer.Id == active)
-                ? layer : layer with { Visible = layer.Id == active }).ToArray();
+            var art = part.Children.Select(layer => layer.Visible && layer.Id != active
+                ? layer with { Visible = false } : layer).ToArray();
             bool sameArtwork = art.SequenceEqual(part.Children, ReferenceEqualityComparer.Instance);
             return part.TransformsEnabled && part.Transform == transform && sameArtwork
                 ? part : part with { Transform = transform, Children = sameArtwork ? part.Children : art, TransformsEnabled = true };
@@ -93,6 +93,16 @@ public static class PuppetRig
             Math.Atan2(matrix.D, matrix.A) * 180 / Math.PI);
     }
 
+    internal static Layer ActivateVariant(Layer layer, string? variant)
+    {
+        if (layer.PuppetPart!.ActiveVariant == variant) return layer;
+        return layer with
+        {
+            PuppetPart = layer.PuppetPart with { ActiveVariant = variant },
+            Children = layer.Children.Select(art => art.Id == variant && !art.Visible ? art with { Visible = true } : art).ToArray()
+        };
+    }
+
     internal static PuppetPart Rebind(PuppetPart part, string? parentId, Projective before, Projective parent) =>
         part with { ParentId = parentId, Binding = before.Then(parent.Inverse())
             .Then(part.Joint.Matrix(part.Pivot, part.Attachment).Inverse()) };
@@ -107,11 +117,11 @@ public static class PuppetRig
         {
             if ((only is not null && layer.Id != only) || !entries.TryGetValue(layer.Id, out var saved)) return layer;
             var part = layer.PuppetPart!;
-            return layer with { Visible = saved.Visible, Opacity = saved.Opacity, PuppetPart = part with
+            string? variant = layer.Children.Any(art => art.Id == saved.Variant) ? saved.Variant : part.ActiveVariant;
+            return ActivateVariant(layer with { Visible = saved.Visible, Opacity = saved.Opacity, PuppetPart = part with
             {
-                Local = Constrain(part, saved.Joint, honorLocks: false),
-                ActiveVariant = layer.Children.Any(art => art.Id == saved.Variant) ? saved.Variant : part.ActiveVariant
-            } };
+                Local = Constrain(part, saved.Joint, honorLocks: false)
+            } }, variant);
         }).ToArray();
         if (only is null)
         {
