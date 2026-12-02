@@ -400,7 +400,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layers.move" => "Move Layers",
         "layers.delete" => "Delete Layers",
         "layers.duplicate" => "Duplicate Layers",
-        "puppet.create" => "Create Puppet Group",
+        "puppet.create" => "Create Puppet",
         "puppet.wrap" => "Create Puppet Part",
         "puppet.joint" => "Transform Puppet Joint",
         "puppet.configure" => "Configure Puppet Joint",

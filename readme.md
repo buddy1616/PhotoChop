@@ -104,7 +104,7 @@ Shift-click with a painting tool to draw a straight stroke from the last endpoin
 
 ## Puppet layers
 
-Create a **Puppet Group** from **Layer → New**. Use **Convert to Puppet Part** on an existing raster, shape, path, text, or CHOP layer to place editable artwork in the rig. Add interchangeable artwork with **Add as Puppet Artwork Variant**. Parts can be reordered in Layers independently of their joint parents.
+Choose **Layer → New → Puppet**. Use **Convert to Puppet Part** on an existing raster, shape, path, text, or CHOP layer to place editable artwork in the rig. Add interchangeable artwork with **Add as Puppet Artwork Variant**. Parts can be reordered in Layers independently of their joint parents.
 
 Double-click the puppet in Layers to open **Puppet Properties** to switch between Rig and Pose, hide canvas handles, capture a rest pose, or manage named poses. Double-click a part to set its parent, adjust its pivot and attachment, set locks and rotation limits, enter transforms, or switch artwork. In Rig mode, drag a pivot to reposition it. In Pose mode, right-drag a joint to rotate it. Shift snaps to 45° increments. Left-drag translates a joint, and dragging a root translates the puppet. Free Transform, Scale, and Rotate also work directly on parts and respect joint limits and locks. A released gesture creates one history entry. Overlays appear only in the editor.
 

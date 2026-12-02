@@ -13,7 +13,7 @@ public partial class MainWindow
     private void CreatePuppetGroup()
     {
         string id = Format.Id();
-        Run("puppet.create", new PuppetCreate(id, "Puppet Group"), selectId: id);
+        Run("puppet.create", new PuppetCreate(id, "Puppet"), selectId: id);
     }
 
     private static bool PuppetArtwork(Layer layer) =>
