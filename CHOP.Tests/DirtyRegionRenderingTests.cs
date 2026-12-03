@@ -62,7 +62,8 @@ public sealed class DirtyRegionRenderingTests
         var target = prior.ReplaceLayer(layer.Id, mask ? layer with { Mask = renderer.InvertMask(prior, layer) } :
             renderer.InvertPixels(prior, layer));
         var before = renderer.Composite(prior);
-        Assert.Equal(renderer.Composite(target).Rgba, renderer.TryCompositeDirtyStroke(prior, target, before)?.Rgba);
+        Assert.Equal(renderer.Composite(target).Rgba, renderer.TryCompositeDirtyStroke(prior, target, before, out var dirty)?.Rgba);
+        Assert.Equal(prior.Selection, dirty);
         Assert.Null(renderer.TryCompositeDirtyStroke(prior, target with { GlobalLightAngle = 90 }, before));
     }
 

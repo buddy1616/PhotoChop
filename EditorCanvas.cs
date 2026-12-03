@@ -567,6 +567,19 @@ internal sealed class EditorCanvas : FrameworkElement
         return Frozen(BitmapSource.Create(pixels.Width, pixels.Height, 96, 96, PixelFormats.Bgra32, null, bgra, pixels.Width * 4));
     }
 
+    public static byte[] ViewportPatch(Pixels pixels, Area area)
+    {
+        var bgra = GC.AllocateUninitializedArray<byte>(checked(area.Width * area.Height * 4));
+        int stride = area.Width * 4;
+        for (int row = 0; row < area.Height; row++)
+        {
+            int source = ((area.Y + row) * pixels.Width + area.X) * 4;
+            SkiaSharp.SKSwizzle.SwapRedBlue(bgra.AsSpan(row * stride, stride),
+                pixels.Rgba.AsSpan(source, stride), area.Width);
+        }
+        return bgra;
+    }
+
     private bool MouseCursorVisible() => Cursor == System.Windows.Input.Cursors.None && System.Windows.Input.Mouse.OverrideCursor is null;
 
     private static Brush CreateChecker(int size)

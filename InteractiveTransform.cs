@@ -35,7 +35,6 @@ public partial class MainWindow
         public bool PreparingImage { get; set; }
         public bool RenderingPreview { get; set; }
         public Command Command => Chop.Core.Command.Of(PreserveGroup ? "layer.warp" : "layer.warpPixels", Args, Id);
-        public long LastPreview { get; set; }
         public EditorCanvas.TransformImage? Image { get; set; }
         public Point Center => new(Corners.Average(p => p.X), Corners.Average(p => p.Y));
         public WarpArgs Args => new(Kind, Source, Corners.Select(p => new PointD(p.X, p.Y)).ToArray());
@@ -96,7 +95,7 @@ public partial class MainWindow
         live.Click += (_, _) =>
         {
             state.Live = live.IsChecked == true;
-            if (state.Live) PreviewTransform(force: true);
+            if (state.Live) PreviewTransform();
             else
             {
                 state.Session.View.TransformedPreview = null;
@@ -131,7 +130,7 @@ public partial class MainWindow
         finally
         {
             state.PreparingImage = false;
-            if (ReferenceEquals(interactiveTransform, state)) PreviewTransform(force: true);
+            if (ReferenceEquals(interactiveTransform, state)) PreviewTransform();
         }
     }
 
@@ -161,34 +160,23 @@ public partial class MainWindow
         finally { state.RenderingPreview = false; }
     }
 
-    private void PreviewTransform(bool force)
+    private void PreviewTransform()
     {
         if (interactiveTransform is not { Live: true } state) return;
-        if (state.Kind != SpatialKind.Skew)
+        if (state.Kind != SpatialKind.Skew && state.Image is { } ghost && state.Changed)
         {
-            if (state.Image is { } ghost && state.Changed)
+            var matrix = Projective.FromQuad(state.Args.Source, state.Args.Corners);
+            if (Math.Abs(matrix.G) + Math.Abs(matrix.H) < 1e-8)
             {
-                var matrix = Projective.FromQuad(state.Args.Source, state.Args.Corners);
-                if (Math.Abs(matrix.G) + Math.Abs(matrix.H) < 1e-8)
-                {
-                    var placement = ghost.Placement;
-                    placement.Append(new Matrix(matrix.A, matrix.D, matrix.B, matrix.E, matrix.C, matrix.F));
-                    state.Session.View.TransformedPreview = ghost with { Placement = placement };
-                }
+                var placement = ghost.Placement;
+                placement.Append(new Matrix(matrix.A, matrix.D, matrix.B, matrix.E, matrix.C, matrix.F));
+                state.Session.View.TransformedPreview = ghost with { Placement = placement };
+                state.Session.View.InvalidateVisual();
+                return;
             }
-            else if (state.Image is null) _ = PreviewCompositeTransform(state);
-            state.Session.View.InvalidateVisual();
-            return;
         }
-        if (!force && Stopwatch.GetElapsedTime(state.LastPreview).TotalMilliseconds < 70) return;
-        state.LastPreview = Stopwatch.GetTimestamp();
-        preview = null;
-        if (state.Live && state.Changed)
-        {
-            try { preview = state.Session.Engine.Preview(state.Command); }
-            catch (InvalidDataException e) { Say(e.Message); }
-        }
-        UpdateCanvas();
+        _ = PreviewCompositeTransform(state);
+        state.Session.View.InvalidateVisual();
     }
 
     private async void ApplyTransform()
@@ -374,7 +362,7 @@ public partial class MainWindow
             state.Origin = origin;
             state.Changed = true;
             ShowTransformBox();
-            PreviewTransform(force: false);
+            PreviewTransform();
         }
         catch (InvalidDataException) { }
     }
@@ -396,7 +384,7 @@ public partial class MainWindow
         TransformMouseMove(point);
         state.Start = null;
         if (state.Session.View.IsMouseCaptured) state.Session.View.ReleaseMouseCapture();
-        PreviewTransform(force: true);
+        PreviewTransform();
         return true;
     }
 
