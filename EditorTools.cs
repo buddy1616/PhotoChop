@@ -1200,6 +1200,13 @@ public partial class MainWindow
         if (Keyboard.FocusedElement is TextBoxBase or PasswordBox ||
             Menus.Items.OfType<MenuItem>().Any(menu => menu.IsSubmenuOpen)) return;
         var modifiers = Keyboard.Modifiers;
+        Key shortcutKey = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (shortcutKey == Key.S && modifiers == (ModifierKeys.Control | ModifierKeys.Shift | ModifierKeys.Alt))
+        {
+            e.Handled = true;
+            if (!e.IsRepeat && active is not null) Dispatcher.BeginInvoke(new Action(ExportPng));
+            return;
+        }
         if (NudgeMove(e.Key, modifiers)) { e.Handled = true; return; }
         if (((e.Key == Key.A || e.Key == Key.T) && modifiers == ModifierKeys.Control) ||
             (e.Key == Key.I && modifiers is ModifierKeys.Control or (ModifierKeys.Control | ModifierKeys.Shift)))

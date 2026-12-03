@@ -457,7 +457,7 @@ public partial class MainWindow : Window
         Item(import, "Photoshop PSD (Flattened)…", () => ImportPsd(true));
         var export = new MenuItem { Header = "_Export" };
         file.Items.Add(export);
-        Item(export, "PNG", ExportPng, "Ctrl+Shift+E");
+        Item(export, "PNG", ExportPng, "Ctrl+Shift+Alt+S").ToolTip = "Also available with Ctrl+Shift+E";
         Item(export, "JPEG", () => ExportImage("JPEG", ".jpg", "*.jpg;*.jpeg", ImageExportFormat.Jpeg));
         Item(export, "WebP", () => ExportImage("WebP", ".webp", "*.webp", ImageExportFormat.WebP));
         Item(export, "Animated WebP…", () => ExportTimelineMedia("Animated WebP", "webp", ImageExportFormat.AnimatedWebP));
