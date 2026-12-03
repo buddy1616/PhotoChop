@@ -52,4 +52,40 @@ public sealed class TransformClipboardTests
         engine.SeekKeyFrame(0);
         Assert.Equal(original.Joint, engine.Current!.AllLayers().Single(layer => layer.Id == "hand").PuppetPart!.Joint);
     }
+    [Fact]
+    public void MirroredPasteReflectsMotionAroundEachLimbsOwnRestPose()
+    {
+        var engine = PuppetTests.Assembly(new SkiaRenderer());
+        PuppetTests.Add(engine, "other-arm", 70, "#FF00FF00");
+        void Pose(string id, PuppetJoint joint) => engine.Execute(Command.Of("puppet.joint", joint, id));
+        Pose("arm", new(new(30, 2), 10, 2, 1));
+        Pose("other-arm", new(new(-70, 5), -15, 1, 2));
+        engine.Execute(Command.Of("puppet.pose", new PuppetPoseAction("setRest"), "rig"));
+        engine.Execute(Command.Of("timeline.configure", new TimelineSettings(2)));
+        engine.SeekKeyFrame(1);
+        Pose("arm", new(new(38, 6), 50, 3, 1));
+        var before = engine.Current!;
+        var source = before.AllLayers().Single(layer => layer.Id == "arm");
+        var opposite = before.AllLayers().Single(layer => layer.Id == "other-arm").PuppetPart!;
+        engine.Execute(Command.Of("layer.pasteMirroredTransform", TransformClipboard.Capture(source, before), "other-arm"));
+        var actual = engine.Current!.AllLayers().Single(layer => layer.Id == "other-arm").PuppetPart!;
+        Assert.Equal(new PuppetJoint(new(-78, 9), -55, 1.5, 2), actual.Joint);
+        Assert.Equal(opposite with { Local = actual.Joint }, actual);
+        engine.SeekKeyFrame(0);
+        Assert.Equal(opposite.Joint, engine.Current!.AllLayers().Single(layer => layer.Id == "other-arm").PuppetPart!.Joint);
+    }
+
+    [Fact]
+    public void MirroredLayerPasteReflectsLocalXAndRotation()
+    {
+        var engine = new CommandEngine(new SkiaRenderer());
+        engine.Execute(Command.Of("document.create", new NewArgs("doc", 120, 120)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("target", "Target", LayerKind.Raster)));
+        var clipboard = new TransformClipboard(new Transform(7, 8, 2, 3, 40), new Placement(2, 3));
+        engine.Execute(Command.Of("layer.pasteMirroredTransform", clipboard, "target"));
+        var actual = engine.Current!.Layers.Single();
+        Assert.Equal(new Transform(-7, 8, 2, 3, -40), actual.Transform);
+        Assert.Equal(new Placement(-2, 3), actual.Placement);
+    }
+
 }

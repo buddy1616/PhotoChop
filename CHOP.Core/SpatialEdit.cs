@@ -4,12 +4,42 @@ public enum SpatialKind { Scale, FlipHorizontal, FlipVertical, FreeTransform, Ro
 public sealed record SpatialEdit(string Id, SpatialKind Kind, Projective Matrix, bool Enabled = true);
 public sealed record WarpArgs(SpatialKind Kind, Area Source, PointD[] Corners);
 /// <summary>Local transform settings, independent of source artwork or rig configuration.</summary>
-public sealed record TransformClipboard(Transform? Transform = null, Placement? Placement = null, PuppetJoint? Joint = null)
+public sealed record TransformClipboard(Transform? Transform = null, Placement? Placement = null, PuppetJoint? Joint = null, PuppetJoint? JointReference = null)
 {
     public static bool Supports(Layer layer) => layer.Kind is not (LayerKind.Fill or LayerKind.Effect);
 
-    public static TransformClipboard Capture(Layer layer) => layer.PuppetPart is { } part
-        ? new(Joint: part.Joint) : new(layer.Transform, layer.Placement);
+    public static TransformClipboard Capture(Layer layer, Document? document = null) => layer.PuppetPart is { } part
+        ? new(Joint: part.Joint, JointReference: PuppetRig.RestJoint(layer, document)) : new(layer.Transform, layer.Placement);
+
+    private static readonly Projective HorizontalReflection = new(-1, 0, 0, 0, 1, 0);
+    private static Projective Reflect(Projective matrix) => HorizontalReflection.Then(matrix).Then(HorizontalReflection);
+
+    internal TransformClipboard Mirrored(Layer destination, Document document)
+    {
+        if (Joint is { } source)
+        {
+            var from = JointReference ?? new PuppetJoint();
+            var to = PuppetRig.RestJoint(destination, document);
+            Projective? affine = to.Affine;
+            if (source.Affine != from.Affine)
+                affine = (to.Affine ?? Projective.Identity).Then(Reflect(
+                    (from.Affine ?? Projective.Identity).Inverse().Then(source.Affine ?? Projective.Identity)));
+            return this with
+            {
+                Joint = new PuppetJoint(new(to.Position.X - (source.Position.X - from.Position.X),
+                        to.Position.Y + (source.Position.Y - from.Position.Y)),
+                    to.Rotation - (source.Rotation - from.Rotation), to.ScaleX * source.ScaleX / from.ScaleX,
+                    to.ScaleY * source.ScaleY / from.ScaleY, affine)
+            };
+        }
+        var transform = Transform!;
+        return this with
+        {
+            Transform = transform with { X = -transform.X, Rotation = -transform.Rotation,
+                Warp = transform.Warp is { } warp ? Reflect(warp) : null },
+            Placement = Placement! with { X = -Placement.X }
+        };
+    }
 
     public bool CanPasteTo(Layer layer) => Supports(layer) && (layer.PuppetPart is not null
         ? Joint is not null && Transform is null && Placement is null
