@@ -287,10 +287,7 @@ public partial class MainWindow
 
     private bool NudgeMove(Key key, ModifierKeys modifiers)
     {
-        if (tool is not ("Move" or "Layout") || active?.Engine.Current is not { } doc ||
-            ActiveLayer() is not { } layer || interactiveTransform is not null || gesture is not null ||
-            guideDrag is not null || editingText is not null ||
-            Keyboard.FocusedElement is ComboBox or Slider || modifiers is not (ModifierKeys.None or ModifierKeys.Shift))
+        if (Keyboard.FocusedElement is ComboBox or Slider || modifiers is not (ModifierKeys.None or ModifierKeys.Shift))
             return false;
         double step = modifiers == ModifierKeys.Shift ? 10 : 1;
         var delta = key switch
@@ -302,6 +299,10 @@ public partial class MainWindow
             _ => default
         };
         if (delta == default) return false;
+        if (NudgeFreeTransform(delta)) return true;
+        if (tool is not ("Move" or "Layout") || active?.Engine.Current is not { } doc ||
+            ActiveLayer() is not { } layer || interactiveTransform is not null || gesture is not null ||
+            guideDrag is not null || editingText is not null) return false;
         if (!TryMoveTargets(doc, layer, out var targets) || active is not { } session) return true;
         session.KeepMoveFrame = true;
         bool moved = targets.Length == 1
