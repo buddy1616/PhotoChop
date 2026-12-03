@@ -94,6 +94,35 @@ public sealed class PuppetTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void ReopenedRigInTimelineOnlyClampsJointsWithSavedLimits()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = Assembly(renderer);
+        var hand = LayerAt(engine.Current!, "hand").PuppetPart!;
+        engine.Execute(Command.Of("puppet.configure", hand with { Minimum = -20, Maximum = 30 }, "hand"));
+        engine.Execute(Command.Of("timeline.configure", new TimelineSettings(3, 5, 12)));
+
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".chop");
+        try
+        {
+            ProjectFile.Save(path, engine.Current!);
+            engine.Execute(Command.Of("document.open", new OpenArgs(path)));
+            Assert.Equal(PuppetMode.Rig, LayerAt(engine.Current!, "rig").Puppet!.Mode);
+            var loadedArm = LayerAt(engine.Current!, "arm").PuppetPart!;
+            Assert.Null(loadedArm.Minimum);
+            Assert.Null(loadedArm.Maximum);
+            engine.SeekKeyFrame(1);
+            engine.Execute(Command.Of("puppet.joint", loadedArm.Joint with { Rotation = 75 }, "arm"));
+            engine.Execute(Command.Of("puppet.joint", hand.Joint with { Rotation = 75 }, "hand"));
+            Assert.Equal(75, LayerAt(engine.Current!, "arm").PuppetPart!.Joint.Rotation);
+            Assert.Equal(30, LayerAt(engine.Current!, "hand").PuppetPart!.Joint.Rotation);
+            engine.SeekKeyFrame(0);
+            Assert.Equal(0, LayerAt(engine.Current!, "arm").PuppetPart!.Joint.Rotation);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void SavedPosesRestoreVariantsAndStackingAndSurviveDuplicationAndReopen()
     {
         var renderer = new SkiaRenderer();
