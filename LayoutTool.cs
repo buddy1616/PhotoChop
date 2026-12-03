@@ -143,8 +143,8 @@ public partial class MainWindow
         if (item is null) return false;
         if (item.Id != active.ActiveId) SelectLayer(item.Id, updateCanvas: false);
         if (e.ClickCount >= 2) { EditLayout(item); return false; }
-        if (!Editable(doc, item.Id)) return false;
-        StartLayerMove(doc, item);
+        if (!TryMoveTargets(doc, item, out var targets)) return false;
+        StartLayerMove(doc, item, targets);
         canvas.Cursor = ToolCursors.LayoutGrab;
         gesture = "Move";
         return true;

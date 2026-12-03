@@ -371,7 +371,8 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layer.contentAwareFill" => "Content-Aware Fill",
         "layer.warpPixels" => "Transform layer pixels",
         "layer.move" => "Move layer",
-        "layer.moveContent" => "Move layer pixels",
+        "layer.moveContent" => "Move Layer Content",
+        "layers.moveContent" => "Move Layers",
         "layer.moveSelection" => "Move floating pixels",
         "selection.wand" => "Magic Wand",
         "document.orient" => $"Image {command.Read<OrientationAction>()}",
@@ -1418,6 +1419,20 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return Edit(layer => layer with { Blend = blend });
             case "layer.transformsEnabled":
                 return Edit(layer => layer with { TransformsEnabled = command.Read<bool>() });
+            case "layers.moveContent":
+            {
+                var moveContent = command.Read<ContentMove>();
+                var targets = LayerContentMove.Roots(doc, moveContent.Ids);
+                foreach (var layer in targets)
+                {
+                    EnsureEditable(layers, layer.Id);
+                    if (!LayerContentMove.Supports(layer)) throw new InvalidDataException("Select layers with movable content.");
+                }
+                var moved = doc;
+                foreach (var layer in targets)
+                    moved = Apply(moved, Command.Of("layer.moveContent", moveContent.Delta, layer.Id));
+                return moved;
+            }
             case "layer.moveContent":
                 var contentDelta = command.Read<PointD>();
                 Range(contentDelta.X, -1_000_000, 1_000_000);
@@ -1433,7 +1448,13 @@ public sealed class CommandEngine(IRasterBackend backend)
                         return layer with { PuppetPart = puppetPart with { Local = puppetPart.Joint with
                         { Position = new(puppetPart.Joint.Position.X + local.C, puppetPart.Joint.Position.Y + local.F) } } };
                     }
-                    if (layer.IsLayoutGroup || layer.Puppet is not null)
+                    if (layer.IsLayoutObject)
+                    {
+                        var local = backend.ToParentSpace(doc, layer, PuppetRig.Translation(contentDelta.X, contentDelta.Y));
+                        return LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, layer.Id)), layer,
+                            layer.Transform with { X = layer.Transform.X + local.C, Y = layer.Transform.Y + local.F });
+                    }
+                    if (layer.Kind == LayerKind.Group)
                     {
                         var local = backend.ToParentSpace(doc, layer, new Projective(1, 0, contentDelta.X, 0, 1, contentDelta.Y));
                         if (layer.Puppet is not null && layer.TransformsEnabled && layer.Placement == new Placement() &&

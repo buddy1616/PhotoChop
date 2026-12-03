@@ -66,6 +66,26 @@ public sealed class ContentAwareFillTests
     }
 
     [Fact]
+    public async Task GeneratedLayerPreservesFeatheredSelectionCoverage()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        engine.Execute(Command.Of("document.create", new NewArgs("test", 20, 16, "#FF203040", Color: PixelBuffer.Rgba8, StarterLayers: true)));
+        engine.Execute(Command.Of("selection.rectangle", new RectangleSelection(new Area(7, 5, 6, 6), SelectionMode.Replace)));
+        engine.Execute(Command.Of("selection.feather", 2));
+        var selection = engine.Current!;
+        var mask = Assert.IsType<PixelSelection>(selection.SelectionMask);
+        Assert.True(mask.Soft);
+        Assert.Contains(mask.Bits, value => value is > 0 and < 255);
+
+        await engine.ExecuteContentAwareFillAsync(new("feathered"), "test-layer");
+        var generated = engine.Current!.AllLayers().Single(layer => layer.Id == "feathered").Pixels!;
+        Assert.Equal((mask.Bounds.Width, mask.Bounds.Height), (generated.Width, generated.Height));
+        for (int i = 0; i < mask.Bits.Length; i++)
+            Assert.Equal(mask.Bits[i], generated.Rgba[i * 4 + 3]);
+    }
+
+    [Fact]
     public void RemovingPaintedSourcesRejectsAnEmptySamplingArea()
     {
         var source = new Pixels(3, 1, [ 20, 30, 40, 255, 20, 30, 40, 255, 20, 30, 40, 255 ]);

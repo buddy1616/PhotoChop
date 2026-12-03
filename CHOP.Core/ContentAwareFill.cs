@@ -118,6 +118,13 @@ public static class ContentAwareFill
                 reconstruction[pixel + 3] = (byte)((a + total / 2) / total);
             }
         }
+        // Keep reconstruction samples unweighted during matching, then feather the output layer.
+        foreach (int cell in holes)
+        {
+            int alpha = cell * 4 + 3;
+            byte coverage = document.SelectionAmount(target.X + cell % target.Width, target.Y + cell / target.Width);
+            reconstruction[alpha] = (byte)((reconstruction[alpha] * coverage + 127) / 255);
+        }
         return new(new Pixels(target.Width, target.Height, reconstruction), target.X, target.Y);
 
         double Distance(int tx, int ty, int sx, int sy, bool useReconstruction)

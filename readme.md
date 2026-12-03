@@ -124,6 +124,8 @@ Puppet Properties offers **Live preview** for local transforms. Interactive tran
 
 ## Interactive Move and Transform
 
+Move drags all selected layers together. If a group and its child are selected, the child follows the group once. Arrow keys nudge by one pixel. Shift+arrow nudges by ten pixels. With one raster layer and an active pixel selection, arrows move the floating selection.
+
 Whole-layer dragging reuses a cached ghost and moves raster content on mouse-up. Further brush strokes can extend the raster into the uncovered canvas. Layer Properties still controls non-destructive positioning. An eligible floating selection on a topmost normal raster layer uses a cached cutout and underlay. Repeated drags reuse the same source. Final raster changes occur when the floating selection is committed. Layers with blend, mask, effects, clipping, or color dependencies use the composited preview.
 
 **Help → Run Move Gesture Benchmark** measures whole-layer and rectangular, irregular, and repeated floating selection gestures separately from the standard rendering benchmark. Its desktop viewport measurement submits offscreen WPF frames. The headless `chop benchmark-move` variant measures preparation and pixel commitment without WPF.
