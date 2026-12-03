@@ -1,9 +1,11 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Chop.Core;
+using Chop.Rendering;
 
 namespace PhotoChop;
 
@@ -46,6 +48,8 @@ public partial class MainWindow
         var live = new CheckBox { Content = "Live preview", IsChecked = true, Margin = new Thickness(8, 0, 4, 0),
             VerticalAlignment = VerticalAlignment.Center };
         tools.Children.Add(live);
+        tools.Children.Add(new TextBlock { Text = "Raw layer preview", Margin = new Thickness(8, 0, 2, 0),
+            VerticalAlignment = VerticalAlignment.Center });
 
         var footer = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
         DockPanel.SetDock(footer, System.Windows.Controls.Dock.Bottom);
@@ -62,9 +66,11 @@ public partial class MainWindow
         var strokes = new List<KneadStroke>();
         var points = new List<PointD>();
         KneadStroke? inProgress = null;
-        BitmapSource? original = session.Rendered is { } saved && SameComposite(source, saved) ? session.Frame : null;
+        SkiaRenderer.KneadPreview? rendererPreview = null;
+        var bitmap = new WriteableBitmap(source.Width, source.Height, 96, 96, PixelFormats.Bgra32, null);
+        surface.Frame = bitmap;
         bool renderingDraft = false, applying = false, closed = false, dirty = false;
-        int revision = 0, previewEpoch = 0;
+        int revision = 0;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
         void Request()
         {
@@ -78,25 +84,22 @@ public partial class MainWindow
             if (!dirty || renderingDraft || applying || closed) return;
             dirty = false;
             renderingDraft = true;
-            int requested = revision, epoch = previewEpoch;
-            var draft = live.IsChecked == true
-                ? (inProgress is { } current ? strokes.Append(current with { Points = points.ToArray() }).ToArray() : strokes.ToArray())
-                : [];
+            int requested = revision;
+            var completed = strokes.ToArray();
+            var draft = inProgress is { } current ? current with { Points = points.ToArray() } : null;
+            bool livePreview = live.IsChecked == true;
             try
             {
-                if (original is null) original = await Task.Run(() => EditorCanvas.Bitmap(renderer.Composite(source)));
-                if (closed || applying) return;
-                var frame = draft.Length == 0 ? original : await Task.Run(() =>
-                    EditorCanvas.Bitmap(renderer.Composite(session.Engine.Preview(source,
-                        Command.Of("layer.knead", new KneadArgs(draft), layer.Id)))));
-                if (closed || applying) return;
-                // Display completed live frames during a drag, but discard results invalidated by reset or preview-off.
-                if (epoch == previewEpoch && (requested == revision || inProgress is not null && live.IsChecked == true) && frame is not null)
+                var update = await Task.Run(() =>
                 {
-                    surface.Frame = frame;
-                    surface.InvalidateVisual();
-                    status.Text = "";
-                }
+                    rendererPreview ??= renderer.CreateKneadPreview(source, layer.Id);
+                    return rendererPreview.Render(completed, draft, livePreview);
+                });
+                if (closed || applying) return;
+                // Updates are incremental, so display each patch in the same order it was produced.
+                if (update is { Area: var area, Bgra: var bytes })
+                    bitmap.WritePixels(new Int32Rect(area.X, area.Y, area.Width, area.Height), bytes, area.Width * 4, 0);
+                if (requested == revision) status.Text = "";
             }
             catch (Exception error) when (error is System.IO.IOException or System.IO.InvalidDataException or InvalidOperationException or OverflowException)
             { if (!closed && !applying && requested == revision) status.Text = error.Message; }
@@ -203,10 +206,10 @@ public partial class MainWindow
         };
         tools.Children.Add(Button("Undo Stroke", () =>
         {
-            if (inProgress is null && strokes.Count > 0) { strokes.RemoveAt(strokes.Count - 1); previewEpoch++; Request(); }
+            if (inProgress is null && strokes.Count > 0) { strokes.RemoveAt(strokes.Count - 1); Request(); }
         }));
-        tools.Children.Add(Button("Reset", () => { if (inProgress is null) { strokes.Clear(); previewEpoch++; Request(); } }));
-        live.Click += (_, _) => { previewEpoch++; Request(); };
+        tools.Children.Add(Button("Reset", () => { if (inProgress is null) { strokes.Clear(); Request(); } }));
+        live.Click += (_, _) => { Request(); };
         var apply = new Button { Content = "Apply", Margin = new Thickness(2), Padding = new Thickness(8, 4, 8, 4) };
         buttons.Children.Add(apply);
         var cancel = new Button { Content = "Cancel", IsCancel = true, Margin = new Thickness(2) };
@@ -237,7 +240,7 @@ public partial class MainWindow
         };
         dialog.Closing += (_, e) => e.Cancel = applying;
         dialog.Closed += (_, _) => { closed = true; timer.Stop(); };
-        dialog.Loaded += (_, _) => { Fit(); status.Text = "Rendering preview…"; Request(); };
+        dialog.Loaded += (_, _) => { Fit(); status.Text = "Loading raw layer pixels…"; Request(); };
         if (dialog.ShowDialog() == true) Refresh();
     }
 }

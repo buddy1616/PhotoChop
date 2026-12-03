@@ -133,7 +133,7 @@ Puppet Properties offers **Live preview** for local transforms. Interactive tran
 - The **Lighting** tab beside Navigation and Info shows the global gradient. Move the sun with the Move tool to preview angle and altitude changes or position a point light. Point lighting evaluates the light direction at each layer's center. Both settings use CPU rendering when the GPU cannot represent the custom lighting.
 - The Effects list includes Extrude and Noise. Choose Monochromatic, Color, or Film Grain in the Noise settings. Noise is also accessible from **Filter → Noise**.
 
-**Filter → Knead** opens a live raster distortion preview with Push, Pinch, Expand, and Swirl brushes. Scroll to zoom, middle-drag to pan, and use Undo Stroke or Reset to revise the preview. Apply changes within the current pixel selection as one undoable edit. The `layer.knead` command records the brush modes, radii, strengths, and paths for script replay.
+**Filter → Knead** opens a live raster distortion preview with Push, Pinch, Expand, and Swirl brushes. Scroll to zoom, middle-drag to pan, and use Undo Stroke or Reset to revise the preview. The preview shows the active layer’s raw pixels. Effects and the rest of the document render again after Apply. Apply changes within the current pixel selection as one undoable edit. The `layer.knead` command records the brush modes, radii, strengths, and paths for script replay.
 
 ## Interactive Move and Transform
 
