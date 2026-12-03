@@ -9,11 +9,17 @@ public sealed partial class SkiaRenderer
     {
         if (ResolveRaster(layer) is not { } raster) return null;
         var world = WorldMatrix(document.Layers, layer.Id, SKMatrix.Identity) ?? SKMatrix.Identity;
+        var patch = KneadPatch(document, raster, world, args.Strokes);
+        return patch is null ? null : ApplyShift(raster, patch) with { Shift = patch };
+    }
+
+    private static PixelShift? KneadPatch(Document document, RasterEdit raster, SKMatrix world, KneadStroke[] strokes)
+    {
         if (!world.TryInvert(out var inverse)) throw new InvalidDataException("Layer transform cannot be inverted.");
         var domain = document.Selection ?? new Area(0, 0, document.Width, document.Height);
         var canvasBounds = SKRect.Create(domain.X, domain.Y, domain.Width, domain.Height);
         var affected = SKRect.Empty;
-        foreach (var stroke in args.Strokes)
+        foreach (var stroke in strokes)
         {
             if (stroke.Strength == 0) continue;
             var points = stroke.Points;
@@ -41,12 +47,12 @@ public sealed partial class SkiaRenderer
             int index = Index(original, x, y);
             return index >= 0 ? PixelBuffer.Get(source, index) : default;
         }
-        for (int y = 0; y < area.Height; y++)
-        for (int x = 0; x < area.Width; x++)
-        {
-            int index = Index(original, area.X + x, area.Y + y);
-            if (index >= 0) buffer.Copy(source, index, y * area.Width + x);
-        }
+        int overlapLeft = Math.Max(area.X, original.X);
+        int overlapRight = Math.Min(area.X + area.Width, original.X + original.Width);
+        if (overlapLeft < overlapRight)
+            for (int y = Math.Max(area.Y, original.Y); y < Math.Min(area.Y + area.Height, original.Y + original.Height); y++)
+                buffer.Copy(source, Index(original, overlapLeft, y), Index(area, overlapLeft, y), overlapRight - overlapLeft);
+
 
         static PixelValue Mix(PixelValue a, PixelValue b, double t)
         {
@@ -66,7 +72,7 @@ public sealed partial class SkiaRenderer
         long work = 0;
         void Dab(KneadStroke stroke, PointD point, double dx, double dy, double amount)
         {
-            double radius = stroke.Radius, strength = stroke.Strength * amount;
+            double radius = stroke.Radius, radiusSquared = radius * radius, strength = stroke.Strength * amount;
             if (strength == 0 || stroke.Mode == KneadMode.Push && dx == 0 && dy == 0) return;
             var local = inverse.MapRect(SKRect.Create((float)(point.X - radius), (float)(point.Y - radius),
                 (float)radius * 2, (float)radius * 2));
@@ -88,7 +94,7 @@ public sealed partial class SkiaRenderer
                     var color = Read(x, y);
                     var p = world.MapPoint(x + .5f, y + .5f);
                     double rx = p.X - point.X, ry = p.Y - point.Y;
-                    double d = (rx * rx + ry * ry) / (radius * radius);
+                    double d = (rx * rx + ry * ry) / radiusSquared;
                     if (d < 1 && canvasBounds.Contains(p))
                     {
                         byte coverage = document.Selection is null ? byte.MaxValue :
@@ -109,7 +115,7 @@ public sealed partial class SkiaRenderer
                         };
                         var mapped = inverse.MapPoint((float)from.X, (float)from.Y);
                         var warped = Sample(mapped.X - .5, mapped.Y - .5);
-                        color = Mix(color, warped, coverage / 255d);
+                        color = coverage == 255 ? warped : Mix(color, warped, coverage / 255d);
                     }
                     draft[row * patch.Width + col] = color;
                 }
@@ -126,7 +132,7 @@ public sealed partial class SkiaRenderer
             finally { pool.Return(draft); }
         }
 
-        foreach (var stroke in args.Strokes)
+        foreach (var stroke in strokes)
         {
             if (stroke.Points.Length == 1) Dab(stroke, stroke.Points[0], 0, 0, .25);
             for (int i = 1; i < stroke.Points.Length; i++)
@@ -143,7 +149,6 @@ public sealed partial class SkiaRenderer
             }
         }
         if (!changed) return null;
-        var patchEdit = new PixelShift(area, [], 0, 0, Patch: buffer.Finish());
-        return ApplyShift(raster, patchEdit) with { Shift = patchEdit };
+        return new PixelShift(area, [], 0, 0, Patch: buffer.Finish());
     }
 }
