@@ -15,10 +15,15 @@ public sealed partial class SkiaRenderer
     private readonly ConditionalWeakTable<Pixels, RasterCoverage> puppetCoverage = new();
 
     /// <summary>Recompose the affected area for a supported raster edit or puppet pose.</summary>
-    public Pixels? TryCompositeDirtyStroke(Document prior, Document target, Pixels previousFrame)
+    public Pixels? TryCompositeDirtyStroke(Document prior, Document target, Pixels previousFrame) =>
+        TryCompositeDirtyStroke(prior, target, previousFrame, out _);
+
+    public Pixels? TryCompositeDirtyStroke(Document prior, Document target, Pixels previousFrame, out Area dirtyArea)
     {
+        dirtyArea = default;
         if (previousFrame.Width != target.Width || previousFrame.Height != target.Height ||
             FindDirtyBrushBounds(prior, target) is not { } patchBounds) return null;
+        dirtyArea = patchBounds;
         int x = patchBounds.X, y = patchBounds.Y, width = patchBounds.Width, height = patchBounds.Height;
         if (width == 0 || height == 0) return previousFrame;
 

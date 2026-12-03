@@ -31,6 +31,8 @@ public partial class MainWindow
         public Document? DraftSource { get; set; }
         public Command? DraftCommand { get; set; }
         public Command? DisplayedCommand { get; set; }
+        public Document? DisplayedSource { get; set; }
+        public ViewportRender? DisplayedCpuFrame { get; set; }
         public int OutlineVersion { get; set; }
     }
 
@@ -231,10 +233,21 @@ public partial class MainWindow
         if (!windowClosed) edit.Window.Close();
         if (command is not null)
         {
-            if (ReferenceEquals(edit.DraftSource, edit.Session.Engine.Current) &&
-                edit.DisplayedCommand is { } displayed && displayed.Args.GetRawText() == command.Args.GetRawText())
-                edit.Session.KeepTextFrame = true;
-            Run(command.Name, command.Args, command.Target, edit.Create?.Id ?? edit.Layer?.Id);
+            bool matchesPreview = ReferenceEquals(edit.DisplayedSource, edit.Session.Engine.Current) &&
+                edit.DisplayedCommand is { } displayed && displayed.Name == command.Name && displayed.Target == command.Target &&
+                displayed.Args.GetRawText() == command.Args.GetRawText();
+            edit.Session.KeepTextFrame = matchesPreview;
+            var exactFrame = matchesPreview && timelinePlaying is null && edit.Session.TimelineTween is null
+                ? edit.DisplayedCpuFrame : null;
+            Run(command.Name, command.Args, command.Target, edit.Create?.Id ?? edit.Layer?.Id, beforeRefresh: session =>
+            {
+                if (exactFrame is null) return;
+                session.Rendered = session.Engine.Current;
+                session.Frame = exactFrame.Bitmap;
+                session.Composite = exactFrame.Pixels;
+                session.RenderBackend = exactFrame.Backend;
+                renderer.Diagnostics?.Count("Committed text preview reuse");
+            });
         }
         else
         {

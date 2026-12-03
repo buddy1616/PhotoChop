@@ -34,8 +34,9 @@ public partial class MainWindow : Window
         }
     }
 
+    private sealed record ViewportPatch(Area Area, byte[] Bgra);
     private sealed record ViewportRender(Pixels? Pixels, System.Windows.Media.Imaging.BitmapSource? Bitmap, string? Backend,
-        WindowsGpuPresentation.Frame? Shared = null, System.Windows.Media.Imaging.BitmapSource? Thumbnail = null);
+        WindowsGpuPresentation.Frame? Shared = null, System.Windows.Media.Imaging.BitmapSource? Thumbnail = null, ViewportPatch? Patch = null);
 
     private sealed class Session(CommandEngine engine)
     {
@@ -1259,6 +1260,7 @@ public partial class MainWindow : Window
                     new GpuEffectOptions(preferences.CpuOnlyGpuEffects, preferences.CpuOnlyOuterGlow, preferences.ApproximateGpuEffects)) : null;
                 bool shareViewport = !session.SharedViewportUnavailable && StrokeTone(tool) == TonalStroke.None &&
                     System.Windows.Media.RenderCapability.Tier > 0;
+                var patchDestination = isPreview ? null : session.Frame;
                 var frame = cached ? new ViewportRender(session.Composite, session.Frame, session.RenderBackend) : await Task.Run(() =>
                 {
                     if (shift is { } offset && snapshot.Selection is { } area && targetId is not null &&
@@ -1285,10 +1287,17 @@ public partial class MainWindow : Window
                     var accelerated = gpuFrame?.Pixels;
                     var backend = gpuFrame?.Backend ??
                         (gpuRequested ? $"CPU · {fallback}" : session.CpuPreview ? "CPU · document preview override" : "CPU");
+                    Area dirtyArea = default;
                     var dirty = accelerated is null && maskLayer is null && vectorLayer is null && channel is null &&
                         session.RenderBackend?.StartsWith("CPU", StringComparison.Ordinal) == true &&
                         session.Rendered is { } rendered && session.Composite is { } oldFrame
-                        ? renderer.TryCompositeDirtyStroke(rendered, target, oldFrame) : null;
+                        ? renderer.TryCompositeDirtyStroke(rendered, target, oldFrame, out dirtyArea) : null;
+                    if (dirty is not null && patchDestination is not null)
+                    {
+                        using var patchTiming = diagnostics?.Measure("Viewport patch conversion (CPU)");
+                        return new ViewportRender(dirty, null, "CPU · dirty region",
+                            Patch: new(dirtyArea, EditorCanvas.ViewportPatch(dirty, dirtyArea)));
+                    }
                     var pixels = accelerated ?? dirty ?? (vectorLayer is not null ? renderer.VectorMaskView(target, vectorLayer) :
                         maskLayer is not null ? renderer.MaskView(target, maskLayer) : RenderChannel(target, channel, selectedLayer, cpuComposite));
                     using var conversion = diagnostics?.Measure("Viewport bitmap conversion (CPU)");
@@ -1306,6 +1315,15 @@ public partial class MainWindow : Window
                     frame.Shared?.Dispose();
                     diagnostics?.Count("Obsolete render result");
                     continue;
+                }
+                if (frame.Patch is { } patch && patchDestination is not null)
+                {
+                    using var upload = diagnostics?.Measure("Viewport patch upload (CPU)");
+                    var bitmap = patchDestination as WriteableBitmap ?? new WriteableBitmap(patchDestination);
+                    var area = patch.Area;
+                    if (area.Width > 0 && area.Height > 0)
+                        bitmap.WritePixels(new Int32Rect(area.X, area.Y, area.Width, area.Height), patch.Bgra, area.Width * 4, 0);
+                    frame = frame with { Bitmap = bitmap };
                 }
                 if (frame.Shared is { } shared)
                 {
@@ -1367,7 +1385,14 @@ public partial class MainWindow : Window
                 if (frame.Backend is { } backend) GpuStatus.Content = backend;
                 if (target.Floating is null && gesture != "Move selection") session.View.FloatingMoveImage = null;
                 session.View.Frame = frame.Bitmap;
-                if (textEdit is not null) textEdit.DisplayedCommand = textCommand;
+                if (textEdit is not null)
+                {
+                    textEdit.DisplayedCommand = textCommand;
+                    textEdit.DisplayedSource = textCommand is null ? null : snapshot;
+                    textEdit.DisplayedCpuFrame = textCommand is not null && maskLayer is null && vectorLayer is null &&
+                        channel is null && frame.Pixels is not null && frame.Bitmap is not null &&
+                        frame.Backend?.StartsWith("CPU", StringComparison.Ordinal) == true ? frame : null;
+                }
                 if (!isPreview)
                 {
                     session.KeepTextFrame = false;
