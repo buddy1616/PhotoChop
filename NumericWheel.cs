@@ -41,7 +41,10 @@ internal static class NumericWheel
             int digits = start < 0 ? 0 : Math.Clamp(text.Length - start - separator.Length, 1, 12);
             double step = digits switch { 0 => 1, 1 => .1, _ => .01 };
             double updated = Math.Clamp(current + ticks * step, min, max);
-            field.Text = updated.ToString($"F{digits}", culture);
+            string formatted = updated.ToString($"F{digits}", culture);
+            if (double.TryParse(formatted, NumberStyles.Float, culture, out double rounded) && (rounded < min || rounded > max))
+                formatted = updated.ToString("G", culture);
+            field.Text = formatted;
             Commit();
             if (field.IsKeyboardFocused) field.SelectAll();
         };
