@@ -84,7 +84,7 @@ public partial class MainWindow
         var view = state.Session.View;
         view.TransformBox = state.Corners.Select(p => new PointD(p.X, p.Y)).ToArray();
         view.TransformOrigin = new PointD(state.Origin.X, state.Origin.Y);
-        view.ShowTransformEdges = state.Kind == SpatialKind.Skew;
+        view.ShowTransformEdges = state.Kind != SpatialKind.Rotate;
         view.InvalidateVisual();
     }
 
@@ -240,10 +240,8 @@ public partial class MainWindow
         if (state.Kind != SpatialKind.Rotate)
         {
             for (int i = 0; i < 4; i++) if (Distance(state.Corners[i]) <= 7) return i;
-            if (state.Kind == SpatialKind.Skew)
-            {
-                for (int i = 0; i < 4; i++) if (Distance(Middle(state.Corners[i], state.Corners[(i + 1) % 4])) <= 9) return 4 + i;
-            }
+            for (int i = 0; i < 4; i++)
+                if (Distance(Middle(state.Corners[i], state.Corners[(i + 1) % 4])) <= 9) return 4 + i;
         }
         if (state.Kind is not (SpatialKind.Skew or SpatialKind.Scale) && !InsideBox(state.Corners, p))
         {
@@ -292,6 +290,7 @@ public partial class MainWindow
             {
                 < 0 => Cursors.Arrow, 8 => ToolCursors.Rotate, 9 => Cursors.SizeAll,
                 _ when state.Kind == SpatialKind.Skew => Cursors.SizeAll,
+                >= 4 and <= 7 => EdgeResizeCursor(state.Corners, hit - 4),
                 0 or 2 => Cursors.SizeNWSE, _ => Cursors.SizeNESW
             });
             return true;
@@ -341,6 +340,13 @@ public partial class MainWindow
                 result[i] += axis * Vector.Multiply(delta, axis);
             }
         }
+        else if (state.Handle is >= 4 and <= 7)
+        {
+            bool proportional = state.LayoutGroup || !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+            result = TransformBoxGeometry.ResizeEdge(start.Select(p => new PointD(p.X, p.Y)).ToArray(),
+                state.Handle - 4, new PointD(delta.X, delta.Y), proportional)
+                .Select(p => new Point(p.X, p.Y)).ToArray();
+        }
         else
         {
             var anchor = start[(state.Handle + 2) % 4];
@@ -376,6 +382,20 @@ public partial class MainWindow
         if (state.Session.View.IsMouseCaptured) state.Session.View.ReleaseMouseCapture();
         PreviewTransform(force: true);
         return true;
+    }
+
+    private static Cursor EdgeResizeCursor(Point[] corners, int edge)
+    {
+        var tangent = corners[(edge + 1) % 4] - corners[edge];
+        double angle = Math.Atan2(tangent.X, -tangent.Y);
+        int direction = ((int)Math.Round(angle / (Math.PI / 4)) + 4) % 4;
+        return direction switch
+        {
+            0 => Cursors.SizeWE,
+            1 => Cursors.SizeNWSE,
+            2 => Cursors.SizeNS,
+            _ => Cursors.SizeNESW
+        };
     }
 
     private static Point Middle(Point a, Point b) => new((a.X + b.X) / 2, (a.Y + b.Y) / 2);
