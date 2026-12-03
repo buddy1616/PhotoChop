@@ -587,6 +587,7 @@ public partial class MainWindow : Window
         Item(select, "Deselect", () => Run<Area?>("document.selection", null), "Ctrl+D");
 
         var filter = Menu("Filter");
+        Item(filter, "Knead…", OpenKnead);
         Item(filter, "Noise…", () => AddEffect(EffectKind.Noise));
         Item(filter, "Bit Crush…", BitCrush);
         Item(filter, EffectName(EffectKind.Grayscale), () => AddEffect(EffectKind.Grayscale));
