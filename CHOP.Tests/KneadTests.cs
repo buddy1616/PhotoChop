@@ -7,11 +7,15 @@ namespace Chop.Tests;
 public sealed class KneadTests
 {
     [Theory]
-    [InlineData(KneadMode.Push)]
-    [InlineData(KneadMode.Pinch)]
-    [InlineData(KneadMode.Expand)]
-    [InlineData(KneadMode.Swirl)]
-    public async Task WarpsOnlySelectedPixelsAndCommitsOnce(KneadMode mode)
+    [InlineData(KneadMode.Push, true)]
+    [InlineData(KneadMode.Push, false)]
+    [InlineData(KneadMode.Pinch, true)]
+    [InlineData(KneadMode.Pinch, false)]
+    [InlineData(KneadMode.Expand, true)]
+    [InlineData(KneadMode.Expand, false)]
+    [InlineData(KneadMode.Swirl, true)]
+    [InlineData(KneadMode.Swirl, false)]
+    public async Task WarpsWithOrWithoutASelectionAndCommitsOnce(KneadMode mode, bool select)
     {
         var renderer = new SkiaRenderer();
         var engine = new CommandEngine(renderer);
@@ -19,7 +23,7 @@ public sealed class KneadTests
         engine.Execute(Command.Of("layer.create", new LayerArgs("art", "Art", LayerKind.Raster)));
         engine.Execute(Command.Of("layer.paintStroke", new StrokeArgs([new(19, 18), new(23, 28)], 6, 1, 1, "#FFF80000", false), "art"));
         var selection = new Area(18, 14, 17, 20);
-        engine.Execute(Command.Of("document.selection", selection));
+        if (select) engine.Execute(Command.Of("document.selection", selection));
         var doc = engine.Current!;
         var original = renderer.Composite(doc);
         KneadArgs args = new([new(mode, 12, .9, [new(14, 21), new(24, 24), new(30, 27)])]);
@@ -32,7 +36,7 @@ public sealed class KneadTests
         for (int y = 0; y < original.Height; y++)
         for (int x = 0; x < original.Width; x++)
         {
-            if (doc.Selected(x, y)) continue;
+            if (!select || doc.Selected(x, y)) continue;
             int pixel = (y * original.Width + x) * 4;
             Assert.True(original.Rgba.AsSpan(pixel, 4).SequenceEqual(result.Rgba.AsSpan(pixel, 4)));
         }
