@@ -412,6 +412,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "puppet.options" => "Set Puppet Mode",
         "effect.paste" => "Paste Layer Effects",
         "layer.pasteTransform" => "Paste Transform",
+        "layer.pasteMirroredTransform" => "Paste Mirrored Transform",
         "layer.mergeDown" => "Merge Down",
         "guide.set" => $"Set {command.Read<Guide>().Axis.ToString().ToLowerInvariant()} guide",
         "guide.remove" => "Remove guide",
@@ -1480,12 +1481,14 @@ public sealed class CommandEngine(IRasterBackend backend)
                     return layer.TranslatePlacement(movement);
                 });
             case "layer.pasteTransform":
+            case "layer.pasteMirroredTransform":
             {
-                var copied = command.Read<TransformClipboard>();
+                var clipboard = command.Read<TransformClipboard>();
                 return Edit(layer =>
                 {
-                    if (!copied.CanPasteTo(layer))
+                    if (!clipboard.CanPasteTo(layer))
                         throw new InvalidDataException("Paste puppet joint transforms onto puppet parts, or layer transforms onto compatible layers.");
+                    var copied = command.Name == "layer.pasteMirroredTransform" ? clipboard.Mirrored(layer, doc) : clipboard;
                     if (layer.PuppetPart is { } part)
                     {
                         var requested = copied.Joint!;

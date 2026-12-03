@@ -110,6 +110,8 @@ Double-click the puppet in Layers to open **Puppet Properties** to switch betwee
 
 Scripts can use `puppet.create`, `puppet.wrap`, `puppet.reparent`, `puppet.configure`, `puppet.joint`, `puppet.addVariant`, `puppet.variant`, `puppet.pose`, and `puppet.options`. Native files preserve joints, artwork variants, and poses. Duplicating a puppet remaps its part, parent, and variant IDs. Simple raster poses can use dirty-region compositing on CPU or GPU. More complex stacks use the standard compositor.
 
+Use **Copy Transform** and **Paste Mirrored Transform** in the Layers context menu to mirror motion left to right. For puppet parts, the paste reflects horizontal movement and rotation relative to each joint’s saved rest pose, or its neutral rig position if a rest pose has not been saved. For ordinary layers, mirroring uses the local coordinate origin. Paste affects the current keyframe and is available to scripts as `layer.pasteMirroredTransform`.
+
 ## Timeline
 
 Open **Window → Timeline** to dock the timeline below the canvas. Documents with multiple keyframes open with it visible. Set the keyframe count, transition frames between each pair of keys, and playback FPS, then click **Apply**. Diamonds mark keyframes on the timeline. Scrub with the slider or use **Play**, **Stop**, the first/last frame buttons, and **Loop**.

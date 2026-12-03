@@ -158,6 +158,15 @@ public static class PuppetRig
         return result;
     }
 
+    internal static PuppetJoint RestJoint(Layer layer, Document? document)
+    {
+        var part = layer.PuppetPart!;
+        var rest = document?.AllLayers().FirstOrDefault(group => group.Puppet is not null &&
+            group.Children.Any(child => child.Id == layer.Id))?.Puppet?.Rest;
+        return rest?.Parts.FirstOrDefault(item => item.Id == layer.Id)?.Joint ??
+            new PuppetJoint(new(part.Pivot.X - part.Attachment.X, part.Pivot.Y - part.Attachment.Y));
+    }
+
     internal static PuppetJoint Constrain(PuppetPart part, PuppetJoint next, bool honorLocks) => next with
     {
         Position = honorLocks && part.LockPosition ? part.Joint.Position : next.Position,
