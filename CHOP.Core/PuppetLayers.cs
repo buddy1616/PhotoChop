@@ -4,6 +4,9 @@ public enum PuppetMode { Rig, Pose }
 
 public sealed record PuppetJoint(PointD Position = default, double Rotation = 0, double ScaleX = 1, double ScaleY = 1, Projective? Affine = null)
 {
+    public const double MinScale = .001;
+    public const double MaxScale = 1000;
+
     public Projective Matrix(PointD pivot, PointD attachment) =>
         (Affine ?? Projective.Identity).Then(PuppetRig.Translation(-pivot.X, -pivot.Y))
             .Then(new Transform(Position.X + attachment.X, Position.Y + attachment.Y, ScaleX, ScaleY, Rotation).NativeMatrix());
@@ -60,7 +63,7 @@ public static class PuppetRig
         var joint = part.Joint;
         if (!(new[] { joint.Position.X, joint.Position.Y, part.Pivot.X, part.Pivot.Y, part.Attachment.X, part.Attachment.Y,
             joint.ScaleX, joint.ScaleY, joint.Rotation, part.Minimum ?? 0, part.Maximum ?? 0 }).All(double.IsFinite) ||
-            joint.ScaleX is < .001 or > 1000 || joint.ScaleY is < .001 or > 1000 || part.Minimum > part.Maximum)
+            joint.ScaleX is < PuppetJoint.MinScale or > PuppetJoint.MaxScale || joint.ScaleY is < PuppetJoint.MinScale or > PuppetJoint.MaxScale || part.Minimum > part.Maximum)
             throw new InvalidDataException("Invalid puppet joint coordinates, scale, or rotation limits.");
         part.LocalMatrix.Inverse();
     }

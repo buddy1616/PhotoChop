@@ -85,10 +85,12 @@ public partial class MainWindow
             fields.Children.Add(rotary ? AngleRow(box, signed: true) : box);
             return box;
         }
-        TextBox Number(string title, double? value, bool rotary = false)
+        TextBox Number(string title, double? value, bool rotary = false,
+            double minimum = double.NegativeInfinity, double maximum = double.PositiveInfinity)
         {
-            var box = Input(title, value?.ToString("G", CultureInfo.CurrentCulture) ?? "", rotary);
-            NumericWheel.Enable(box);
+            string format = minimum == PuppetJoint.MinScale && value is { } scale && scale == Math.Truncate(scale) ? "F2" : "G";
+            var box = Input(title, value?.ToString(format, CultureInfo.CurrentCulture) ?? "", rotary);
+            NumericWheel.Enable(box, minimum, maximum);
             return box;
         }
         static double Read(TextBox box) => double.Parse(box.Text, CultureInfo.CurrentCulture);
@@ -124,14 +126,31 @@ public partial class MainWindow
             var x = Number("Local X", part.Joint.Position.X);
             var y = Number("Local Y", part.Joint.Position.Y);
             var angle = Number("Local rotation (degrees)", part.Joint.Rotation, rotary: true);
-            var sx = Number("Scale X", part.Joint.ScaleX);
-            var sy = Number("Scale Y", part.Joint.ScaleY);
+            var sx = Number("Scale X", part.Joint.ScaleX, minimum: PuppetJoint.MinScale, maximum: PuppetJoint.MaxScale);
+            var sy = Number("Scale Y", part.Joint.ScaleY, minimum: PuppetJoint.MinScale, maximum: PuppetJoint.MaxScale);
             x.IsEnabled = y.IsEnabled = !part.LockPosition;
             ((FrameworkElement)angle.Parent).IsEnabled = !part.LockRotation;
             sx.IsEnabled = sy.IsEnabled = !part.LockScale;
+            // A dial edit should reuse the exact saved values from all untouched fields.
+            var initial = new[] { x.Text, y.Text, angle.Text, sx.Text, sy.Text };
+            static double ReadEdit(TextBox field, string original, double current, string label,
+                double min = double.NegativeInfinity, double max = double.PositiveInfinity)
+            {
+                if (!field.IsEnabled || field.Text == original) return current;
+                if (!double.TryParse(field.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out double value) ||
+                    !double.IsFinite(value) || value < min || value > max)
+                    throw new InvalidDataException(double.IsFinite(min) && double.IsFinite(max)
+                        ? $"{label} must be between {min:G} and {max:G}." : $"Enter a valid number for {label}.");
+                return value;
+            }
+
             PuppetJoint ReadJoint() => part.Joint with
             {
-                Position = new(Read(x), Read(y)), Rotation = Read(angle), ScaleX = Read(sx), ScaleY = Read(sy)
+                Position = new(ReadEdit(x, initial[0], part.Joint.Position.X, "Local X"),
+                    ReadEdit(y, initial[1], part.Joint.Position.Y, "Local Y")),
+                Rotation = ReadEdit(angle, initial[2], part.Joint.Rotation, "Local rotation"),
+                ScaleX = ReadEdit(sx, initial[3], part.Joint.ScaleX, "Scale X", PuppetJoint.MinScale, PuppetJoint.MaxScale),
+                ScaleY = ReadEdit(sy, initial[4], part.Joint.ScaleY, "Scale Y", PuppetJoint.MinScale, PuppetJoint.MaxScale)
             };
             var live = Toggle("Live preview", true);
             var validation = new TextBlock { TextWrapping = TextWrapping.Wrap };
