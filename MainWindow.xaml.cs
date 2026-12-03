@@ -232,6 +232,7 @@ public partial class MainWindow : Window
         {
             if (sessions.FirstOrDefault(session => ReferenceEquals(Dock.ActiveContent, session.Viewport)) is { } session)
                 Activate(session);
+            if (active?.Engine.Current is { } document) RefreshLighting(document);
         };
         SetTool("Move");
         Refresh();
@@ -294,6 +295,9 @@ public partial class MainWindow : Window
             if (!Dock.Layout.Descendents().OfType<LayoutAnchorable>().Any(panel => panel.ContentId == "Info") &&
                 Dock.Layout.Descendents().OfType<LayoutAnchorable>().FirstOrDefault(panel => panel.ContentId == "Navigation")?.Parent is LayoutAnchorablePane navigationPane)
                 navigationPane.Children.Add(NewPanel("Info"));
+            if (!Dock.Layout.Descendents().OfType<LayoutAnchorable>().Any(panel => panel.ContentId == LightingPaneName) &&
+                Dock.Layout.Descendents().OfType<LayoutAnchorable>().FirstOrDefault(panel => panel.ContentId == "Navigation")?.Parent is LayoutAnchorablePane lightPane)
+                lightPane.Children.Add(NewPanel(LightingPaneName));
             if (Dock.Layout.Descendents().OfType<LayoutAnchorable>().FirstOrDefault(panel => panel.ContentId == "Tools")?.FindParent<LayoutAnchorablePaneGroup>() is { } toolbox)
             {
                 toolbox.DockMinWidth = 54;
@@ -358,6 +362,7 @@ public partial class MainWindow : Window
         var upper = new LayoutAnchorablePane { DockHeight = new GridLength(1, GridUnitType.Star) };
         upper.Children.Add(NewPanel("Navigation"));
         upper.Children.Add(NewPanel("Info"));
+        upper.Children.Add(NewPanel(LightingPaneName));
         upper.SelectedContentIndex = 0;
         var sidebar = new LayoutAnchorablePaneGroup { Orientation = Orientation.Vertical, DockWidth = new GridLength(400),
             Children = { upper, right } };
@@ -455,7 +460,10 @@ public partial class MainWindow : Window
         Item(export, "PNG", ExportPng, "Ctrl+Shift+E");
         Item(export, "JPEG", () => ExportImage("JPEG", ".jpg", "*.jpg;*.jpeg", ImageExportFormat.Jpeg));
         Item(export, "WebP", () => ExportImage("WebP", ".webp", "*.webp", ImageExportFormat.WebP));
-        Item(export, "Animated WebP…", ExportAnimatedWebP);
+        Item(export, "Animated WebP…", () => ExportTimelineMedia("Animated WebP", "webp", ImageExportFormat.AnimatedWebP));
+        Item(export, "GIF…", () => ExportTimelineMedia("GIF", "gif", ImageExportFormat.Gif));
+        Item(export, "Animated GIF…", () => ExportTimelineMedia("Animated GIF", "gif", ImageExportFormat.AnimatedGif));
+        Item(export, "MP4…", () => ExportTimelineMedia("MP4", "mp4", ImageExportFormat.Mp4));
         Item(export, "ICO", () => ExportImage("Windows Icon", ".ico", "*.ico", ImageExportFormat.Ico));
         Item(export, "PSD…", ExportPsd);
         Item(export, "SVG", () => ExportImage("SVG", ".svg", "*.svg", ImageExportFormat.Svg));
@@ -538,6 +546,7 @@ public partial class MainWindow : Window
             layoutObjectItem.IsEnabled = SelectedLayoutGroup() is { Locked: false };
         };
         Item(newLayer, "Puppet", CreatePuppetGroup);
+        Item(newLayer, "Audio…", ImportAudioLayer);
         Item(newLayer, "Raster Layer", () => CreateLayer(LayerKind.Raster));
         Item(newLayer, "Fill Layer…", () => CreateLayer(LayerKind.Fill));
         Item(newLayer, "Effect Layer", () => CreateLayer(LayerKind.Effect));
@@ -578,6 +587,10 @@ public partial class MainWindow : Window
         Item(select, "Deselect", () => Run<Area?>("document.selection", null), "Ctrl+D");
 
         var filter = Menu("Filter");
+        var noise = new MenuItem { Header = "Noise" };
+        filter.Items.Add(noise);
+        foreach (var kind in new[] { EffectKind.MonochromeNoise, EffectKind.ColorNoise, EffectKind.FilmGrain })
+            Item(noise, EffectName(kind) + "…", () => AddEffect(kind));
         Item(filter, "Bit Crush…", BitCrush);
         Item(filter, EffectName(EffectKind.Grayscale), () => AddEffect(EffectKind.Grayscale));
         var blur = new MenuItem { Header = "Blur" };
@@ -606,7 +619,7 @@ public partial class MainWindow : Window
         Item(view, "Fit canvas", Fit, "Ctrl+0");
         Item(view, "Actual pixels", ActualPixels, "Ctrl+1");
         var window = Menu("Window");
-        foreach (string title in new[] { "Tools", PalettePane, "Navigation", "Info", "Layers", "Channels", "History", "Command Log" })
+        foreach (string title in new[] { "Tools", PalettePane, "Navigation", "Info", LightingPaneName, "Layers", "Channels", "History", "Command Log" })
             Item(window, title, () => TogglePanel(title));
         var timelineItem = new MenuItem { Header = TimelinePaneName, IsCheckable = true };
         timelineItem.Click += (_, _) => ShowTimeline(timelineItem.IsChecked);
@@ -845,6 +858,7 @@ public partial class MainWindow : Window
     {
         if (ReferenceEquals(active, session)) return;
         StopTimeline();
+        meshEditing = null;
         FinishTextEdit();
         CancelTransform();
         CancelPathEditing();
@@ -998,19 +1012,28 @@ public partial class MainWindow : Window
         if (picker.ShowDialog(EditorOwner) == true) Run("document.export", new ExportArgs(picker.FileName, format));
     }
 
-    private async void ExportAnimatedWebP()
+    private void ImportAudioLayer()
+    {
+        if (active is null) return;
+        var open = new OpenFileDialog { Filter = "Audio (*.mp3;*.wav)|*.mp3;*.wav" };
+        if (open.ShowDialog(EditorOwner) != true) return;
+        string id = Format.Id();
+        Run("layer.importAudio", new AudioImport(id, Path.GetFileNameWithoutExtension(open.FileName), open.FileName), selectId: id);
+    }
+
+    private async void ExportTimelineMedia(string label, string extension, ImageExportFormat format)
     {
         if (active is not { } session || session.Engine.Current is null) return;
         StopTimeline();
-        var picker = new SaveFileDialog { Filter = "Animated WebP (*.webp)|*.webp", DefaultExt = ".webp", AddExtension = true };
+        var picker = new SaveFileDialog { Filter = $"{label} (*.{extension})|*.{extension}", DefaultExt = $".{extension}", AddExtension = true };
         if (picker.ShowDialog(EditorOwner) != true) return;
         FinishTextEdit();
         StartWaiting();
         try
         {
-            Say("Exporting animated WebP…");
-            await session.Engine.ExportAnimatedWebPAsync(picker.FileName, timelineLoop.IsChecked == true);
-            Say("Animated WebP exported.");
+            Say($"Exporting {label}…");
+            await session.Engine.ExportMediaAsync(picker.FileName, format);
+            Say($"{label} exported.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or OverflowException)
         {
@@ -1144,6 +1167,7 @@ public partial class MainWindow : Window
 
     private static bool SameComposite(Document target, Document prior) =>
         ReferenceEquals(target.Layers, prior.Layers) && target.Floating == prior.Floating &&
+        target.Lighting == prior.Lighting && target.GlobalLightAngle == prior.GlobalLightAngle &&
         target.Width == prior.Width && target.Height == prior.Height && target.Color == prior.Color &&
         ReferenceEquals(target.IccProfile, prior.IccProfile);
 
@@ -1171,6 +1195,8 @@ public partial class MainWindow : Window
             priorFrame.PixelWidth == doc.Width && priorFrame.PixelHeight == doc.Height ? priorFrame : null;
         canvas.Guides = preferences.ShowGuides ? doc.Guides : [];
         RefreshPuppetOverlay(preview ?? active.TimelineTween ?? doc);
+        RefreshMeshOverlay(preview ?? active.TimelineTween ?? doc);
+        RefreshLighting(preview ?? doc);
         var visibleSelection = interactiveTransform is not null ? preview ?? doc : doc;
         canvas.Selection = visibleSelection.Selection;
         canvas.SelectionMask = visibleSelection.SelectionMask;

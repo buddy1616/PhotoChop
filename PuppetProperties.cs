@@ -193,6 +193,15 @@ public partial class MainWindow
                 preview = originalPreview;
                 if (Run("puppet.joint", joint, selected.Id)) dialog.Close();
             })));
+            if (selected.Children.Any(art => art.Id == part.ActiveVariant && art.Kind == LayerKind.Raster))
+            {
+                fields.Children.Add(Button("Edit Mesh on Canvas", () =>
+                {
+                    dialog.Close();
+                    EditPuppetMesh(selected.Id);
+                }));
+                if (part.Mesh is not null) Save("Reset Mesh", () => Run<PuppetMesh?>("puppet.mesh", null, selected.Id));
+            }
             var variant = Choice("Active artwork", selected.Children,
                 selected.Children.FirstOrDefault(layer => layer.Id == part.ActiveVariant), nameof(Layer.Name));
             Save("Switch Artwork", () => variant.SelectedItem is Layer layer && Run("puppet.variant", layer.Id, selected.Id));
@@ -200,7 +209,7 @@ public partial class MainWindow
         }
         else
         {
-            Label("Right-drag a joint to rotate it in either mode. Left-drag to edit its pivot in Rig or move the joint in Pose.");
+            Label("Alt-drag a limb to pose its chain. Right-drag a joint to rotate it in either mode. Left-drag to edit its pivot in Rig or move the joint in Pose.");
             var mode = Choice("Mode", Enum.GetValues<PuppetMode>(), rig.Mode);
             var show = Toggle("Show joints on canvas", rig.ShowRig);
             Save("Apply Mode", () => Run("puppet.options", new PuppetOptions((PuppetMode)mode.SelectedItem, show.IsChecked == true), group.Id));

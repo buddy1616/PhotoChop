@@ -1,9 +1,9 @@
 namespace Chop.Core;
 
-public sealed record TimelineSettings(int KeyFrames = 1, int TransitionFrames = 0, double FramesPerSecond = 24);
+public sealed record TimelineSettings(int KeyFrames = 1, int TransitionFrames = 0, double FramesPerSecond = 24, bool Loop = false);
 
 public sealed record LayerKeyState(string Id, bool Visible, double Opacity, double FillOpacity, bool TransformsEnabled,
-    Transform Transform, Placement Placement, Projective? ImagePlacement, PuppetJoint? Joint, Dictionary<string, bool> Effects, string? Variant = null);
+    Transform Transform, Placement Placement, Projective? ImagePlacement, PuppetJoint? Joint, Dictionary<string, bool> Effects, string? Variant = null, PuppetMesh? Mesh = null);
 
 public sealed record TimelineKeyFrame(LayerKeyState[] Layers);
 
@@ -13,7 +13,7 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
 
     public static TimelineKeyFrame Capture(Document doc) => new(doc.AllLayers().Select(layer => new LayerKeyState(
         layer.Id, layer.Visible, layer.Opacity, layer.FillOpacity, layer.TransformsEnabled, layer.Transform, layer.Placement,
-        layer.ImagePlacement, layer.PuppetPart?.Joint, layer.Effects.ToDictionary(effect => effect.Id, effect => effect.Enabled), layer.PuppetPart?.ActiveVariant)).ToArray());
+        layer.ImagePlacement, layer.PuppetPart?.Joint, layer.Effects.ToDictionary(effect => effect.Id, effect => effect.Enabled), layer.PuppetPart?.ActiveVariant, layer.PuppetPart?.Mesh)).ToArray());
 
     public static void ValidateSettings(TimelineSettings settings)
     {
@@ -42,6 +42,7 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
                 state.Transform.Warp?.Inverse();
                 state.ImagePlacement?.Inverse();
                 new Projective(state.Placement.ScaleX, 0, state.Placement.X, 0, state.Placement.ScaleY, state.Placement.Y).Inverse();
+                state.Mesh?.Validate();
                 if (state.Joint is { } joint) PuppetRig.Validate(new(Local: joint));
             }
         }
@@ -134,7 +135,8 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
                 if (part is not null && state.Joint is { } local)
                 {
                     var variant = state.Variant is { } id && layer.Children.Any(child => child.Id == id) ? id : part.ActiveVariant;
-                    if (part.Joint != local || part.ActiveVariant != variant) part = part with { Local = local, ActiveVariant = variant };
+                    if (part.Joint != local || part.ActiveVariant != variant || part.Mesh != state.Mesh)
+                        part = part with { Local = local, ActiveVariant = variant, Mesh = state.Mesh };
                 }
                 next = next with { Visible = state.Visible, Opacity = state.Opacity, FillOpacity = state.FillOpacity,
                     Transform = layer.PuppetPart is null ? state.Transform : layer.Transform, TransformsEnabled = state.TransformsEnabled,
@@ -179,6 +181,7 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
                 Scale(from.ScaleY, to.ScaleY), Angle(from.Rotation, to.Rotation), Matrix(from.Warp, to.Warp)),
             Placement = new(Lerp(p.X, q.X), Lerp(p.Y, q.Y), Scale(p.ScaleX, q.ScaleX), Scale(p.ScaleY, q.ScaleY)),
             ImagePlacement = Matrix(a.ImagePlacement, b.ImagePlacement),
+            Mesh = PuppetMesh.Interpolate(a.Mesh, b.Mesh, t),
             Joint = a.Joint is { } j && b.Joint is { } k
                 ? new(new(Lerp(j.Position.X, k.Position.X), Lerp(j.Position.Y, k.Position.Y)), Angle(j.Rotation, k.Rotation),
                     Lerp(j.ScaleX, k.ScaleX), Lerp(j.ScaleY, k.ScaleY), Matrix(j.Affine, k.Affine)) : a.Joint

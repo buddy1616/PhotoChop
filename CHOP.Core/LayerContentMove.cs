@@ -4,7 +4,7 @@ public sealed record ContentMove(string[] Ids, PointD Delta);
 
 public static class LayerContentMove
 {
-    public static bool Supports(Layer layer) => layer.Kind is not (LayerKind.Fill or LayerKind.Effect);
+    public static bool Supports(Layer layer) => layer.Kind is not (LayerKind.Fill or LayerKind.Effect or LayerKind.Audio);
 
     public static Layer[] Roots(Document document, IReadOnlyCollection<string> ids)
     {

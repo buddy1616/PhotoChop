@@ -29,6 +29,7 @@ public partial class MainWindow
             LayerKind.Group when Layer.Puppet is not null => "M 8,1 L 10,3 8,5 6,3 Z M 8,5 L 8,9 M 2,7 L 8,6 14,7 M 8,9 L 4,14 M 8,9 L 12,14",
             LayerKind.Group when Layer.PuppetPart is not null => "M 3,2 L 5,4 3,6 1,4 Z M 5,5 L 11,11 M 12,9 L 15,12 12,15 9,12 Z",
             LayerKind.Group => "M 1,4 L 1,13 15,13 15,5 8,5 6,3 1,3 Z",
+            LayerKind.Audio => "M 5,12 L 5,4 13,2 13,10 M 5,12 L 1,12 1,15 5,15 Z M 13,10 L 9,10 9,13 13,13 Z",
             LayerKind.Effect => "M 9,1 C 5,1 6,12 2,13 M 3,6 L 10,6 M 10,7 L 15,13 M 15,7 L 10,13",
             LayerKind.Rectangle or LayerKind.Ellipse => "M 8,1 L 15,14 1,14 Z",
             LayerKind.Path => "M 2,13 C 14,12 2,4 14,3 M 1,12 L 3,12 3,14 1,14 Z M 13,2 L 15,2 15,4 13,4 Z",
@@ -231,6 +232,7 @@ public partial class MainWindow
         panelContent.Add(PalettePane, toolColors);
         panelContent.Add("Navigation", BuildNavigation());
         panelContent.Add("Info", BuildInfo());
+        panelContent.Add(LightingPaneName, BuildLightingPane());
         panelContent.Add("Layers", layersPanel);
         panelContent.Add("Channels", BuildChannels());
         panelContent.Add("History", history);
@@ -586,7 +588,7 @@ public partial class MainWindow
         var effectKinds = new ComboBox
         {
             ItemsSource = Enum.GetValues<EffectKind>()
-                .Where(kind => kind != EffectKind.BlendMode && (kind != EffectKind.PathFill || layer.Kind == LayerKind.Path) &&
+                .Where(kind => CommandEngine.SupportsEffect(layer, kind) && kind != EffectKind.BlendMode && (kind != EffectKind.PathFill || layer.Kind == LayerKind.Path) &&
                     (kind != EffectKind.Transform || layer.Kind is not (LayerKind.Effect or LayerKind.Fill)))
                 .Select(kind => new { Kind = kind, Name = EffectName(kind) })
                 .OrderBy(effect => effect.Name, StringComparer.CurrentCultureIgnoreCase).ToArray(),
@@ -719,9 +721,10 @@ public partial class MainWindow
         if (ActiveLayer() is null) return;
         var effect = new Effect(Format.Id(), kind,
             A: kind switch { EffectKind.GaussianBlur => 2, EffectKind.MotionBlur => 12, EffectKind.BitCrush => 8,
+                EffectKind.MonochromeNoise or EffectKind.ColorNoise or EffectKind.FilmGrain => .2,
                 EffectKind.Burn or EffectKind.Dodge => .35, EffectKind.Opacity => 1, EffectKind.Stroke => 2, EffectKind.DropShadow or EffectKind.InnerShadow or EffectKind.BevelEmboss => 135, _ => 0 },
-            B: kind == EffectKind.BevelEmboss ? 30 : kind is EffectKind.DropShadow or EffectKind.InnerShadow ? 5 : 0, Spatial: kind == EffectKind.Transform ? new() : null,
-            Ink: kind is EffectKind.Stroke or EffectKind.PathFill or EffectKind.ColorOverlay ? foreground : "#FF000000", Size: kind is EffectKind.DropShadow or EffectKind.InnerShadow or EffectKind.BevelEmboss or EffectKind.Glow ? 4 : 0,
+            B: kind == EffectKind.Extrude ? 16 : kind == EffectKind.BevelEmboss ? 30 : kind is EffectKind.DropShadow or EffectKind.InnerShadow ? 5 : 0, Spatial: kind == EffectKind.Transform ? new() : null,
+            Ink: kind is EffectKind.Stroke or EffectKind.PathFill or EffectKind.ColorOverlay or EffectKind.Extrude ? foreground : "#FF000000", Size: kind is EffectKind.DropShadow or EffectKind.InnerShadow or EffectKind.BevelEmboss or EffectKind.Glow ? 4 : 0,
             Opacity: kind == EffectKind.DropShadow ? .7 : 1);
         if (Chop.Core.Effect.UsesLight(kind))
             effect = effect with { UseGlobalLight = true, A = Chop.Core.Effect.LightAngle(kind, active?.Engine.Current?.GlobalLightAngle ?? 225) };
@@ -738,7 +741,7 @@ public partial class MainWindow
         if (effect.Kind == EffectKind.PathFill)
             return ColorPickerDialog.Show(effectDialog ?? EditorOwner, "Path Fill Color", effect.Ink) is { } color
                 ? effect with { Ink = color } : null;
-        if (effect.Kind is EffectKind.Stroke or EffectKind.DropShadow or EffectKind.ColorOverlay) return EditStyleEffect(effect);
+        if (effect.Kind is EffectKind.Stroke or EffectKind.DropShadow or EffectKind.ColorOverlay or EffectKind.Extrude) return EditStyleEffect(effect);
         if (effect.Kind == EffectKind.Transform)
         {
             var t = effect.Spatial!;
@@ -770,6 +773,7 @@ public partial class MainWindow
             EffectKind.BrightnessContrast => [("Brightness (-1 to 1)", effect.A.ToString()), ("Contrast (-1 to 1)", effect.B.ToString())],
             EffectKind.HueSaturation => [("Hue (-180° to 180°)", effect.A.ToString()), ("Saturation adjustment (-1 to 1)", effect.B.ToString())],
             EffectKind.BitCrush => [("Pixel size", effect.A.ToString())],
+            EffectKind.MonochromeNoise or EffectKind.ColorNoise or EffectKind.FilmGrain => [("Amount (0 to 1)", effect.A.ToString()), ("Seed", effect.B.ToString())],
             EffectKind.Burn or EffectKind.Dodge => [("Strength (0 to 1)", effect.A.ToString())],
             EffectKind.Opacity => [("Opacity multiplier (0 to 1)", effect.A.ToString())],
             EffectKind.MotionBlur => [("Distance (px)", effect.A.ToString()), ("Angle (degrees)", effect.B.ToString())],
@@ -780,6 +784,7 @@ public partial class MainWindow
             EffectKind.BrightnessContrast => [(-1, 1), (-1, 1)],
             EffectKind.HueSaturation => [(-180, 180), (-1, 1)],
             EffectKind.BitCrush => [(1, 512)],
+            EffectKind.MonochromeNoise or EffectKind.ColorNoise or EffectKind.FilmGrain => [(0, 1), (0, int.MaxValue)],
             EffectKind.Opacity or EffectKind.Burn or EffectKind.Dodge => [(0, 1)],
             EffectKind.MotionBlur => [(0, 200), (-180, 180)],
             _ => [(0, 100)]

@@ -137,7 +137,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
     public Pixels Composite(Document document)
     {
         using var timing = Diagnostics?.Measure("CPU document composite");
-        document = ResolveFloating(document);
+        document = ResolveDocumentLighting(ResolveFloating(document));
         if (document.IccProfile is { } profile && CompositeCmyk(document) is { Native: { } native } ink)
         {
             using var transform = CmykProfile.Open(profile);
@@ -179,7 +179,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
     {
         foreach (var layer in layers)
         {
-            if (!layer.Visible || layer.Opacity == 0) continue;
+            if (!layer.Visible || layer.Opacity == 0 || layer.Kind == LayerKind.Audio) continue;
             if (IsPassThroughGroup(layer, withinClippingStack))
             {
                 var world = SKMatrix.Concat(parent, LayerMatrix(layer, !layer.TransformsEnabled));
@@ -273,7 +273,8 @@ public sealed partial class SkiaRenderer : IRasterBackend
         Action<SKCanvas, Frame, SKPaint?>? drawLeaf = null, ColorSettings? precision = null,
         Func<SKCanvas, Layer, Effect[], Area?, SKPaint, Effect?, bool>? drawEffects = null)
     {
-        if (!layer.Visible || layer.Opacity == 0 || layer.Kind == LayerKind.Effect) return;
+        if (!layer.Visible || layer.Opacity == 0 || layer.Kind is LayerKind.Effect or LayerKind.Audio) return;
+        if (layer.PuppetPart?.Mesh is not null) layer = DeformPuppetArtwork(layer);
         using var timing = MeasureLayer(layer);
         bool bypass = !layer.TransformsEnabled;
         var world = SKMatrix.Concat(parent, LayerMatrix(layer, bypass));
@@ -522,6 +523,9 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     public RasterEdit RasterizeLayer(Document document, Layer layer)
     {
+        if (document.Lighting is not { Kind: GlobalLightKind.Directional, Altitude: 45 })
+            layer = ResolveDocumentLighting(document.ReplaceLayer(layer.Id, layer)).AllLayers()
+                .FirstOrDefault(item => item.Id == layer.Id) ?? layer;
         if (layer.Kind is LayerKind.Group or LayerKind.Fill || SpatialMatrix(layer) != SKMatrix.Identity)
         {
             var parent = NativeParentMatrix(document.Layers, layer.Id, SKMatrix.Identity) ?? SKMatrix.Identity;
@@ -862,6 +866,9 @@ public sealed partial class SkiaRenderer : IRasterBackend
         if (effect.Kind == EffectKind.MotionBlur) return MotionBlur(frame, effect.A, effect.B);
         if (effect.Kind == EffectKind.Stroke) return StrokeEffect(frame, effect, silhouette);
         if (effect.Kind == EffectKind.DropShadow) return ShadowEffect(frame, effect);
+        if (effect.Kind == EffectKind.Extrude) return ExtrudeEffect(frame, effect);
+        if (effect.Kind is EffectKind.MonochromeNoise or EffectKind.ColorNoise or EffectKind.FilmGrain)
+            return NoiseEffect(frame, effect);
         if (effect.Kind == EffectKind.BitCrush)
         {
             int block = Math.Max(1, (int)Math.Round(effect.A));

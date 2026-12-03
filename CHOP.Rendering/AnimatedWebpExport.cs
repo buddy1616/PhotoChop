@@ -89,7 +89,7 @@ public sealed partial class SkiaRenderer
     private byte[] EncodeAnimatedWebP(Document document)
     {
         using var output = new MemoryStream();
-        ExportAnimatedWebP(document, output);
+        ExportAnimatedWebP(document, output, document.Timeline?.Settings.Loop ?? false);
         return output.ToArray();
     }
 

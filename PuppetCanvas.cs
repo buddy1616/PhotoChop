@@ -13,7 +13,7 @@ internal sealed record PuppetHandle(string Id, PointD Point, PointD? Parent, boo
 public partial class MainWindow
 {
     private sealed record PuppetDrag(Document Document, Layer Group, Layer Part, MouseButton Button,
-        Projective ToJointSpace, PointD Start);
+        Projective ToJointSpace, PointD Start, PointD? IkAnchor = null);
     private PuppetDrag? puppetDrag;
     private long lastPuppetPreview;
 
@@ -51,14 +51,18 @@ public partial class MainWindow
         var handle = canvas.PuppetHandles.Where(item => Editable(doc, item.Id))
             .OrderBy(item => (new Point(item.Point.X, item.Point.Y) - point).LengthSquared)
             .FirstOrDefault(item => (new Point(item.Point.X, item.Point.Y) - point).Length * canvas.Zoom <= 9);
-        if (handle is null) return false;
-        var layer = group.Children.Single(part => part.Id == handle.Id);
+        bool ik = button == MouseButton.Left && Keyboard.Modifiers.HasFlag(ModifierKeys.Alt);
+        var layer = handle is not null ? group.Children.Single(part => part.Id == handle.Id)
+            : ik && ActiveLayer() is { PuppetPart: not null } selected && Editable(doc, selected.Id) &&
+                SkiaRenderer.MoveBounds(doc, selected) is { } box && box.Contains((float)point.X, (float)point.Y) ? selected : null;
+        if (layer is null) return false;
         var part = layer.PuppetPart!;
         if (SkiaRenderer.WorldMatrix(doc.Layers, layer.Id, SKMatrix.Identity) is not { } world) return false;
         var canvasMatrix = new Projective(world.ScaleX, world.SkewX, world.TransX,
             world.SkewY, world.ScaleY, world.TransY, world.Persp0, world.Persp1, world.Persp2);
         var inverse = part.LocalMatrix.Inverse().Then(canvasMatrix).Inverse();
-        puppetDrag = new(doc, group, layer, button, inverse, inverse.Map(point.X, point.Y));
+        puppetDrag = new(doc, group, layer, button, inverse, inverse.Map(point.X, point.Y),
+            ik ? canvasMatrix.Inverse().Map(point.X, point.Y) : null);
         SelectLayer(layer.Id, updateCanvas: false);
         gesture = "Puppet joint";
         lastPuppetPreview = 0;
@@ -73,6 +77,8 @@ public partial class MainWindow
         var current = drag.ToJointSpace.Map(point.X, point.Y);
         var delta = new PointD(current.X - drag.Start.X, current.Y - drag.Start.Y);
         if (Math.Abs(delta.X) + Math.Abs(delta.Y) < 1e-6) return null;
+        if (drag.IkAnchor is { } anchor)
+            return Command.Of("puppet.ik", new PuppetIkArgs(anchor, new(point.X, point.Y)), drag.Part.Id);
         var joint = part.Joint;
         if (drag.Button == MouseButton.Left && drag.Group.Puppet!.Mode == PuppetMode.Rig)
         {

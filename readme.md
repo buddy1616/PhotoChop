@@ -118,11 +118,19 @@ Open **Window → Timeline** to dock the timeline below the canvas. Documents wi
 
 Edit on a keyframe to capture visibility, opacity, fill opacity, effect enablement, layer transforms, and puppet joint transforms. Transition frames interpolate opacity and transforms. Visibility and effect switches take effect at the next keyframe. Starting an edit while viewing a transition returns to the preceding keyframe. Artwork, masks, and layer structure are shared across all frames.
 
-Use **File → Export → Animated WebP** to export the entire timeline at the document’s FPS. The Timeline **Loop** checkbox controls whether the exported animation repeats. Frames use lossless compression and preserve transparency. Scripts can use `document.export` with format `AnimatedWebP` and an optional `loop` boolean.
+Use **File → Export → Animated WebP** to export the entire timeline at the document’s FPS. The project saves the Timeline **Loop** setting, and animated WebP and GIF use it when exporting. Frames use lossless compression and preserve transparency. Scripts can use `document.export` with format `AnimatedWebP` and an optional `loop` boolean.
 
 Existing projects open with a single frame and gain an explicit timeline when saved. Animated projects reopen on the first keyframe. Scripts can use `timeline.configure` with `keyFrames`, `transitionFrames`, and `framesPerSecond`, and `timeline.seek` with a zero-based keyframe index. Recorded edits include their keyframe for replay.
 
 Puppet Properties offers **Live preview** for local transforms. Interactive transform tools offer the same toggle in the context toolbar. Preview changes stay temporary until Apply. When adding an editable operation that can render a temporary result, include a Live preview option.
+
+### Additional animation and lighting controls
+
+- **File → Export** offers GIF for the current keyframe and Animated GIF or MP4 for the full timeline. GIF and MP4 use FFmpeg on PATH. GIF supports binary transparency. MP4 uses H.264, composites transparency against black, and mixes visible audio layers into an AAC track starting at frame one.
+- **Layer → New → Audio** embeds MP3 and WAV assets in the document. Audio layers have no visual output. Waveforms, timeline audio playback, and audio triggers are future work.
+- Alt-drag a puppet limb or joint to pose its chain with inverse kinematics. Puppet Properties offers **Edit Mesh on Canvas** for raster artwork. Drag the nine handles to deform the artwork and press Esc to exit. Mesh deformation is keyframeable. Physics simulation is not included.
+- The **Lighting** tab beside Navigation and Info shows the global gradient. Move the sun with the Move tool to preview angle and altitude changes or position a point light. Point lighting evaluates the light direction at each layer's center. Both settings use CPU rendering when the GPU cannot represent the custom lighting.
+- The Effects list includes Extrude alongside Monochromatic Noise, Color Noise, and Film Grain. Noise is also accessible from **Filter → Noise**.
 
 ## Interactive Move and Transform
 

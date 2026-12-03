@@ -6,7 +6,7 @@ public sealed record WarpArgs(SpatialKind Kind, Area Source, PointD[] Corners);
 /// <summary>Local transform settings, independent of source artwork or rig configuration.</summary>
 public sealed record TransformClipboard(Transform? Transform = null, Placement? Placement = null, PuppetJoint? Joint = null, PuppetJoint? JointReference = null)
 {
-    public static bool Supports(Layer layer) => layer.Kind is not (LayerKind.Fill or LayerKind.Effect);
+    public static bool Supports(Layer layer) => layer.Kind is not (LayerKind.Fill or LayerKind.Effect or LayerKind.Audio);
 
     public static TransformClipboard Capture(Layer layer, Document? document = null) => layer.PuppetPart is { } part
         ? new(Joint: part.Joint, JointReference: PuppetRig.RestJoint(layer, document)) : new(layer.Transform, layer.Placement);

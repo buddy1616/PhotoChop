@@ -14,13 +14,13 @@ public sealed record PuppetJoint(PointD Position = default, double Rotation = 0,
 
 public sealed record PuppetPart(string? ParentId = null, PointD Pivot = default, PointD Attachment = default,
     PuppetJoint? Local = null, Projective? Binding = null, double? Minimum = null, double? Maximum = null,
-    bool LockPosition = false, bool LockRotation = false, bool LockScale = false, string? ActiveVariant = null)
+    bool LockPosition = false, bool LockRotation = false, bool LockScale = false, string? ActiveVariant = null, PuppetMesh? Mesh = null)
 {
     [System.Text.Json.Serialization.JsonIgnore] public PuppetJoint Joint => Local ?? new();
     [System.Text.Json.Serialization.JsonIgnore] public Projective LocalMatrix => (Binding ?? Projective.Identity).Then(Joint.Matrix(Pivot, Attachment));
 }
 
-public sealed record PuppetPosePart(string Id, PuppetJoint Joint, string? Variant, bool Visible, double Opacity);
+public sealed record PuppetPosePart(string Id, PuppetJoint Joint, string? Variant, bool Visible, double Opacity, PuppetMesh? Mesh = null);
 public sealed record PuppetPose(PuppetPosePart[] Parts);
 public sealed record PuppetGroup(PuppetMode Mode = PuppetMode.Rig, bool ShowRig = true,
     PuppetPose? Rest = null, Dictionary<string, PuppetPose>? Poses = null);
@@ -65,6 +65,7 @@ public static class PuppetRig
             joint.ScaleX, joint.ScaleY, joint.Rotation, part.Minimum ?? 0, part.Maximum ?? 0 }).All(double.IsFinite) ||
             joint.ScaleX is < PuppetJoint.MinScale or > PuppetJoint.MaxScale || joint.ScaleY is < PuppetJoint.MinScale or > PuppetJoint.MaxScale || part.Minimum > part.Maximum)
             throw new InvalidDataException("Invalid puppet joint coordinates, scale, or rotation limits.");
+        part.Mesh?.Validate();
         part.LocalMatrix.Inverse();
     }
 
@@ -111,7 +112,7 @@ public static class PuppetRig
             .Then(part.Joint.Matrix(part.Pivot, part.Attachment).Inverse()) };
 
     internal static PuppetPose Capture(Layer group) => new(group.Children.Select(part =>
-        new PuppetPosePart(part.Id, part.PuppetPart!.Joint, part.PuppetPart.ActiveVariant, part.Visible, part.Opacity)).ToArray());
+        new PuppetPosePart(part.Id, part.PuppetPart!.Joint, part.PuppetPart.ActiveVariant, part.Visible, part.Opacity, part.PuppetPart.Mesh)).ToArray());
 
     internal static Layer Restore(Layer group, PuppetPose pose, string? only)
     {
@@ -123,7 +124,7 @@ public static class PuppetRig
             string? variant = layer.Children.Any(art => art.Id == saved.Variant) ? saved.Variant : part.ActiveVariant;
             return ActivateVariant(layer with { Visible = saved.Visible, Opacity = saved.Opacity, PuppetPart = part with
             {
-                Local = Constrain(part, saved.Joint, honorLocks: false)
+                Local = Constrain(part, saved.Joint, honorLocks: false), Mesh = saved.Mesh
             } }, variant);
         }).ToArray();
         if (only is null)
