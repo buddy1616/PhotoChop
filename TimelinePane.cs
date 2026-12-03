@@ -52,6 +52,11 @@ public partial class MainWindow
         playback.Children.Add(Button("Stop", StopTimeline));
         playback.Children.Add(Button(">|", () => JumpTimeline(true), "Last frame"));
         playback.Children.Add(timelineLoop);
+        timelineLoop.Click += (_, _) =>
+        {
+            if (!updatingTimeline && active?.Engine.Current is { } doc)
+                Run("timeline.configure", (doc.Timeline?.Settings ?? new()) with { Loop = timelineLoop.IsChecked == true });
+        };
         timelinePosition.Margin = new Thickness(10, 0, 0, 0);
         timelinePosition.VerticalAlignment = VerticalAlignment.Center;
         playback.Children.Add(timelinePosition);
@@ -108,7 +113,7 @@ public partial class MainWindow
         Guard(() =>
         {
             var settings = new TimelineSettings(int.Parse(timelineKeys.Text, CultureInfo.CurrentCulture),
-                int.Parse(timelineTransitions.Text, CultureInfo.CurrentCulture), double.Parse(timelineFps.Text, CultureInfo.CurrentCulture));
+                int.Parse(timelineTransitions.Text, CultureInfo.CurrentCulture), double.Parse(timelineFps.Text, CultureInfo.CurrentCulture), timelineLoop.IsChecked == true);
             AnimationTimeline.ValidateSettings(settings);
             if (settings.KeyFrames < (doc.Timeline?.Settings.KeyFrames ?? 1) && !Confirm("Remove the keyframes beyond the new count?")) return;
             StopTimeline();
@@ -132,6 +137,7 @@ public partial class MainWindow
                 lastTimelineSettings = settings;
                 lastTimelineSession = active;
             }
+            timelineLoop.IsChecked = settings.Loop;
             int total = AnimationTimeline.FrameCount(settings);
             timelineSlider.IsEnabled = active is not null && total > 1;
             timelineSlider.Maximum = total - 1;

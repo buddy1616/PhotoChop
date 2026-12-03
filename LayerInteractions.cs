@@ -103,14 +103,14 @@ public partial class MainWindow
             {
                 if (Confirm($"Bake this {kind.ToLowerInvariant()} into a single raster layer? This applies its visible transforms, effects, and mask."))
                     Run("layer.bake", 0, layer.Id, layer.Id);
-            }).IsEnabled = layer.Kind != LayerKind.Effect && !layer.IsLayoutObject && Editable(active!.Engine.Current!, layer.Id);
+            }).IsEnabled = layer.Kind is not (LayerKind.Effect or LayerKind.Audio) && !layer.IsLayoutObject && Editable(active!.Engine.Current!, layer.Id);
             var selection = SelectedLayers();
             var bakeIds = selection.Contains(layer.Id) ? selection : [layer.Id];
             Item(menu, "Bake into New Layer", () =>
             {
                 string id = Format.Id();
                 Run("layer.bakeNew", new BakeNewArgs(id, bakeIds), selectId: id);
-            }).IsEnabled = layer.Kind != LayerKind.Effect && Editable(active!.Engine.Current!, layer.Id);
+            }).IsEnabled = layer.Kind is not (LayerKind.Effect or LayerKind.Audio) && Editable(active!.Engine.Current!, layer.Id);
             if (layer.IsLayoutGroup)
                 Item(menu, "Crop Canvas to Layout", () => Run("layout.crop", 0, layer.Id));
             Item(menu, "Delete", () => Run("layer.delete", 0, layer.Id));

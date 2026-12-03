@@ -14,6 +14,8 @@ internal sealed class EditorCanvas : FrameworkElement
     private Brush checker = CreateChecker(8);
     private int checkerSize = 8;
     public bool ShowPixelGrid { get; set; } = true;
+    public PointD[] MeshHandles { get; set; } = [];
+    public PointD? LightHandle { get; set; }
     public Point? BrushPointer { get; set; }
     public double BrushDiameter { get; set; }
     public bool EllipticalMarquee { get; set; }
@@ -324,6 +326,28 @@ internal sealed class EditorCanvas : FrameworkElement
         foreach (var joint in PuppetHandles)
             dc.DrawEllipse(joint.Selected ? Brushes.DeepSkyBlue : Brushes.Black, puppetLink, ToView(joint.Point), 5, 5);
         dc.Pop();
+        if (MeshHandles.Length == 9)
+        {
+            var pen = new Pen(Brushes.MediumSpringGreen, 1.5);
+            for (int i = 0; i < 9; i++)
+            {
+                var handle = ToView(MeshHandles[i]);
+                if (i % 3 < 2) dc.DrawLine(pen, handle, ToView(MeshHandles[i + 1]));
+                if (i < 6) dc.DrawLine(pen, handle, ToView(MeshHandles[i + 3]));
+                dc.DrawEllipse(Brushes.DarkSlateGray, pen, handle, 4, 4);
+            }
+        }
+        if (LightHandle is { } sun)
+        {
+            var center = ToView(sun);
+            var rays = new Pen(Brushes.Gold, 2);
+            for (int i = 0; i < 8; i++)
+            {
+                var direction = new Vector(Math.Cos(i * Math.PI / 4), Math.Sin(i * Math.PI / 4));
+                dc.DrawLine(rays, center + direction * 13, center + direction * 18);
+            }
+            dc.DrawEllipse(Brushes.Gold, new Pen(Brushes.DarkGoldenrod, 2), center, 9, 9);
+        }
         if (BrushPointer is { } pointer && MouseCursorVisible())
         {
             double radius = BrushDiameter * Zoom / 2;

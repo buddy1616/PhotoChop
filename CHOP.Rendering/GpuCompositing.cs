@@ -10,6 +10,7 @@ public sealed partial class SkiaRenderer
 
     public static string? GpuIneligibilityReason(Document document)
     {
+        if (document.Lighting.Kind == GlobalLightKind.Point || document.Lighting.Altitude != 45) return "custom global lighting";
         if ((long)document.Width * document.Height < 1_000_000) return "document below GPU size threshold";
         if (document.Floating is not null) return "floating selection";
         if (document.Color.Mode == ChannelColorMode.Grayscale) return "grayscale document";
@@ -25,7 +26,8 @@ public sealed partial class SkiaRenderer
             {
                 if (layer.Clipped && (document.Color != PixelBuffer.Rgba8 || document.IccProfile is not null))
                     return "clipping stack requires 8-bit RGB without an ICC profile";
-                if (!layer.Visible || layer.Opacity == 0) continue;
+                if (!layer.Visible || layer.Opacity == 0 || layer.Kind == LayerKind.Audio) continue;
+                if (layer.PuppetPart?.Mesh is not null) return "puppet mesh deformation";
                 if (layer.Kind == LayerKind.Effect) return "adjustment layer";
                 if (layer.Kind != LayerKind.Group || !CanDrawGroupDirectly(layer)) leaves++;
                 else if (Check(layer.Children) is { } childReason) return childReason;
@@ -36,7 +38,7 @@ public sealed partial class SkiaRenderer
 
     // An isolated group can be prepared on the CPU without reading the GPU backdrop.
     private static bool CanDrawGroupDirectly(Layer layer) =>
-        !layer.IsLayoutGroup && layer.Placement == new Placement() && SpatialMatrix(layer) == SKMatrix.Identity &&
+        !layer.IsLayoutGroup && layer.PuppetPart?.Mesh is null && layer.Placement == new Placement() && SpatialMatrix(layer) == SKMatrix.Identity &&
         (layer.Mask is null || !layer.MaskEnabled) && !ActiveVectorMask(layer.VectorMask) &&
         (!layer.TransformsEnabled || !layer.Effects.Any(ProcessesPixels)) &&
         (layer.TransformsEnabled ? CommandEngine.EffectiveBlend(layer) : layer.Blend) == Blend.Normal;

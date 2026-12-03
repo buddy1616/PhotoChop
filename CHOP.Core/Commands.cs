@@ -21,8 +21,8 @@ public sealed record LayerArgs(string Id, string Name, LayerKind Kind, string? P
     string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null, bool CanvasAlignedText = false, double CornerRadius = 0);
 public sealed record ImportArgs(string Id, string Name, byte[]? Png = null, string? Parent = null, string? Path = null);
 public sealed record PathArgs(string Path);
-public enum ImageExportFormat { Png, Jpeg, WebP, Svg, Ico, Psd, AnimatedWebP }
-public sealed record ExportArgs(string Path, ImageExportFormat Format = ImageExportFormat.Png, bool FlattenLayers = true, bool KeepLayersSeparate = true, bool Loop = false);
+public enum ImageExportFormat { Png, Jpeg, WebP, Svg, Ico, Psd, AnimatedWebP, Gif, AnimatedGif, Mp4 }
+public sealed record ExportArgs(string Path, ImageExportFormat Format = ImageExportFormat.Png, bool FlattenLayers = true, bool KeepLayersSeparate = true, bool? Loop = null);
 public sealed record ImageImportArgs(string Id, string Name, byte[]? Data = null, string? Path = null,
     string? Parent = null, string? DocumentId = null);
 public sealed record OpenArgs(string Path, byte[]? Data = null);
@@ -85,7 +85,7 @@ public sealed class CommandEngine(IRasterBackend backend)
     }
     public bool Dirty => Stored is { } doc && !ReferenceEquals(doc, savedFloating) && (saved is null || doc.Width != saved.Width ||
         doc.Height != saved.Height || doc.PixelsPerInch != saved.PixelsPerInch || !ReferenceEquals(doc.Layers, saved.Layers) ||
-        !ReferenceEquals(doc.Metadata, saved.Metadata) || !ReferenceEquals(doc.Timeline, saved.Timeline) || !ReferenceEquals(doc.Guides, saved.Guides) || doc.GuidesLocked != saved.GuidesLocked || doc.Floating != saved.Floating || doc.ImageOrientation != saved.ImageOrientation ||
+        !ReferenceEquals(doc.Metadata, saved.Metadata) || !ReferenceEquals(doc.Timeline, saved.Timeline) || doc.Lighting != saved.Lighting || doc.GlobalLightAngle != saved.GlobalLightAngle || !ReferenceEquals(doc.Guides, saved.Guides) || doc.GuidesLocked != saved.GuidesLocked || doc.Floating != saved.Floating || doc.ImageOrientation != saved.ImageOrientation ||
         doc.ImageFlip != saved.ImageFlip || doc.Color != saved.Color || !ReferenceEquals(doc.Channels, saved.Channels));
     public IReadOnlyList<string> LastImportWarnings { get; private set; } = [];
     public string? Path { get; private set; }
@@ -179,6 +179,11 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var psd = command.Read<PsdImportArgs>();
                 if (psd is { Data: null, Path: { } psdPath })
                     return Command.Of(command.Name, psd with { Path = null, Data = PsdImport.ReadFile(psdPath) }, command.Target);
+                break;
+            case "layer.importAudio":
+                var audio = command.Read<AudioImport>();
+                if (audio is { Data: null, Path: { } audioPath })
+                    return Command.Of(command.Name, audio with { Path = null, Data = AudioLayer.Read(audioPath) });
                 break;
             case "layer.createChop":
                 var create = command.Read<CreateChopArgs>();
@@ -403,6 +408,8 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layers.duplicate" => "Duplicate Layers",
         "puppet.create" => "Create Puppet",
         "puppet.wrap" => "Create Puppet Part",
+        "puppet.mesh" => "Deform Puppet Mesh",
+        "puppet.ik" => "Pose Puppet Chain",
         "puppet.joint" => "Transform Puppet Joint",
         "puppet.configure" => "Configure Puppet Joint",
         "puppet.reparent" => "Reparent Puppet Joint",
@@ -421,10 +428,10 @@ public sealed class CommandEngine(IRasterBackend backend)
         _ => command.Name
     };
 
-    public async Task ExportAnimatedWebPAsync(string path, bool loop)
+    public async Task ExportMediaAsync(string path, ImageExportFormat format)
     {
         var snapshot = Current ?? throw new InvalidOperationException("Open a document first.");
-        var output = new ExportArgs(path, ImageExportFormat.AnimatedWebP, Loop: loop);
+        var output = new ExportArgs(path, format);
         var command = Command.Of("document.export", output);
         try { await Task.Run(() => Export(snapshot, output)); }
         catch (Exception error)
@@ -443,7 +450,9 @@ public sealed class CommandEngine(IRasterBackend backend)
             if (output.Format == ImageExportFormat.Psd)
                 backend.ExportPsd(document, stream, output.FlattenLayers, output.KeepLayersSeparate);
             else if (output.Format == ImageExportFormat.AnimatedWebP)
-                backend.ExportAnimatedWebP(document, stream, output.Loop);
+                backend.ExportAnimatedWebP(document, stream, output.Loop ?? document.Timeline?.Settings.Loop ?? false);
+            else if (output.Format is ImageExportFormat.Gif or ImageExportFormat.AnimatedGif or ImageExportFormat.Mp4)
+                backend.ExportTimelineMedia(document, stream, output.Format, output.Loop ?? document.Timeline?.Settings.Loop ?? false);
             else stream.Write(backend.ExportImage(document, output.Format));
         });
     }
@@ -604,6 +613,10 @@ public sealed class CommandEngine(IRasterBackend backend)
         EffectKind.PathFill => "Fill",
         EffectKind.DropShadow => "Drop Shadow",
         EffectKind.BitCrush => "Bit Crush",
+        EffectKind.MonochromeNoise => "Monochromatic Noise",
+        EffectKind.ColorNoise => "Color Noise",
+        EffectKind.FilmGrain => "Film Grain",
+        EffectKind.Extrude => "Extrude",
         EffectKind.BlendMode => "Blend mode",
         _ => kind.ToString()
     };
@@ -852,6 +865,14 @@ public sealed class CommandEngine(IRasterBackend backend)
 
         switch (command.Name)
         {
+            case "layer.importAudio":
+            {
+                var input = command.Read<AudioImport>();
+                NewId(input.Id);
+                if (input.Data is not { } bytes || input.Path is not null) throw new InvalidDataException("Audio data is required.");
+                return With(Insert(layers, null, null, new Layer(input.Id, Name(input.Name), LayerKind.Audio)
+                { AudioFormat = AudioLayer.Identify(bytes), AudioData = bytes }));
+            }
             case "timeline.configure":
                 return AnimationTimeline.Configure(doc, command.Read<TimelineSettings>(), command.KeyFrame ?? KeyFrame);
             case "document.color":
@@ -1125,6 +1146,28 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return Edit(item => item.Puppet is { } rigGroup ? item with { Puppet = rigGroup with
                 { Mode = rigOptions.Mode, ShowRig = rigOptions.ShowRig } } : throw new InvalidDataException("Select a puppet group."));
             }
+            case "puppet.mesh":
+            {
+                var mesh = command.Args.Deserialize<PuppetMesh>(Format.Json);
+                mesh?.Validate();
+                return Edit(layer => layer.PuppetPart is { } joint && layer.Children.Any(art => art.Id == joint.ActiveVariant && art.Kind == LayerKind.Raster)
+                    ? layer with { PuppetPart = joint with { Mesh = mesh } }
+                    : throw new InvalidDataException("Select a puppet part whose active artwork is raster."));
+            }
+            case "puppet.ik":
+            {
+                var request = command.Read<PuppetIkArgs>();
+                var part = Wanted();
+                EnsureEditable(layers, part.Id);
+                if (part.PuppetPart is null) throw new InvalidDataException("Select a puppet joint.");
+                foreach (double value in new[] { request.Anchor.X, request.Anchor.Y, request.Target.X, request.Target.Y })
+                    Range(value, -1_000_000, 1_000_000);
+                var rig = doc.AllLayers().Single(item => item.Puppet is not null && item.Children.Any(child => child.Id == part.Id));
+                var parentInverse = backend.ParentCoordinates(doc, part).Inverse();
+                var goal = parentInverse.Map(request.Target.X, request.Target.Y);
+                var solved = PuppetKinematics.Solve(rig, part.Id, request.Anchor, goal);
+                return ReferenceEquals(rig, solved) ? doc : With(Update(layers, rig.Id, _ => solved));
+            }
             case "puppet.joint":
             case "puppet.configure":
             case "puppet.reparent":
@@ -1247,6 +1290,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return Edit(layer => ConfigureLayout(layer, options, ParentOf(layers, layer.Id)));
             case "layer.create":
                 var create = command.Read<LayerArgs>();
+                if (create.Kind == LayerKind.Audio) throw new InvalidDataException("Use layer.importAudio to add an audio layer.");
                 NewId(create.Id);
                 CheckParent(create.Parent);
                 CheckTransform(create.Transform ?? new());
@@ -1463,7 +1507,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                             return layer with { Transform = layer.Transform with { X = layer.Transform.X + local.C, Y = layer.Transform.Y + local.F } };
                         return layer.TranslatePlacement(new(local.C / layer.Placement.ScaleX, local.F / layer.Placement.ScaleY));
                     }
-                    if (layer.Layout is not null || layer.Kind is LayerKind.Effect or LayerKind.Fill)
+                    if (layer.Layout is not null || !LayerContentMove.Supports(layer))
                         throw new InvalidDataException("Select a layer with movable content.");
                     RequireEditableSubtree(layers, [layer]);
                     return backend.MoveLayerContent(doc, layer, contentDelta);
@@ -1876,6 +1920,18 @@ public sealed class CommandEngine(IRasterBackend backend)
                 NewId(flat);
                 RequireEditableSubtree(layers, layers);
                 return With([new(flat, "Flattened", LayerKind.Raster) { Pixels = backend.CompositeForStorage(doc) }]);
+            case "document.lighting":
+            {
+                var light = command.Read<GlobalLightingArgs>();
+                if (!Enum.IsDefined(light.Kind)) throw new InvalidDataException("Unknown global light type.");
+                Range(light.Altitude, 0, 90);
+                if (light.Point is { } point)
+                {
+                    Range(point.X, 0, 1);
+                    Range(point.Y, 0, 1);
+                }
+                return SetLight(doc, light.Angle) with { Lighting = new(light.Kind, light.Altitude, light.Point) };
+            }
             case "document.globalLight":
                 return SetLight(doc, command.Read<double>());
             case "effect.paste":
@@ -2344,7 +2400,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         t.Warp?.Inverse();
     }
 
-    public static bool SupportsEffect(Layer layer, EffectKind kind) => kind switch
+    public static bool SupportsEffect(Layer layer, EffectKind kind) => layer.Kind != LayerKind.Audio && kind switch
     {
         EffectKind.PathFill => layer.Kind == LayerKind.Path,
         EffectKind.Transform => layer.Kind is not (LayerKind.Effect or LayerKind.Fill),
@@ -2372,6 +2428,17 @@ public sealed class CommandEngine(IRasterBackend backend)
             case EffectKind.GaussianBlur: Range(effect.A, 0, 100); break;
             case EffectKind.MotionBlur: Range(effect.A, 0, 200); Range(effect.B, -180, 180); break;
             case EffectKind.BitCrush: Range(effect.A, 1, 512); break;
+            case EffectKind.MonochromeNoise:
+            case EffectKind.ColorNoise:
+            case EffectKind.FilmGrain:
+                Range(effect.A, 0, 1);
+                Range(effect.B, 0, int.MaxValue);
+                break;
+            case EffectKind.Extrude:
+                Range(effect.A, 0, 360);
+                Range(effect.B, 1, 128);
+                Format.Color(effect.Ink);
+                break;
             case EffectKind.GradientOverlay:
                 GradientRamp.Validate(effect.Stops ?? []);
                 Range(effect.A, -360, 360);

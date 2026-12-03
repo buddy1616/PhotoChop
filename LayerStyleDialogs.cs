@@ -11,7 +11,8 @@ public partial class MainWindow
 {
     private Effect? EditStyleEffect(Effect effect)
     {
-        bool shadow = effect.Kind == EffectKind.DropShadow;
+        bool extrude = effect.Kind == EffectKind.Extrude;
+        bool shadow = effect.Kind == EffectKind.DropShadow || extrude;
         bool overlay = effect.Kind == EffectKind.ColorOverlay;
         var dialog = new Window { Owner = effectDialog ?? EditorOwner, Title = EffectName(effect.Kind),
             Width = (shadow ? 690 : 420) * App.ControlScale, MaxHeight = SystemParameters.WorkArea.Height * .85,
@@ -49,15 +50,21 @@ public partial class MainWindow
             panel.Children.Add(AngleRow(angle, shared: shared));
             fields.Add(angle);
             shared.Checked += (_, _) => angle.Text = (active?.Engine.Current?.GlobalLightAngle ?? 225).ToString("0.###");
-            panel.Children.Add(new Label { Content = "Contour", Target = contour });
-            panel.Children.Add(contour);
+            if (!extrude)
+            {
+                panel.Children.Add(new Label { Content = "Contour", Target = contour });
+                panel.Children.Add(contour);
+            }
             columns.ColumnDefinitions.Add(new ColumnDefinition());
             panel = new StackPanel { Margin = new Thickness(12, 0, 0, 0) };
             Grid.SetColumn(panel, 1);
             columns.Children.Add(panel);
-            fields.Add(Numeric("Distance (px)", effect.B, 0, 512));
-            fields.Add(Numeric("Size (px)", effect.Size, 0, 100));
-            fields.Add(Numeric("Spread (%)", effect.Spread, 0, 100));
+            fields.Add(Numeric(extrude ? "Depth (px)" : "Distance (px)", effect.B, extrude ? 1 : 0, extrude ? 128 : 512));
+            if (!extrude)
+            {
+                fields.Add(Numeric("Size (px)", effect.Size, 0, 100));
+                fields.Add(Numeric("Spread (%)", effect.Spread, 0, 100));
+            }
             fields.Add(Numeric("Opacity (%)", effect.Opacity * 100, 0, 100));
         }
         else if (overlay)
@@ -85,6 +92,8 @@ public partial class MainWindow
             if (shadow && v[0] is < 0 or > 360) throw new InvalidDataException("Enter a light angle between 0 and 360.");
             if (overlay) return effect with { Mode = (Blend)blend!.SelectedItem, Opacity = v[0] / 100, Ink = ink,
                 CmykInk = Format.Color(ink) == Format.Color(effect.Ink) ? effect.CmykInk : null };
+            if (extrude) return effect with { A = Opposite(v[0]), B = v[1], Opacity = v[2] / 100, Ink = ink,
+                UseGlobalLight = shared.IsChecked == true };
             return shadow ? effect with { A = Opposite(v[0]), B = v[1], Size = v[2], Spread = v[3], Opacity = v[4] / 100, Ink = ink, UseGlobalLight = shared.IsChecked == true, Contour = (StyleContour)((ComboBoxItem)contour.SelectedItem).Tag }
                 : effect with { A = v[0], Opacity = v[1] / 100, Alignment = (StrokeAlignment)alignment!.SelectedItem, Ink = ink };
         }

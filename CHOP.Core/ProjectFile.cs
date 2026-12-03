@@ -66,6 +66,15 @@ public static class ProjectFile
                 }
                 foreach (var layer in document.AllLayers())
                 {
+                    if (layer.Kind == LayerKind.Audio)
+                    {
+                        if (layer.AudioData is not { } audio || AudioLayer.Identify(audio) != layer.AudioFormat)
+                            throw new InvalidDataException("Invalid embedded audio.");
+                        rasterBytes += audio.Length;
+                        if (rasterBytes > MaxRasterBytes) throw new InvalidDataException("Project resources exceed the supported size.");
+                        using var audioEntry = archive.CreateEntry($"audio/{layer.Id}.bin").Open();
+                        audioEntry.Write(audio);
+                    }
                     if (layer.Pixels is { } pixels)
                         resources.Add(layer.Id, WritePixels($"pixels/{layer.Id}", pixels));
                     if (layer.SourceChannels is { } source)
@@ -106,7 +115,7 @@ public static class ProjectFile
                     using var output = archive.CreateEntry(ProfilePath).Open();
                     output.Write(profile);
                 }
-                var json = JsonSerializer.SerializeToUtf8Bytes(new Manifest(15, document, resources, masks, shifts, layerChannels,
+                var json = JsonSerializer.SerializeToUtf8Bytes(new Manifest(16, document, resources, masks, shifts, layerChannels,
                     extraChannels, document.IccProfile is not null), Format.Json);
                 if (json.Length > MaxManifestBytes) throw new InvalidDataException("CHOP manifest exceeds the supported size.");
                 using var manifest = archive.CreateEntry("manifest.json").Open();
@@ -134,12 +143,16 @@ public static class ProjectFile
         using var stream = entry.Open();
         var manifest = JsonSerializer.Deserialize<Manifest>(stream, Format.Json)
             ?? throw new InvalidDataException("Invalid CHOP manifest.");
-        if (manifest.Version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12 or 13 or 14 or 15)) throw new InvalidDataException($"Unsupported CHOP version {manifest.Version}.");
+        if (manifest.Version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12 or 13 or 14 or 15 or 16)) throw new InvalidDataException($"Unsupported CHOP version {manifest.Version}.");
         var doc = manifest.Document ?? throw new InvalidDataException("Missing document.");
         if (manifest.Resources is null || doc.Layers is null || doc.Metadata is null ||
             !Format.ValidId(doc.Id) || doc.ColorSpace != "sRGB" || doc.PixelsPerInch is < 1 or > 100000 ||
             !double.IsFinite(doc.GlobalLightAngle) || doc.GlobalLightAngle is < 0 or >= 360)
             throw new InvalidDataException("Invalid document metadata.");
+        if (doc.Lighting is not { } light || !Enum.IsDefined(light.Kind) || !double.IsFinite(light.Altitude) ||
+            light.Altitude is < 0 or > 90 || light.Point is { } point &&
+            (!double.IsFinite(point.X) || !double.IsFinite(point.Y) || point.X is < 0 or > 1 || point.Y is < 0 or > 1))
+            throw new InvalidDataException("Invalid global lighting.");
         Format.Dimensions(doc.Width, doc.Height);
         doc.ImageOrientation?.Inverse();
         doc.ImageFlip?.Inverse();
@@ -317,7 +330,19 @@ public static class ProjectFile
                     if (originalProxy.Rgba.AsSpan().SequenceEqual(pixels.Rgba)) pixels = originalProxy;
                 }
             }
-            var restored = layer with { Pixels = pixels, Mask = mask, PixelShifts = shifts, SourceChannels = source,
+            byte[]? audioData = null;
+            if (layer.Kind == LayerKind.Audio)
+            {
+                var audio = archive.GetEntry($"audio/{layer.Id}.bin") ?? throw new InvalidDataException("Missing embedded audio.");
+                if (audio.Length is < 12 or > AudioLayer.MaxBytes) throw new InvalidDataException("Invalid embedded audio size.");
+                totalBytes += audio.Length;
+                if (totalBytes > MaxRasterBytes) throw new InvalidDataException("Project resources exceed the supported size.");
+                audioData = new byte[(int)audio.Length];
+                using var audioStream = audio.Open();
+                audioStream.ReadExactly(audioData);
+                if (AudioLayer.Identify(audioData) != layer.AudioFormat) throw new InvalidDataException("Invalid embedded audio format.");
+            }
+            var restored = layer with { AudioData = audioData, Pixels = pixels, Mask = mask, PixelShifts = shifts, SourceChannels = source,
                 Children = layer.Children.Select(Restore).ToArray() };
             return restored.Puppet is not null ? PuppetRig.Synchronize(restored) : restored;
         }

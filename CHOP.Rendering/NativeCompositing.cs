@@ -14,16 +14,17 @@ public sealed partial class SkiaRenderer
     public Pixels CompositeForStorage(Document document)
     {
         document = ResolveFloating(document);
-        if (CompositeCmyk(document) is { } native) return native;
+        var lit = ResolveDocumentLighting(document);
+        if (CompositeCmyk(lit) is { } native) return native;
         if (document.Color is { Mode: ChannelColorMode.Cmyk, Depth: ChannelDepth.Bit8 } && document.IccProfile is { } profile)
         {
             using var transform = CmykProfile.Open(profile, fromSrgb: true);
             if (transform is not null && StorageCmyk(Composite(document), document.Color, transform) is { } managed)
                 return managed;
-            return CompositeRegion(document.Layers, new(0, 0, document.Width, document.Height), document.Color);
+            return CompositeRegion(lit.Layers, new(0, 0, document.Width, document.Height), document.Color);
         }
         if (NativePrecision(document) is not { } precision) return Composite(document);
-        return CompositeRegion(document.Layers, new(0, 0, document.Width, document.Height), precision);
+        return CompositeRegion(lit.Layers, new(0, 0, document.Width, document.Height), precision);
     }
 
     private static unsafe SKBitmap RasterBitmap(Pixels pixels, ColorSettings? precision)

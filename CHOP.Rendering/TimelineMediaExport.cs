@@ -1,0 +1,101 @@
+using System.Diagnostics;
+using System.Globalization;
+using Chop.Core;
+
+namespace Chop.Rendering;
+
+public sealed partial class SkiaRenderer
+{
+    public void ExportTimelineMedia(Document document, Stream output, ImageExportFormat format, bool loop)
+    {
+        document = ResolveFloating(document);
+        var settings = document.Timeline?.Settings ?? new();
+        AnimationTimeline.ValidateSettings(settings);
+        bool video = format == ImageExportFormat.Mp4;
+        bool still = format == ImageExportFormat.Gif;
+        int count = still ? 1 : AnimationTimeline.FrameCount(settings);
+        double fps = settings.FramesPerSecond;
+        var audio = video ? AnimationTimeline.AtKeyFrame(document, 0).AllLayers()
+            .Where(layer => layer.Kind == LayerKind.Audio && layer.Visible && layer.AudioData is not null).ToArray() : [];
+        var temporary = audio.Length == 0 ? null : Directory.CreateTempSubdirectory("chop-audio-");
+        try { EncodeTimeline(document, output, loop, video, still, count, fps, audio, temporary?.FullName); }
+        finally { temporary?.Delete(recursive: true); }
+    }
+
+    private void EncodeTimeline(Document document, Stream output, bool loop, bool video, bool still, int count,
+        double fps, Layer[] audio, string? audioDirectory)
+    {
+        var start = new ProcessStartInfo("ffmpeg")
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        void Args(params string[] arguments) { foreach (var argument in arguments) start.ArgumentList.Add(argument); }
+        Args("-hide_banner", "-loglevel", "error", "-filter_threads", "1", "-filter_complex_threads", "1",
+            "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", $"{document.Width}x{document.Height}",
+            "-framerate", fps.ToString("G", CultureInfo.InvariantCulture), "-i", "pipe:0");
+        if (video)
+        {
+            for (int i = 0; i < audio.Length; i++)
+            {
+                string name = Path.Combine(audioDirectory!, $"{i}.{(audio[i].AudioFormat == AudioFormat.Wave ? "wav" : "mp3")}");
+                File.WriteAllBytes(name, audio[i].AudioData!);
+                Args("-i", name);
+            }
+            if (audio.Length == 0) Args("-an");
+            else
+            {
+                string tracks = string.Concat(Enumerable.Range(1, audio.Length).Select(i => $"[{i}:a]"));
+                string mix = audio.Length == 1 ? "[1:a]apad[audio]" : $"{tracks}amix=inputs={audio.Length},apad[audio]";
+                Args("-filter_complex", mix, "-map", "0:v", "-map", "[audio]", "-c:a", "aac",
+                    "-t", (count / fps).ToString("G", CultureInfo.InvariantCulture));
+            }
+            Args("-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1");
+        }
+        else
+        {
+            string filter = fps > 100 && !still ? "fps=100," : "";
+            Args("-an", "-filter_complex", $"[0:v]{filter}split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1",
+                "-gifflags", "0", "-loop", !still && loop ? "0" : "-1", "-f", "gif", "pipe:1");
+        }
+
+        using var encoder = new Process { StartInfo = start };
+        try { encoder.Start(); }
+        catch (System.ComponentModel.Win32Exception error)
+        { throw new InvalidDataException("GIF and MP4 export require FFmpeg on your PATH.", error); }
+
+        var diagnostics = encoder.StandardError.ReadToEndAsync();
+        var copy = encoder.StandardOutput.BaseStream.CopyToAsync(output);
+        try
+        {
+            using (var input = encoder.StandardInput.BaseStream)
+            {
+                for (int index = 0; index < count; index++)
+                {
+                    var frame = Composite(still ? document : AnimationTimeline.AtFrame(document, index));
+                    if (video)
+                        for (int i = 0; i < frame.Rgba.Length; i += 4)
+                        {
+                            int alpha = frame.Rgba[i + 3];
+                            for (int channel = 0; channel < 3; channel++)
+                                frame.Rgba[i + channel] = (byte)((frame.Rgba[i + channel] * alpha + 127) / 255);
+                        }
+                    input.Write(frame.Rgba);
+                }
+            }
+            copy.GetAwaiter().GetResult();
+            encoder.WaitForExit();
+            if (encoder.ExitCode != 0) throw new InvalidDataException($"FFmpeg export failed: {diagnostics.GetAwaiter().GetResult().Trim()}");
+        }
+        catch (IOException error)
+        {
+            throw new InvalidDataException("FFmpeg could not write the animation.", error);
+        }
+        finally
+        {
+            if (!encoder.HasExited) encoder.Kill();
+            try { copy.GetAwaiter().GetResult(); } catch (IOException) { }
+        }
+    }
+}

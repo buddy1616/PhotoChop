@@ -120,6 +120,8 @@ public partial class MainWindow
             e.Handled = true;
             return;
         }
+        if (!Keyboard.IsKeyDown(Key.Space) && BeginLightDrag(doc, point, e.ChangedButton)) { e.Handled = true; return; }
+        if (!Keyboard.IsKeyDown(Key.Space) && BeginMeshDrag(doc, point, e.ChangedButton)) { e.Handled = true; return; }
         if (!Keyboard.IsKeyDown(Key.Space) && BeginPuppetDrag(doc, point, e.ChangedButton))
         {
             e.Handled = true;
@@ -357,6 +359,8 @@ public partial class MainWindow
             !IsSamplingCanvas(hoveredSession))
             hoveredView.Cursor = HitGuide(hoveredSession, e.GetPosition(hoveredView)) is { } hovered ? GuideCursor(hovered.Axis) : ToolCursor(tool);
         var point = canvas.FromView(view);
+        if (lightDrag is not null) { DragLight(doc, point); e.Handled = true; return; }
+        if (PreviewMesh(point)) { e.Handled = true; return; }
         if (PreviewPuppetDrag(point)) { e.Handled = true; return; }
         if (gesture == "Layout rotation")
         {
@@ -436,6 +440,16 @@ public partial class MainWindow
 
     private async void CanvasUp(object sender, MouseButtonEventArgs e)
     {
+        if (lightDrag is not null && e.ChangedButton == MouseButton.Left && active?.Engine.Current is { } lightingDocument)
+        {
+            DragLight(lightingDocument, canvas.FromView(e.GetPosition(canvas)));
+            var light = lightDrag;
+            CancelGesture();
+            if (light is not null) Run("document.lighting", light);
+            e.Handled = true;
+            return;
+        }
+        if (EndMeshDrag(canvas.FromView(e.GetPosition(canvas)), e.ChangedButton)) { e.Handled = true; return; }
         if (EndPuppetDrag(canvas.FromView(e.GetPosition(canvas)), e.ChangedButton)) { e.Handled = true; return; }
         if (e.ChangedButton == MouseButton.Right && gesture == "Layout rotation")
         {
@@ -770,6 +784,8 @@ public partial class MainWindow
         layoutLineDrag = null;
         layoutRotationDrag = null;
         puppetDrag = null;
+        meshDrag = null;
+        lightDrag = null;
         layoutSnapGeometry = null;
         if (tool == "Layout") canvas.Cursor = ToolCursors.LayoutOpen;
         moveOriginal = null;
@@ -1281,6 +1297,13 @@ public partial class MainWindow
         if (interactiveTransform is not null && e.Key is Key.Escape or Key.Enter)
         {
             if (e.Key == Key.Enter) ApplyTransform(); else CancelTransform();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape && meshEditing is not null && meshDrag is null)
+        {
+            meshEditing = null;
+            UpdateCanvas();
             e.Handled = true;
             return;
         }

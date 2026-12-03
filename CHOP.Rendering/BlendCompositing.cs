@@ -100,7 +100,7 @@ public sealed partial class SkiaRenderer
     };
 
     private static bool IsPassThroughGroup(Layer layer, bool withinClippingStack = false) =>
-        !layer.IsLayoutGroup && layer.Kind == LayerKind.Group && layer.PassThrough && layer.Opacity == 1 && layer.FillOpacity == 1 && (!layer.Clipped || withinClippingStack) &&
+        !layer.IsLayoutGroup && layer.PuppetPart?.Mesh is null && layer.Kind == LayerKind.Group && layer.PassThrough && layer.Opacity == 1 && layer.FillOpacity == 1 && (!layer.Clipped || withinClippingStack) &&
         layer.Placement == new Placement() && SpatialMatrix(layer) == SKMatrix.Identity &&
         (layer.Mask is null || !layer.MaskEnabled) && !ActiveVectorMask(layer.VectorMask) &&
         (!layer.TransformsEnabled || !layer.Effects.Any(ProcessesPixels)) &&

@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace Chop.Core;
 
-public enum LayerKind { Raster, Text, Rectangle, Ellipse, Group, Fill, Effect, Chop, Path }
+public enum LayerKind { Raster, Text, Rectangle, Ellipse, Group, Fill, Effect, Chop, Path, Audio }
 public sealed record LayerBatch(string[] Ids, ReorderArgs? Order = null, string[]? CopyIds = null);
 
 public enum Blend
@@ -11,7 +11,7 @@ public enum Blend
     Normal, Multiply, Screen, Overlay, Add, Darken, Lighten, ColorBurn, ColorDodge, HardLight, SoftLight,
     Difference, Exclusion, Hue, Saturation, Color, Luminosity, LinearBurn, LinearLight, VividLight, PinLight, HardMix, Subtract, Divide
 }
-public enum EffectKind { BrightnessContrast, HueSaturation, Grayscale, GaussianBlur, Transform, Opacity, BlendMode, MotionBlur, Stroke, DropShadow, BitCrush, PathFill, ColorOverlay, Glow, InnerShadow, BevelEmboss, GradientOverlay, PatternOverlay, Burn, Dodge }
+public enum EffectKind { BrightnessContrast, HueSaturation, Grayscale, GaussianBlur, Transform, Opacity, BlendMode, MotionBlur, Stroke, DropShadow, BitCrush, PathFill, ColorOverlay, Glow, InnerShadow, BevelEmboss, GradientOverlay, PatternOverlay, Burn, Dodge, MonochromeNoise, ColorNoise, FilmGrain, Extrude }
 
 public readonly record struct PointD(double X, double Y);
 public readonly record struct Area(int X, int Y, int Width, int Height);
@@ -47,8 +47,8 @@ public sealed record Effect(string Id, EffectKind Kind, bool Enabled = true, dou
         _ => 9
     };
 
-    public static bool UsesLight(EffectKind kind) => kind is EffectKind.BevelEmboss or EffectKind.DropShadow or EffectKind.InnerShadow;
-    public static double LightAngle(EffectKind kind, double angle) => ((angle + (kind == EffectKind.DropShadow ? 180 : 0)) % 360 + 360) % 360;
+    public static bool UsesLight(EffectKind kind) => kind is EffectKind.BevelEmboss or EffectKind.DropShadow or EffectKind.InnerShadow or EffectKind.Extrude;
+    public static double LightAngle(EffectKind kind, double angle) => ((angle + (kind is EffectKind.DropShadow or EffectKind.Extrude ? 180 : 0)) % 360 + 360) % 360;
 }
 
 /// <summary>Pixels are straight-alpha, row-major RGBA8. Treat buffers as immutable.</summary>
@@ -82,6 +82,8 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
     public Blend Blend { get; init; }
     public bool PassThrough { get; init; }
     public bool InitiallyCollapsed { get; init; }
+    public AudioFormat? AudioFormat { get; init; }
+    [JsonIgnore] public byte[]? AudioData { get; init; }
     [JsonIgnore] public Pixels? Pixels { get; init; }
     [JsonIgnore] public AlphaMask? Mask { get; init; }
     [JsonIgnore] public PixelShift[] PixelShifts { get; init; } = [];
@@ -131,6 +133,7 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
 public sealed record Document(string Id, int Width, int Height)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public AnimationTimeline? Timeline { get; init; }
+    public GlobalLighting Lighting { get; init; } = new();
     public double GlobalLightAngle { get; init; } = 225;
     public double PixelsPerInch { get; init; } = 72;
     public string ColorSpace { get; init; } = "sRGB";
@@ -197,6 +200,7 @@ public interface IRasterBackend
     Pixels DecodePng(byte[] data);
     Pixels DecodeImage(byte[] data);
     byte[] ExportImage(Document document, ImageExportFormat format);
+    void ExportTimelineMedia(Document document, Stream output, ImageExportFormat format, bool loop);
     void ExportAnimatedWebP(Document document, Stream output, bool loop = false);
     void ExportPsd(Document document, Stream output, bool flattenLayers = true, bool keepLayersSeparate = true);
     byte[] EncodePng(Pixels pixels, double? pixelsPerInch = null);
