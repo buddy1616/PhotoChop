@@ -89,8 +89,15 @@ public sealed partial class SkiaRenderer
                     var p = world.MapPoint(x + .5f, y + .5f);
                     double rx = p.X - point.X, ry = p.Y - point.Y;
                     double d = (rx * rx + ry * ry) / (radius * radius);
-                    if (d < 1 && canvasBounds.Contains(p) && document.SelectionAmount((int)Math.Floor(p.X), (int)Math.Floor(p.Y)) is > 0 and var coverage)
+                    if (d < 1 && canvasBounds.Contains(p))
                     {
+                        byte coverage = document.Selection is null ? byte.MaxValue :
+                            document.SelectionAmount((int)Math.Floor(p.X), (int)Math.Floor(p.Y));
+                        if (coverage == 0)
+                        {
+                            draft[row * patch.Width + col] = color;
+                            continue;
+                        }
                         double weight = strength * (1 - d) * (1 - d);
                         var from = stroke.Mode switch
                         {
