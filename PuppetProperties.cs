@@ -181,7 +181,7 @@ public partial class MainWindow
         }
         else
         {
-            Label("Rig mode: drag a pivot to reposition it. Pose mode: right-drag to rotate, or left-drag to move.");
+            Label("Right-drag a joint to rotate it in either mode. Left-drag to edit its pivot in Rig or move the joint in Pose.");
             var mode = Choice("Mode", Enum.GetValues<PuppetMode>(), rig.Mode);
             var show = Toggle("Show joints on canvas", rig.ShowRig);
             Save("Apply Mode", () => Run("puppet.options", new PuppetOptions((PuppetMode)mode.SelectedItem, show.IsChecked == true), group.Id));

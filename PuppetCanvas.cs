@@ -47,8 +47,7 @@ public partial class MainWindow
     private bool BeginPuppetDrag(Document doc, Point point, MouseButton button)
     {
         if (interactiveTransform is not null || button is not (MouseButton.Left or MouseButton.Right) ||
-            ActivePuppet(doc, active?.ActiveId) is not { Visible: true, Puppet: { ShowRig: true } rig } group ||
-            (rig.Mode == PuppetMode.Rig && button != MouseButton.Left)) return false;
+            ActivePuppet(doc, active?.ActiveId) is not { Visible: true, Puppet.ShowRig: true } group) return false;
         var handle = canvas.PuppetHandles.Where(item => Editable(doc, item.Id))
             .OrderBy(item => (new Point(item.Point.X, item.Point.Y) - point).LengthSquared)
             .FirstOrDefault(item => (new Point(item.Point.X, item.Point.Y) - point).Length * canvas.Zoom <= 9);
@@ -75,7 +74,7 @@ public partial class MainWindow
         var delta = new PointD(current.X - drag.Start.X, current.Y - drag.Start.Y);
         if (Math.Abs(delta.X) + Math.Abs(delta.Y) < 1e-6) return null;
         var joint = part.Joint;
-        if (drag.Group.Puppet!.Mode == PuppetMode.Rig)
+        if (drag.Button == MouseButton.Left && drag.Group.Puppet!.Mode == PuppetMode.Rig)
         {
             var inverse = joint.Matrix(part.Pivot, part.Attachment).Inverse();
             var pivot = inverse.Map(joint.Position.X + part.Attachment.X + delta.X, joint.Position.Y + part.Attachment.Y + delta.Y);
