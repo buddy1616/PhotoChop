@@ -111,8 +111,25 @@ public partial class MainWindow
             catch (Exception e) when (e is InvalidDataException or FormatException) { errorLabel.Text = e.Message; }
             UpdateCanvas();
         }
+        var previewTimer = new System.Windows.Threading.DispatcherTimer
+        { Interval = TimeSpan.FromMilliseconds(24) };
+        previewTimer.Tick += (_, _) =>
+        {
+            if (rendering) return;
+            previewTimer.Stop();
+            RefreshPreview();
+        };
+        void RequestPreview()
+        {
+            if (extrude && live.IsChecked == true) previewTimer.Start();
+            else
+            {
+                previewTimer.Stop();
+                RefreshPreview();
+            }
+        }
         panel = primary;
-        var color = StyleFields.Swatch(dialog, "Effect color", ink, selected => { ink = selected; RefreshPreview(); });
+        var color = StyleFields.Swatch(dialog, "Effect color", ink, selected => { ink = selected; RequestPreview(); });
         panel.Children.Add(new Label { Content = "Color", Target = color });
         panel.Children.Add(color);
         if (overlay && effect.CmykInk is { } inks)
@@ -141,14 +158,14 @@ public partial class MainWindow
         buttons.Children.Add(apply);
         buttons.Children.Add(new Button { Content = "Cancel", IsCancel = true, Margin = new Thickness(3) });
         footer.Children.Add(buttons);
-        foreach (var field in fields) field.TextChanged += (_, _) => RefreshPreview();
-        if (alignment is not null) alignment.SelectionChanged += (_, _) => RefreshPreview();
-        if (blend is not null) blend.SelectionChanged += (_, _) => RefreshPreview();
-        shared.Click += (_, _) => RefreshPreview();
-        contour.SelectionChanged += (_, _) => RefreshPreview();
-        live.Click += (_, _) => RefreshPreview();
-        dialog.Loaded += (_, _) => RefreshPreview();
-        dialog.Closed += (_, _) => { preview = null; UpdateCanvas(); };
+        foreach (var field in fields) field.TextChanged += (_, _) => RequestPreview();
+        if (alignment is not null) alignment.SelectionChanged += (_, _) => RequestPreview();
+        if (blend is not null) blend.SelectionChanged += (_, _) => RequestPreview();
+        shared.Click += (_, _) => RequestPreview();
+        contour.SelectionChanged += (_, _) => RequestPreview();
+        live.Click += (_, _) => RequestPreview();
+        dialog.Loaded += (_, _) => RequestPreview();
+        dialog.Closed += (_, _) => { previewTimer.Stop(); preview = null; UpdateCanvas(); };
         return dialog.ShowDialog() == true ? result : null;
     }
 }

@@ -85,6 +85,8 @@ public partial class MainWindow
                 }
                 Run("effect.paste", effects, layer.Id);
             })).IsEnabled = Clipboard.ContainsData(EffectsClipboardFormat) && Editable(active!.Engine.Current!, layer.Id);
+            Item(menu, "Remove All Effects", () => Run("effects.removeAll", 0, layer.Id))
+                .IsEnabled = layer.Effects.Length > 0 && Editable(active!.Engine.Current!, layer.Id);
             Item(menu, "Copy Transform", () => Guard(() => Clipboard.SetData(TransformClipboardFormat,
                 JsonSerializer.Serialize(TransformClipboard.Capture(layer, active?.Engine.Current), Format.Json))))
                 .IsEnabled = TransformClipboard.Supports(layer);
