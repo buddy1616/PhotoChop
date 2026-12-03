@@ -355,16 +355,32 @@ public partial class MainWindow
             result = start.Select(p => anchor + x * (Vector.Multiply(p - anchor, x) * sx) +
                 y * (Vector.Multiply(p - anchor, y) * sy)).ToArray();
         }
+        UpdateTransformGeometry(state, result, state.Handle == 9 ? state.StartOrigin + delta : state.Origin);
+        return true;
+    }
+
+    private void UpdateTransformGeometry(TransformInteraction state, Point[] corners, Point origin)
+    {
         try
         {
-            Projective.FromQuad(state.Source, result.Select(p => new PointD(p.X, p.Y)).ToArray());
-            state.Corners = result;
-            if (state.Handle == 9) state.Origin = state.StartOrigin + delta;
+            Projective.FromQuad(state.Source, corners.Select(p => new PointD(p.X, p.Y)).ToArray());
+            state.Corners = corners;
+            state.Origin = origin;
             state.Changed = true;
             ShowTransformBox();
             PreviewTransform(force: false);
         }
         catch (InvalidDataException) { }
+    }
+
+    private bool NudgeFreeTransform(PointD delta)
+    {
+        if (interactiveTransform is not { Kind: SpatialKind.FreeTransform } state) return false;
+        if (state.Start is not null) return true;
+
+        var offset = new Vector(delta.X, delta.Y);
+        var result = state.Corners.Select(corner => corner + offset).ToArray();
+        UpdateTransformGeometry(state, result, state.Origin + offset);
         return true;
     }
 
