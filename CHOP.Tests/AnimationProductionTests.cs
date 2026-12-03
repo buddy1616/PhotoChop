@@ -102,4 +102,37 @@ public sealed class AnimationProductionTests
         Assert.Equal(0, newFrame.Rgba[(30 * newFrame.Width + 40) * 4 + 3]);
         Assert.Contains(newFrame.Rgba, channel => channel == 255);
     }
+    [Fact]
+    public void LegacyNoiseCommandsBecomeOneEffectAndRemovingEffectsIsUndoable()
+    {
+        var engine = new CommandEngine(new SkiaRenderer());
+        engine.Execute(Command.Of("document.create", new NewArgs("doc", 40, 40)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("art", "Artwork", LayerKind.Rectangle)));
+        engine.Execute(Command.Of("effect.add", new Effect("noise", EffectKind.FilmGrain, A: .4, B: 42), "art"));
+        var before = engine.Current!;
+        var noise = Assert.Single(before.Layers[0].Effects);
+        Assert.Equal(EffectKind.Noise, noise.Kind);
+        Assert.Equal(NoiseType.FilmGrain, noise.NoiseType);
+        Assert.Equal(42, noise.B);
+        engine.Execute(Command.Of("effects.removeAll", 0, "art"));
+        Assert.Empty(engine.Current!.Layers[0].Effects);
+        engine.Execute(Command.Of("history.undo", 0));
+        Assert.Same(before, engine.Current);
+    }
+
+    [Fact]
+    public void SparseExtrudeMatchesCompactArtworkWithTheSameOrigin()
+    {
+        var renderer = new SkiaRenderer();
+        var sparse = new byte[100 * 80 * 4];
+        var compact = new byte[5 * 5 * 4];
+        for (int i = 0; i < 25; i++) new byte[] { 64, 50, 100, 255 }.CopyTo(compact, i * 4);
+        for (int y = 0; y < 5; y++) compact.AsSpan(y * 20, 20).CopyTo(sparse.AsSpan(((20 + y) * 100 + 30) * 4));
+        var layer = new Layer("art", "Artwork", LayerKind.Raster)
+        { Pixels = new(100, 80, sparse), Effects = [new("extrude", EffectKind.Extrude, A: 40, B: 12, Ink: "#FF888888")] };
+        var doc = new Document("doc", 100, 80) { Layers = [layer], Color = PixelBuffer.Rgba8 };
+        var tight = layer with { Pixels = new(5, 5, compact), RasterX = 30, RasterY = 20 };
+        Assert.Equal(renderer.Composite(doc).Rgba, renderer.Composite(doc with { Layers = [tight] }).Rgba);
+    }
+
 }

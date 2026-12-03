@@ -867,8 +867,8 @@ public sealed partial class SkiaRenderer : IRasterBackend
         if (effect.Kind == EffectKind.Stroke) return StrokeEffect(frame, effect, silhouette);
         if (effect.Kind == EffectKind.DropShadow) return ShadowEffect(frame, effect);
         if (effect.Kind == EffectKind.Extrude) return ExtrudeEffect(frame, effect);
-        if (effect.Kind is EffectKind.MonochromeNoise or EffectKind.ColorNoise or EffectKind.FilmGrain)
-            return NoiseEffect(frame, effect);
+        if (effect.Kind == EffectKind.Noise || Effect.IsLegacyNoise(effect.Kind))
+            return NoiseEffect(frame, effect.NormalizeNoise());
         if (effect.Kind == EffectKind.BitCrush)
         {
             int block = Math.Max(1, (int)Math.Round(effect.A));

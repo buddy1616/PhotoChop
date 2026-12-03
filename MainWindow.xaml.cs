@@ -587,10 +587,7 @@ public partial class MainWindow : Window
         Item(select, "Deselect", () => Run<Area?>("document.selection", null), "Ctrl+D");
 
         var filter = Menu("Filter");
-        var noise = new MenuItem { Header = "Noise" };
-        filter.Items.Add(noise);
-        foreach (var kind in new[] { EffectKind.MonochromeNoise, EffectKind.ColorNoise, EffectKind.FilmGrain })
-            Item(noise, EffectName(kind) + "…", () => AddEffect(kind));
+        Item(filter, "Noise…", () => AddEffect(EffectKind.Noise));
         Item(filter, "Bit Crush…", BitCrush);
         Item(filter, EffectName(EffectKind.Grayscale), () => AddEffect(EffectKind.Grayscale));
         var blur = new MenuItem { Header = "Blur" };

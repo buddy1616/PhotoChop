@@ -417,6 +417,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "puppet.variant" => "Switch Puppet Artwork",
         "puppet.addVariant" => "Add Puppet Artwork",
         "puppet.options" => "Set Puppet Mode",
+        "effects.removeAll" => "Remove All Effects",
         "effect.paste" => "Paste Layer Effects",
         "layer.pasteTransform" => "Paste Transform",
         "layer.pasteMirroredTransform" => "Paste Mirrored Transform",
@@ -613,6 +614,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         EffectKind.PathFill => "Fill",
         EffectKind.DropShadow => "Drop Shadow",
         EffectKind.BitCrush => "Bit Crush",
+        EffectKind.Noise => "Noise",
         EffectKind.MonochromeNoise => "Monochromatic Noise",
         EffectKind.ColorNoise => "Color Noise",
         EffectKind.FilmGrain => "Film Grain",
@@ -1939,7 +1941,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var incoming = command.Read<Effect[]>();
                 var target = Wanted();
                 EnsureEditable(layers, target.Id);
-                var compatible = incoming.Where(effect => SupportsEffect(target, effect.Kind)).ToArray();
+                var compatible = incoming.Select(effect => effect.NormalizeNoise()).Where(effect => SupportsEffect(target, effect.Kind)).ToArray();
                 if (compatible.Length == 0) return doc;
                 var used = target.Effects.Select(effect => effect.Id).ToHashSet(StringComparer.Ordinal);
                 int index = 0;
@@ -1958,19 +1960,21 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return Edit(layer => layer with { Effects = [.. layer.Effects, .. pastedEffects] });
             }
             case "effect.add":
-                var effect = command.Read<Effect>();
+                var effect = command.Read<Effect>().NormalizeNoise();
                 CheckEffect(effect);
                 if (!SupportsEffect(Wanted(), effect.Kind))
                     throw new InvalidDataException("This effect is incompatible with the target layer.");
                 return UpdateLightForEffect(Edit(layer => layer.Effects.Any(item => item.Id == effect.Id)
                     ? throw new InvalidDataException("Effect ID already exists.") : layer with { Effects = [.. layer.Effects, effect] }), effect);
             case "effect.update":
-                var update = command.Read<Effect>();
+                var update = command.Read<Effect>().NormalizeNoise();
                 CheckEffect(update);
                 if (!SupportsEffect(Wanted(), update.Kind))
                     throw new InvalidDataException("This effect is incompatible with the target layer.");
                 return UpdateLightForEffect(Edit(layer => layer with { Effects = UpdateEffects(layer.Effects, update.Id, list =>
                     list[list.FindIndex(item => item.Id == update.Id)] = update) }), update);
+            case "effects.removeAll":
+                return Edit(layer => layer with { Effects = [] });
             case "effect.remove":
                 var id = command.Read<string>();
                 return Edit(layer => layer with { Effects = UpdateEffects(layer.Effects, id, list =>
@@ -2428,6 +2432,9 @@ public sealed class CommandEngine(IRasterBackend backend)
             case EffectKind.GaussianBlur: Range(effect.A, 0, 100); break;
             case EffectKind.MotionBlur: Range(effect.A, 0, 200); Range(effect.B, -180, 180); break;
             case EffectKind.BitCrush: Range(effect.A, 1, 512); break;
+            case EffectKind.Noise:
+                if (!Enum.IsDefined(effect.NoiseType)) throw new InvalidDataException("Unknown noise type.");
+                goto case EffectKind.MonochromeNoise;
             case EffectKind.MonochromeNoise:
             case EffectKind.ColorNoise:
             case EffectKind.FilmGrain:

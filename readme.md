@@ -130,7 +130,7 @@ Puppet Properties offers **Live preview** for local transforms. Interactive tran
 - **Layer → New → Audio** embeds MP3 and WAV assets in the document. Audio layers have no visual output. Waveforms, timeline audio playback, and audio triggers are future work.
 - Alt-drag a puppet limb or joint to pose its chain with inverse kinematics. Puppet Properties offers **Edit Mesh on Canvas** for raster artwork. Drag the nine handles to deform the artwork and press Esc to exit. Mesh deformation is keyframeable. Physics simulation is not included.
 - The **Lighting** tab beside Navigation and Info shows the global gradient. Move the sun with the Move tool to preview angle and altitude changes or position a point light. Point lighting evaluates the light direction at each layer's center. Both settings use CPU rendering when the GPU cannot represent the custom lighting.
-- The Effects list includes Extrude alongside Monochromatic Noise, Color Noise, and Film Grain. Noise is also accessible from **Filter → Noise**.
+- The Effects list includes Extrude and Noise. Choose Monochromatic, Color, or Film Grain in the Noise settings. Noise is also accessible from **Filter → Noise**.
 
 ## Interactive Move and Transform
 

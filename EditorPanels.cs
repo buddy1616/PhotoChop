@@ -569,26 +569,29 @@ public partial class MainWindow
     {
         if (effectEditor is not { } panel) return;
         panel.Children.Clear();
-        AddChopProperties(layer, panel);
-        if (layer.Layout is not null) panel.Children.Add(Button("Layout Properties…", () => EditLayout(layer)));
-        if (layer.Kind == LayerKind.Fill)
-            panel.Children.Add(Button("Fill color…", () =>
-            {
-                if (ColorPickerDialog.Show(effectDialog ?? EditorOwner, "Fill layer color", layer.Color) is { } color)
-                    Run("layer.fill", color, layer.Id);
-            }));
-        var transformRow = new WrapPanel();
-        transformRow.Children.Add(Button("Transform…", EditTransform, "Edit the layer’s combined transform"));
-        transformRow.Children.Add(Button("Reset Transform", () =>
+        if (layer.Puppet is null && layer.PuppetPart is null)
         {
-            if (Confirm("Reset the layer transform to its defaults?")) RunLayer("layer.resetTransform", 0);
-        }));
-        if (layer.Kind is not (LayerKind.Effect or LayerKind.Fill)) panel.Children.Add(transformRow);
+            AddChopProperties(layer, panel);
+            if (layer.Layout is not null) panel.Children.Add(Button("Layout Properties…", () => EditLayout(layer)));
+            if (layer.Kind == LayerKind.Fill)
+                panel.Children.Add(Button("Fill color…", () =>
+                {
+                    if (ColorPickerDialog.Show(effectDialog ?? EditorOwner, "Fill layer color", layer.Color) is { } color)
+                        Run("layer.fill", color, layer.Id);
+                }));
+            var transformRow = new WrapPanel();
+            transformRow.Children.Add(Button("Transform…", EditTransform, "Edit the layer’s combined transform"));
+            transformRow.Children.Add(Button("Reset Transform", () =>
+            {
+                if (Confirm("Reset the layer transform to its defaults?")) RunLayer("layer.resetTransform", 0);
+            }));
+            if (layer.Kind is not (LayerKind.Effect or LayerKind.Fill)) panel.Children.Add(transformRow);
+        }
         panel.Children.Add(new TextBlock { Text = "Effects", FontWeight = FontWeights.SemiBold, Margin = new Thickness(2, 8, 2, 4) });
         var effectKinds = new ComboBox
         {
             ItemsSource = Enum.GetValues<EffectKind>()
-                .Where(kind => CommandEngine.SupportsEffect(layer, kind) && kind != EffectKind.BlendMode && (kind != EffectKind.PathFill || layer.Kind == LayerKind.Path) &&
+                .Where(kind => CommandEngine.SupportsEffect(layer, kind) && kind != EffectKind.BlendMode && !Chop.Core.Effect.IsLegacyNoise(kind) && (kind != EffectKind.PathFill || layer.Kind == LayerKind.Path) &&
                     (kind != EffectKind.Transform || layer.Kind is not (LayerKind.Effect or LayerKind.Fill)))
                 .Select(kind => new { Kind = kind, Name = EffectName(kind) })
                 .OrderBy(effect => effect.Name, StringComparer.CurrentCultureIgnoreCase).ToArray(),
@@ -721,7 +724,7 @@ public partial class MainWindow
         if (ActiveLayer() is null) return;
         var effect = new Effect(Format.Id(), kind,
             A: kind switch { EffectKind.GaussianBlur => 2, EffectKind.MotionBlur => 12, EffectKind.BitCrush => 8,
-                EffectKind.MonochromeNoise or EffectKind.ColorNoise or EffectKind.FilmGrain => .2,
+                EffectKind.Noise => .2,
                 EffectKind.Burn or EffectKind.Dodge => .35, EffectKind.Opacity => 1, EffectKind.Stroke => 2, EffectKind.DropShadow or EffectKind.InnerShadow or EffectKind.BevelEmboss => 135, _ => 0 },
             B: kind == EffectKind.Extrude ? 16 : kind == EffectKind.BevelEmboss ? 30 : kind is EffectKind.DropShadow or EffectKind.InnerShadow ? 5 : 0, Spatial: kind == EffectKind.Transform ? new() : null,
             Ink: kind is EffectKind.Stroke or EffectKind.PathFill or EffectKind.ColorOverlay or EffectKind.Extrude ? foreground : "#FF000000", Size: kind is EffectKind.DropShadow or EffectKind.InnerShadow or EffectKind.BevelEmboss or EffectKind.Glow ? 4 : 0,
@@ -735,6 +738,8 @@ public partial class MainWindow
 
     private Effect? EffectForm(Effect effect)
     {
+        effect = effect.NormalizeNoise();
+        if (effect.Kind == EffectKind.Noise) return EditNoiseEffect(effect);
         if (effect.Kind == EffectKind.Grayscale) return effect;
         if (effect.Kind is EffectKind.Glow or EffectKind.InnerShadow or EffectKind.BevelEmboss or
             EffectKind.GradientOverlay or EffectKind.PatternOverlay) return EditAdvancedStyle(effect);
@@ -773,7 +778,6 @@ public partial class MainWindow
             EffectKind.BrightnessContrast => [("Brightness (-1 to 1)", effect.A.ToString()), ("Contrast (-1 to 1)", effect.B.ToString())],
             EffectKind.HueSaturation => [("Hue (-180° to 180°)", effect.A.ToString()), ("Saturation adjustment (-1 to 1)", effect.B.ToString())],
             EffectKind.BitCrush => [("Pixel size", effect.A.ToString())],
-            EffectKind.MonochromeNoise or EffectKind.ColorNoise or EffectKind.FilmGrain => [("Amount (0 to 1)", effect.A.ToString()), ("Seed", effect.B.ToString())],
             EffectKind.Burn or EffectKind.Dodge => [("Strength (0 to 1)", effect.A.ToString())],
             EffectKind.Opacity => [("Opacity multiplier (0 to 1)", effect.A.ToString())],
             EffectKind.MotionBlur => [("Distance (px)", effect.A.ToString()), ("Angle (degrees)", effect.B.ToString())],
@@ -784,7 +788,6 @@ public partial class MainWindow
             EffectKind.BrightnessContrast => [(-1, 1), (-1, 1)],
             EffectKind.HueSaturation => [(-180, 180), (-1, 1)],
             EffectKind.BitCrush => [(1, 512)],
-            EffectKind.MonochromeNoise or EffectKind.ColorNoise or EffectKind.FilmGrain => [(0, 1), (0, int.MaxValue)],
             EffectKind.Opacity or EffectKind.Burn or EffectKind.Dodge => [(0, 1)],
             EffectKind.MotionBlur => [(0, 200), (-180, 180)],
             _ => [(0, 100)]

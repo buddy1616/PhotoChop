@@ -342,7 +342,7 @@ public static class ProjectFile
                 audioStream.ReadExactly(audioData);
                 if (AudioLayer.Identify(audioData) != layer.AudioFormat) throw new InvalidDataException("Invalid embedded audio format.");
             }
-            var restored = layer with { AudioData = audioData, Pixels = pixels, Mask = mask, PixelShifts = shifts, SourceChannels = source,
+            var restored = layer with { Effects = layer.Effects.Select(effect => effect.NormalizeNoise()).ToArray(), AudioData = audioData, Pixels = pixels, Mask = mask, PixelShifts = shifts, SourceChannels = source,
                 Children = layer.Children.Select(Restore).ToArray() };
             return restored.Puppet is not null ? PuppetRig.Synchronize(restored) : restored;
         }

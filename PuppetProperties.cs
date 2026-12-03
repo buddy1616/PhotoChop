@@ -224,6 +224,14 @@ public partial class MainWindow
         }
         fields.Children.Add(GroupPassThrough(selected));
         fields.Children.Add(Button("Close", dialog.Close));
-        dialog.ShowDialog();
+        var effects = new StackPanel();
+        fields.Children.Insert(0, new Expander { Header = "Layer Effects", Content = effects, Margin = new Thickness(0, 8, 0, 0) });
+        var previousEditor = effectEditor;
+        var previousDialog = effectDialog;
+        effectEditor = effects;
+        effectDialog = dialog;
+        PopulateEffects(selected);
+        try { dialog.ShowDialog(); }
+        finally { effectEditor = previousEditor; effectDialog = previousDialog; }
     }
 }
