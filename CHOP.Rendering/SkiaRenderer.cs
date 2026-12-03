@@ -12,9 +12,12 @@ public sealed partial class SkiaRenderer : IRasterBackend
 {
     private sealed record Frame(Pixels Pixels, int X = 0, int Y = 0);
     private sealed record Evaluation(Frame Frame, Effect Effect, Evaluation? Input, int X, int Y);
+    private const long EffectCacheBudget = 64 * 1024 * 1024;
+
     private sealed class Evaluations
     {
         public readonly List<Evaluation> Nodes = [];
+        public Evaluation? IsolatedGlow;
     }
 
     private static readonly Lazy<SKRuntimeEffect> addBlend = new(() =>
@@ -305,8 +308,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 using var glowPaint = new SKPaint { Color = SKColors.White.WithAlpha(Byte(opacity)), BlendMode = ToSkiaBlend(glow.Mode) };
                 if (precision is not null) glowPaint.ColorF = new SKColorF(1, 1, 1, (float)opacity);
                 if (glowBlender is not null) glowPaint.Blender = glowBlender;
-                using var timing = Diagnostics?.Measure("Effect Glow (CPU)");
-                drawLeaf(canvas, OuterGlowFrame(frame, glow), glowPaint);
+                drawLeaf(canvas, EvaluateIsolatedGlow(frame, glow), glowPaint);
             }
             drawLeaf(canvas, frame, paint);
         }
@@ -818,16 +820,18 @@ public sealed partial class SkiaRenderer : IRasterBackend
                     strokeSilhouette = ApplyEffect(geometry, effect);
                 input = node;
             }
-            const long budget = 64 * 1024 * 1024;
-            if (cache.Nodes.Sum(node => node.Frame.Pixels.StorageBytes) > budget)
+            if (cache.Nodes.Sum(node => node.Frame.Pixels.StorageBytes) > EffectCacheBudget)
             {
                 cache.Nodes.Clear();
                 long size = 0;
                 for (var node = input; node is not null; node = node.Input) size += node.Frame.Pixels.StorageBytes;
-                if (size <= budget)
+                if (size <= EffectCacheBudget)
                     for (var node = input; node is not null; node = node.Input) cache.Nodes.Add(node);
                 Diagnostics?.Count("Rendered effect cache trim");
             }
+            if (cache.IsolatedGlow is { } glow &&
+                cache.Nodes.Sum(node => node.Frame.Pixels.StorageBytes) + glow.Frame.Pixels.StorageBytes > EffectCacheBudget)
+                cache.IsolatedGlow = null;
             return input?.Frame ?? new Frame(source, x, y);
         }
     }

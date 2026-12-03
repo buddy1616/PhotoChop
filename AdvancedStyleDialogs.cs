@@ -293,7 +293,12 @@ public partial class MainWindow
         shared.Click += (_, _) => refreshPreview();
         live.Click += (_, _) => refreshPreview();
         dialog.Loaded += (_, _) => refreshPreview();
-        dialog.Closed += (_, _) => { preview = null; UpdateCanvas(); };
+        dialog.Closed += (_, _) =>
+        {
+            bool restore = result is null && preview is not null;
+            preview = null;
+            if (restore) UpdateCanvas();
+        };
         var actions = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
         var apply = Button("Apply", () =>
         {

@@ -165,7 +165,13 @@ public partial class MainWindow
         contour.SelectionChanged += (_, _) => RequestPreview();
         live.Click += (_, _) => RequestPreview();
         dialog.Loaded += (_, _) => RequestPreview();
-        dialog.Closed += (_, _) => { previewTimer.Stop(); preview = null; UpdateCanvas(); };
+        dialog.Closed += (_, _) =>
+        {
+            previewTimer.Stop();
+            bool restore = result is null && preview is not null;
+            preview = null;
+            if (restore) UpdateCanvas();
+        };
         return dialog.ShowDialog() == true ? result : null;
     }
 }

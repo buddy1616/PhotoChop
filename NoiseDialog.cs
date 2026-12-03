@@ -42,7 +42,12 @@ public partial class MainWindow
         seed.TextChanged += (_, _) => Preview();
         live.Click += (_, _) => Preview();
         dialog.Loaded += (_, _) => Preview();
-        dialog.Closed += (_, _) => { preview = null; UpdateCanvas(); };
+        dialog.Closed += (_, _) =>
+        {
+            bool restore = result is null && preview is not null;
+            preview = null;
+            if (restore) UpdateCanvas();
+        };
         var buttons = new WrapPanel();
         var apply = Button("Apply", () => Guard(() =>
         {

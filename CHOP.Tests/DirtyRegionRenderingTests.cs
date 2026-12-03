@@ -49,6 +49,40 @@ public sealed class DirtyRegionRenderingTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void SelectionInversionUsesDirtyBounds(bool mask)
+    {
+        var renderer = new SkiaRenderer();
+        var layer = new Layer("art", "Art", LayerKind.Raster)
+        {
+            Pixels = new(24, 24, Enumerable.Range(0, 24 * 24).SelectMany(_ => new byte[] { 50, 80, 90, 255 }).ToArray()),
+            RasterX = 4, RasterY = 2,
+            Mask = mask ? new AlphaMask(24, 24, Enumerable.Repeat((byte)255, 24 * 24).ToArray(), 4, 2) : null
+        };
+        var prior = new Document("test", 32, 32) { Layers = [layer], Selection = new Area(8, 9, 3, 4) };
+        var target = prior.ReplaceLayer(layer.Id, mask ? layer with { Mask = renderer.InvertMask(prior, layer) } :
+            renderer.InvertPixels(prior, layer));
+        var before = renderer.Composite(prior);
+        Assert.Equal(renderer.Composite(target).Rgba, renderer.TryCompositeDirtyStroke(prior, target, before)?.Rgba);
+        Assert.Null(renderer.TryCompositeDirtyStroke(prior, target with { GlobalLightAngle = 90 }, before));
+    }
+
+    [Fact]
+    public void CompositeIdentityIgnoresMetadataButDetectsChildContentChanges()
+    {
+        var art = new Layer("art", "Art", LayerKind.Fill) { Color = "#FF012345" };
+        var group = new Layer("group", "Group", LayerKind.Group) { Children = [art] };
+        var prior = new Document("test", 32, 32) { Layers = [group] };
+        var renamed = prior with { Layers = [group with { InitiallyCollapsed = true, Children = [art with { Name = "A", Locked = true }] }] };
+        Assert.True(SkiaRenderer.SameComposite(renamed, prior));
+        Assert.True(SkiaRenderer.SameComposite(prior with { Selection = new Area(1, 2, 3, 4) }, prior));
+        Assert.False(SkiaRenderer.SameComposite(prior.ReplaceLayer(art.Id, art with { Visible = false }), prior));
+        Assert.False(SkiaRenderer.SameComposite(prior.ReplaceLayer(art.Id, art with { Color = "#FFFF0000" }), prior));
+        Assert.False(SkiaRenderer.SameComposite(prior with { GlobalLightAngle = 90 }, prior));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void MaskBrushMatchesRgbCoverageWithoutExpandingEntireMask(bool erase)
     {
         var renderer = new SkiaRenderer();

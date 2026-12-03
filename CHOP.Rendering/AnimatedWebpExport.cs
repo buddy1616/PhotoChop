@@ -35,16 +35,16 @@ public sealed partial class SkiaRenderer
 
         bool hasAlpha = false;
         long lastTimestamp = 0;
-        Layer[]? previousLayers = null;
+        Document? previousFrame = null;
         byte[]? frameChunk = null;
         for (int index = 0; index < frameCount; index++)
         {
             var frame = AnimationTimeline.AtFrame(document, index);
-            if (frameChunk is null || !ReferenceEquals(previousLayers, frame.Layers))
+            if (frameChunk is null || previousFrame is null || !SameComposite(frame, previousFrame))
             {
                 frameChunk = EncodeWebPFrame(Composite(frame), index + 1);
                 hasAlpha |= (frameChunk[12] & 0x10) != 0; // VP8L alpha-used bit.
-                previousLayers = frame.Layers;
+                previousFrame = frame;
             }
 
             long timestamp = (long)Math.Round((index + 1) * 1000d / settings.FramesPerSecond, MidpointRounding.AwayFromZero);

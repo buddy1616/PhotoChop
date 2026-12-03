@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using Chop.Core;
+using Chop.Rendering;
 
 namespace PhotoChop;
 
@@ -44,12 +45,12 @@ public partial class MainWindow
         if (active is not { } session || session.Engine.Current is not { } document) return;
         Guard(() =>
         {
-            var pixels = ReferenceEquals(document, session.Rendered) && session.Composite is { } cached ? cached : renderer.Composite(document);
-            ShowColorRange(session, pixels);
+            var pixels = session.Rendered is { } rendered && SkiaRenderer.SameComposite(document, rendered) && session.Composite is { } cached ? cached : renderer.Composite(document);
+            ShowColorRange(session, document, pixels);
         });
     }
 
-    private void ShowColorRange(Session session, Pixels pixels)
+    private void ShowColorRange(Session session, Document sampledDocument, Pixels pixels)
     {
         var dialog = new Window { Owner = EditorOwner, Title = "Color Range", Topmost = true, Width = 330, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
@@ -122,7 +123,12 @@ public partial class MainWindow
             Guard(() =>
             {
                 var current = session.Engine.Current!;
-                pixels = ReferenceEquals(current, session.Rendered) && session.Composite is { } cached ? cached : renderer.Composite(current);
+                if (!SkiaRenderer.SameComposite(current, sampledDocument))
+                {
+                    pixels = session.Rendered is { } rendered && SkiaRenderer.SameComposite(current, rendered) &&
+                        session.Composite is { } cached ? cached : renderer.Composite(current);
+                    sampledDocument = current;
+                }
                 int x = (int)Math.Floor(point.X), y = (int)Math.Floor(point.Y);
                 if (x < 0 || y < 0 || x >= pixels.Width || y >= pixels.Height) return;
                 int i = (y * pixels.Width + x) * 4;

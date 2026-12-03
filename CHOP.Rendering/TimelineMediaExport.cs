@@ -71,17 +71,24 @@ public sealed partial class SkiaRenderer
         {
             using (var input = encoder.StandardInput.BaseStream)
             {
+                Document? previousFrame = null;
+                byte[]? rgba = null;
                 for (int index = 0; index < count; index++)
                 {
-                    var frame = Composite(still ? document : AnimationTimeline.AtFrame(document, index));
-                    if (video)
-                        for (int i = 0; i < frame.Rgba.Length; i += 4)
-                        {
-                            int alpha = frame.Rgba[i + 3];
-                            for (int channel = 0; channel < 3; channel++)
-                                frame.Rgba[i + channel] = (byte)((frame.Rgba[i + channel] * alpha + 127) / 255);
-                        }
-                    input.Write(frame.Rgba);
+                    var frame = still ? document : AnimationTimeline.AtFrame(document, index);
+                    if (rgba is null || previousFrame is null || !SameComposite(frame, previousFrame))
+                    {
+                        rgba = Composite(frame).Rgba;
+                        previousFrame = frame;
+                        if (video)
+                            for (int i = 0; i < rgba.Length; i += 4)
+                            {
+                                int alpha = rgba[i + 3];
+                                for (int channel = 0; channel < 3; channel++)
+                                    rgba[i + channel] = (byte)((rgba[i + channel] * alpha + 127) / 255);
+                            }
+                    }
+                    input.Write(rgba);
                 }
             }
             copy.GetAwaiter().GetResult();

@@ -98,12 +98,12 @@ public partial class MainWindow
             channelList.SelectedItem = channelList.Items.OfType<ChannelRow>().FirstOrDefault(row => row.Key == "plane:" + info.Id);
     }
 
-    private Pixels RenderChannel(Document document, ChannelRow? row, Layer? selectedLayer)
+    private Pixels RenderChannel(Document document, ChannelRow? row, Layer? selectedLayer, Pixels? cachedComposite)
     {
         if (row?.Plane is { } plane) return SkiaRenderer.ViewChannel(document, plane);
         if (row?.SourceIndex is { } index && selectedLayer?.SourceChannels is { } source)
             return renderer.ViewLayerChannel(document, selectedLayer, source, index);
-        var composite = renderer.Composite(document);
+        var composite = cachedComposite ?? renderer.Composite(document);
         return row?.Component is { } component ? SkiaRenderer.ViewComponent(composite, component) : composite;
     }
 

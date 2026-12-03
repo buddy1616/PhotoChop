@@ -1163,12 +1163,6 @@ public partial class MainWindow : Window
         Say();
     }
 
-    private static bool SameComposite(Document target, Document prior) =>
-        ReferenceEquals(target.Layers, prior.Layers) && target.Floating == prior.Floating &&
-        target.Lighting == prior.Lighting && target.GlobalLightAngle == prior.GlobalLightAngle &&
-        target.Width == prior.Width && target.Height == prior.Height && target.Color == prior.Color &&
-        ReferenceEquals(target.IccProfile, prior.IccProfile);
-
     private async void UpdateCanvas()
     {
         renderVersion++;
@@ -1180,7 +1174,7 @@ public partial class MainWindow : Window
             canvas.InvalidateVisual();
             return;
         }
-        if (active.TonalDocument is { } toned && !SameComposite(doc, toned))
+        if (active.TonalDocument is { } toned && !SkiaRenderer.SameComposite(doc, toned))
         {
             active.TonalDocument = null;
             active.CommittedTonalFrame = null;
@@ -1217,12 +1211,7 @@ public partial class MainWindow : Window
         rendering = true;
         bool modalRender = timelinePlaying is null && !seekingTimeline && active.TimelineTween is null &&
             !puppetPropertiesPreviewOpen && !LiveComboNavigation.IsNavigating && active.CommittedTonalFrame is null && canvas.PendingBrush.Count == 0 && canvas.MovingText is null && canvas.FloatingMoveImage is null && !active.KeepTextFrame && !active.KeepMoveFrame && gesture is null && preview is null && editingText is null && paintGesture is null && effectDialog is not { IsVisible: true };
-        blockRenderInput = modalRender;
-        if (modalRender)
-        {
-            StartWaiting();
-            RenderStatus.Visibility = Visibility.Visible;
-        }
+        bool waiting = false;
         try
         {
             while (active is { } session && session.Engine.Current is { } snapshot)
@@ -1246,8 +1235,17 @@ public partial class MainWindow : Window
                 var vectorLayer = session.VectorMaskOnly && session.VectorMaskTarget is { } vectorId
                     ? target.AllLayers().FirstOrDefault(layer => layer.Id == vectorId && layer.VectorMask is not null) : null;
                 bool cached = !isPreview && maskLayer is null && vectorLayer is null && channel is null && session.Rendered is { } prior &&
-                    SameComposite(target, prior) && (session.Frame is not null ||
+                    SkiaRenderer.SameComposite(target, prior) && (session.Frame is not null ||
                         ReferenceEquals(session.SharedFrameDocument, prior) && StrokeTone(tool) == TonalStroke.None);
+                if (!cached && modalRender && !waiting)
+                {
+                    waiting = blockRenderInput = true;
+                    StartWaiting();
+                    RenderStatus.Visibility = Visibility.Visible;
+                }
+                var cpuComposite = paintCommand is null && shift is null && channel?.Component is not null &&
+                    session.RenderBackend?.StartsWith("CPU", StringComparison.Ordinal) == true &&
+                    session.Rendered is { } source && SkiaRenderer.SameComposite(target, source) ? session.Composite : null;
                 var diagnostics = renderer.Diagnostics;
                 long requestedAt = diagnostics is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
                 diagnostics?.Count(cached ? "Document frame cache hit" : "Document frame cache miss");
@@ -1292,7 +1290,7 @@ public partial class MainWindow : Window
                         session.Rendered is { } rendered && session.Composite is { } oldFrame
                         ? renderer.TryCompositeDirtyStroke(rendered, target, oldFrame) : null;
                     var pixels = accelerated ?? dirty ?? (vectorLayer is not null ? renderer.VectorMaskView(target, vectorLayer) :
-                        maskLayer is not null ? renderer.MaskView(target, maskLayer) : RenderChannel(target, channel, selectedLayer));
+                        maskLayer is not null ? renderer.MaskView(target, maskLayer) : RenderChannel(target, channel, selectedLayer, cpuComposite));
                     using var conversion = diagnostics?.Measure("Viewport bitmap conversion (CPU)");
                     return new ViewportRender(pixels, EditorCanvas.Bitmap(pixels), dirty is null ? backend : "CPU · dirty region");
                 });
@@ -1406,7 +1404,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            if (modalRender) StopWaiting();
+            if (waiting) StopWaiting();
             blockRenderInput = false;
             rendering = false;
             RenderStatus.Visibility = Visibility.Collapsed;

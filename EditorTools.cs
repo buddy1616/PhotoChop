@@ -741,7 +741,7 @@ public partial class MainWindow
         var tone = StrokeTone(tool);
         if (tone != TonalStroke.None && active is { ChannelView: null or "composite", MaskOnly: null, VectorMaskOnly: false } session &&
             session.Engine.Current is { } document &&
-            (session.CommittedTonalFrame ?? (session.Rendered is { } rendered && SameComposite(document, rendered)
+            (session.CommittedTonalFrame ?? (session.Rendered is { } rendered && SkiaRenderer.SameComposite(document, rendered)
                 ? session.Frame : null)) is { } frame &&
             ActiveLayer() is { } layer && renderer.ResolveRaster(layer) is { } raster &&
             SkiaRenderer.WorldMatrix(document.Layers, id, SKMatrix.Identity) is { } world && world.TryInvert(out var inverse))
