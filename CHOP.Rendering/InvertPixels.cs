@@ -48,7 +48,11 @@ public sealed partial class SkiaRenderer
                 changed = true;
             }
         }
-        return changed ? layer with { Pixels = output.Finish(), RasterX = raster.X, RasterY = raster.Y, PixelShifts = [] } : layer;
+        if (!changed) return layer;
+        var pixels = output.Finish();
+        if (ReferenceEquals(layer.Pixels, source) && layer.PixelShifts.Length == 0)
+            strokeDirtyAreas.Add(pixels, new(new(source), new(bounds.Left, bounds.Top, bounds.Width, bounds.Height)));
+        return layer with { Pixels = pixels, RasterX = raster.X, RasterY = raster.Y, PixelShifts = [] };
     }
 
     public AlphaMask InvertMask(Document document, Layer layer)
@@ -75,7 +79,13 @@ public sealed partial class SkiaRenderer
             byte amount = SelectionAt(document, world, sx, sy);
             samples[y * bounds.Width + x] = (byte)Math.Round(original + (255 - 2 * original) * amount / 255d);
         }
-        return new(bounds.Width, bounds.Height, samples, bounds.X, bounds.Y, mask.Outside);
+        var result = new AlphaMask(bounds.Width, bounds.Height, samples, bounds.X, bounds.Y, mask.Outside);
+        if (bounds.X == mask.X && bounds.Y == mask.Y && bounds.Width == mask.Width && bounds.Height == mask.Height)
+        {
+            var selectedBounds = EnclosingPixels(inverse.MapRect(SKRect.Create(selection.X, selection.Y, selection.Width, selection.Height)));
+            maskDirtyAreas.Add(result, new(new(mask), selectedBounds with { X = selectedBounds.X - mask.X, Y = selectedBounds.Y - mask.Y }));
+        }
+        return result;
     }
 
     private static byte SelectionAt(Document document, SKMatrix world, int x, int y)

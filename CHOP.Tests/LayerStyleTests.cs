@@ -258,6 +258,24 @@ public sealed class LayerStyleTests
     }
 
     [Fact]
+    public void OuterGlowReusesCoverageAcrossUnrelatedLayerChanges()
+    {
+        var renderer = new SkiaRenderer { Diagnostics = new() };
+        var art = new Layer("art", "Art", LayerKind.Raster)
+        {
+            Pixels = new(12, 12, Enumerable.Repeat((byte)255, 12 * 12 * 4).ToArray()),
+            RasterX = 6, RasterY = 6,
+            Effects = [new("glow", EffectKind.Glow, Size: 5, Ink: "#FF603000", Mode: Blend.Multiply)]
+        };
+        var background = new Layer("background", "Background", LayerKind.Fill) { Color = "#FF808080" };
+        var document = new Document("test", 24, 24) { Layers = [background, art] };
+        _ = renderer.Composite(document);
+        var changed = document.ReplaceLayer(background.Id, background with { Color = "#FFBFBFBF" });
+        Assert.Equal(new SkiaRenderer().Composite(changed).Rgba, renderer.Composite(changed).Rgba);
+        Assert.Equal(1, renderer.Diagnostics.Snapshot().Metrics.Single(metric => metric.Name == "Isolated outer glow cache hit").Count);
+    }
+
+    [Fact]
     public void ImportedCmykColorOverlayKeepsDarkTextureFromClippingToOneHue()
     {
         var renderer = new SkiaRenderer();

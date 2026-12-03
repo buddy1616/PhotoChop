@@ -4,6 +4,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Chop.Core;
+using Chop.Rendering;
 
 namespace PhotoChop;
 
@@ -26,7 +27,7 @@ public partial class MainWindow
             FillSamplingCanvas surface;
             try
             {
-                var source = session.Rendered is { } rendered && SameComposite(document, rendered) ? session.Composite : null;
+                var source = session.Rendered is { } rendered && SkiaRenderer.SameComposite(document, rendered) ? session.Composite : null;
                 var thumbnail = await Task.Run(() => FillSamplingCanvas.Thumbnail(source ?? renderer.Composite(document)));
                 if (!ReferenceEquals(active, session) || !ReferenceEquals(document, session.Engine.Current)) return;
                 surface = new FillSamplingCanvas(document, thumbnail);

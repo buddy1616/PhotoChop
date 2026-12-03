@@ -33,7 +33,8 @@ public sealed partial class SkiaRenderer
     private Area? FindDirtyBrushBounds(Document prior, Document target, bool allowAffine = false)
     {
         if (prior.Lighting.Kind == GlobalLightKind.Point || target.Lighting.Kind == GlobalLightKind.Point ||
-            prior.Lighting.Altitude != 45 || target.Lighting.Altitude != 45 || prior.Width != target.Width || prior.Height != target.Height ||
+            prior.Lighting.Altitude != 45 || target.Lighting.Altitude != 45 ||
+            prior.Lighting != target.Lighting || prior.GlobalLightAngle != target.GlobalLightAngle || prior.Width != target.Width || prior.Height != target.Height ||
             prior.Color != target.Color || target.Color.Mode != ChannelColorMode.Rgb ||
             prior.IccProfile is not null || target.IccProfile is not null ||
             prior.Floating is not null || target.Floating is not null || prior.Layers.Length != target.Layers.Length)

@@ -7,6 +7,25 @@ public sealed partial class SkiaRenderer
     // Increased attenuation approximates how the converted CMYK shadow inks darken the artwork.
     private static double DarkenInkCoverage(double alpha) => 1 - Math.Pow(1 - Math.Clamp(alpha, 0, 1), 1.25);
 
+    private Frame EvaluateIsolatedGlow(Frame frame, Effect effect)
+    {
+        var cache = evaluations.GetOrCreateValue(frame.Pixels);
+        lock (cache)
+        {
+            if (cache.IsolatedGlow is { } cached && cached.Effect == effect && cached.X == frame.X && cached.Y == frame.Y)
+            {
+                Diagnostics?.Count("Isolated outer glow cache hit");
+                return cached.Frame;
+            }
+
+            using var timing = Diagnostics?.Measure("Effect Glow (CPU)");
+            var result = OuterGlowFrame(frame, effect);
+            cache.IsolatedGlow = cache.Nodes.Sum(node => node.Frame.Pixels.StorageBytes) + result.Pixels.StorageBytes <= EffectCacheBudget
+                ? new Evaluation(result, effect, null, frame.X, frame.Y) : null;
+            return result;
+        }
+    }
+
     private static Frame OuterGlowFrame(Frame frame, Effect effect)
     {
         int spread = (int)Math.Round(effect.Size * effect.Spread / 100);
