@@ -35,7 +35,8 @@ Open [the editable sample](examples/phase-one.chop) from the File menu to try te
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+N / Ctrl+O | New / Open |
-| Ctrl+S / Ctrl+Shift+S / Ctrl+Shift+E | Save / Save As / Export PNG |
+| Ctrl+S / Ctrl+Shift+S | Save / Save As |
+| Ctrl+Shift+Alt+S or Ctrl+Shift+E | Export PNG |
 | Ctrl+W | Close document |
 | Ctrl+Z / Ctrl+Y | Undo / Redo |
 | Ctrl+D | Deselect and commit floating pixels |
