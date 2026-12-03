@@ -228,6 +228,7 @@ public interface IRasterBackend
     RasterEdit? ResolveRaster(Layer layer);
     Projective ParentCoordinates(Document document, Layer layer);
     Projective ToParentSpace(Document document, Layer layer, Projective transform);
+    RasterEdit? KneadPixels(Document document, Layer layer, KneadArgs args);
     RasterEdit? TransformPixels(Document document, Layer layer, Area selection, Projective transform);
     Layer MoveLayerContent(Document document, Layer layer, PointD worldDelta);
     Layer PrepareRasterEditing(Document document, Layer layer);

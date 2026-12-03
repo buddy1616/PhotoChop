@@ -147,6 +147,9 @@ public sealed class CommandEngine(IRasterBackend backend)
         return ExecuteEditAsync(Command.Of(command, 0, target));
     }
 
+    public Task ExecuteKneadAsync(KneadArgs args, string target) =>
+        ExecuteEditAsync(Command.Of("layer.knead", args, target));
+
     private async Task ExecuteEditAsync(Command command)
     {
         var snapshot = Current ?? throw new InvalidOperationException("Open a document first.");
@@ -373,6 +376,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "document.globalLight" => "Set Global Light",
         "effect.update" => $"Edit {EffectLabel(command.Read<Effect>().Kind)}",
         "layer.scale" => "Scale",
+        "layer.knead" => "Knead Pixels",
         "layer.contentAwareFill" => "Content-Aware Fill",
         "layer.warpPixels" => "Transform layer pixels",
         "layer.move" => "Move layer",
@@ -1673,6 +1677,18 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return Edit(layer => layer.Kind == LayerKind.Raster
                     ? ApplyPatch(layer, backend.PaintGradient(doc, layer, doc.Selection ?? new(0, 0, doc.Width, doc.Height), gradient))
                     : throw new InvalidDataException("Select a raster layer to apply a gradient."));
+            case "layer.knead":
+            {
+                var args = command.Read<KneadArgs>();
+                args.Validate();
+                var layer = Wanted();
+                EnsureEditable(layers, layer.Id);
+                if (layer.Kind != LayerKind.Raster) throw new InvalidDataException("Select a raster layer to Knead.");
+                var editable = backend.PrepareRasterEditing(doc, layer);
+                var working = doc.ReplaceLayer(layer.Id, editable);
+                var deformation = backend.KneadPixels(working, editable, args);
+                return deformation is null ? doc : doc.ReplaceLayer(layer.Id, ApplyPatch(editable, deformation));
+            }
             case "layer.bucket":
                 var bucket = command.Read<BucketArgs>();
                 Range(bucket.Tolerance, 0, 255);
