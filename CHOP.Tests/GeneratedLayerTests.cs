@@ -1,0 +1,106 @@
+using System.Diagnostics;
+using Chop.Core;
+using Chop.Rendering;
+using Xunit;
+using ZXing;
+using ZXing.Common;
+
+namespace Chop.Tests;
+
+public sealed class GeneratedLayerTests
+{
+    private static string? Scan(Pixels pixels)
+    {
+        var bytes = (byte[])pixels.Rgba.Clone();
+        for (int i = 0; i < bytes.Length; i += 4)
+            if (bytes[i + 3] == 0) bytes[i] = bytes[i + 1] = bytes[i + 2] = 255;
+        var image = new RGBLuminanceSource(bytes, pixels.Width, pixels.Height, RGBLuminanceSource.BitmapFormat.RGBA32);
+        return new MultiFormatReader().decode(new BinaryBitmap(new HybridBinarizer(image)))?.Text;
+    }
+
+    [Fact]
+    public void QrLayerRoundTripsAndScansWithCenterOpening()
+    {
+        const string content = "PhotoChop 1.2 — generated QR";
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        engine.Execute(Command.Of("document.create", new NewArgs("test", 256, 256)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("qr", "QR", LayerKind.QrCode)));
+        engine.Execute(Command.Of("qr.settings", new QrCodeSettings(content, true), "qr"));
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".chop");
+        try
+        {
+            ProjectFile.Save(path, engine.Current!);
+            var reopened = ProjectFile.Open(path);
+            var pixels = renderer.Composite(reopened);
+            Assert.Equal(content, Scan(pixels));
+            Assert.Contains(Enumerable.Range(0, 256 * 256), i => pixels.Rgba[i * 4 + 3] == 0);
+            Assert.True(CommandEngine.SupportsEffect(reopened.Layers.Single(layer => layer.Id == "qr"), EffectKind.ColorOverlay));
+            Assert.Equal("Photoshop Sucks", Scan(SkiaRenderer.QrIcon()));
+            engine.Execute(Command.Of("layer.moveContent", new PointD(10, 10), "qr"));
+            Assert.Equal(content, engine.Current!.Layers.Single(layer => layer.Id == "qr").QrCode!.Content);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void AudioTimeIsKeyedAndDurationIsSetInSeconds()
+    {
+        var engine = new CommandEngine(new SkiaRenderer());
+        engine.Execute(Command.Of("document.create", new NewArgs("test", 128, 64)));
+        engine.Execute(Command.Of("layer.importAudio", new AudioImport("audio", "Track",
+            Data: [.. "RIFF"u8, 4, 0, 0, 0, .. "WAVE"u8])));
+        engine.Execute(Command.Of("timeline.duration", 3.25));
+        var settings = engine.Current!.Timeline!.Settings;
+        Assert.Equal(3.25, AnimationTimeline.FrameCount(settings) / settings.FramesPerSecond, 8);
+        engine.Execute(Command.Of("audio.time", .25, "audio"));
+        engine.SeekKeyFrame(1);
+        engine.Execute(Command.Of("audio.visualizer",
+            new AudioVisualizerEdit(new(AudioVisualizerStyle.Spectrum, Upper: false, Lower: true), 2.25), "audio"));
+        var document = engine.Current!;
+        Assert.Equal(.25, AnimationTimeline.AtKeyFrame(document, 0).Layers.Single(layer => layer.Id == "audio").AudioTime);
+        Assert.Equal(2.25, AnimationTimeline.AtKeyFrame(document, 1).Layers.Single(layer => layer.Id == "audio").AudioTime);
+        Assert.InRange(AnimationTimeline.AtFrame(document, 1).Layers.Single(layer => layer.Id == "audio").AudioTime, .251, .5);
+    }
+
+    [Fact]
+    public void SpectrumRespondsToAudioTimeAndAcceptsEffects()
+    {
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo("ffmpeg", "-version")
+                { RedirectStandardOutput = true, UseShellExecute = false });
+            _ = process?.StandardOutput.ReadToEnd();
+            process?.WaitForExit();
+        }
+        catch (System.ComponentModel.Win32Exception) { return; }
+
+        const int rate = 24000;
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write("RIFF"u8); writer.Write(36 + rate * 2); writer.Write("WAVEfmt "u8);
+        writer.Write(16); writer.Write((short)1); writer.Write((short)1); writer.Write(rate);
+        writer.Write(rate * 2); writer.Write((short)2); writer.Write((short)16);
+        writer.Write("data"u8); writer.Write(rate * 2);
+        for (int i = 0; i < rate; i++)
+            writer.Write(i < rate / 2 ? (short)0 : (short)(24_000 * Math.Sin(2 * Math.PI * 440 * i / rate)));
+        byte[] audio = stream.ToArray();
+        var layer = new Layer("audio", "Track", LayerKind.Audio)
+        {
+            AudioData = audio, AudioFormat = AudioFormat.Wave, Visualizer = new(AudioVisualizerStyle.Spectrum),
+            Width = 128, Height = 48,
+        };
+        var renderer = new SkiaRenderer();
+        var document = new Document("test", 128, 48) { Layers = [layer] };
+        Assert.Equal(1, AudioSpectrum.Read(audio).Duration, 6);
+        Assert.All(renderer.Composite(document with { Layers = [layer with { AudioTime = .2 }] }).Rgba, b => Assert.Equal(0, b));
+        var active = document with { Layers = [layer with { AudioTime = .75 }] };
+        var visible = renderer.Composite(active);
+        var recolored = renderer.Composite(active with
+        {
+            Layers = [active.Layers[0] with { Effects = [new("ink", EffectKind.ColorOverlay, Ink: "#FFFF0000")] }]
+        });
+        Assert.Contains(Enumerable.Range(0, 128 * 48), i => visible.Rgba[i * 4 + 3] > 0);
+        Assert.NotEqual(visible.Rgba, recolored.Rgba);
+    }
+}

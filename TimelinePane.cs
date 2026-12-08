@@ -14,6 +14,8 @@ public partial class MainWindow
     private const string TimelinePaneName = "Timeline";
     private readonly TextBox timelineKeys = new() { Width = 60 };
     private readonly TextBox timelineTransitions = new() { Width = 60 };
+    private readonly TextBox timelineDuration = new() { Width = 68 };
+    private readonly ComboBox timelineDurationUnit = new() { ItemsSource = new[] { "Seconds", "Minutes" }, SelectedIndex = 0 };
     private readonly TextBox timelineFps = new() { Width = 60 };
     private readonly CheckBox timelineLoop = new() { Content = "Loop", VerticalAlignment = VerticalAlignment.Center };
     private readonly Slider timelineSlider = new() { Minimum = 0, TickFrequency = 1, IsSnapToTickEnabled = true };
@@ -43,6 +45,10 @@ public partial class MainWindow
         Field("Transition frames", timelineTransitions);
         Field("FPS", timelineFps);
         settings.Children.Add(Button("Apply", ConfigureTimeline));
+        Field("Duration", timelineDuration);
+        settings.Children.Add(timelineDurationUnit);
+        settings.Children.Add(Button("Set Duration", SetTimelineDuration));
+        timelineDurationUnit.SelectionChanged += (_, _) => UpdateDurationField(active?.Engine.Current?.Timeline?.Settings ?? new());
         panel.Children.Add(settings);
         panel.Children.Add(timelineGraph);
         panel.Children.Add(timelineSlider);
@@ -121,6 +127,19 @@ public partial class MainWindow
         });
     }
 
+    private double DurationUnitScale => timelineDurationUnit.SelectedIndex == 1 ? 60 : 1;
+
+    private void SetTimelineDuration()
+    {
+        if (active?.Engine.Current is null) return;
+        Guard(() => Run("timeline.duration",
+            double.Parse(timelineDuration.Text, CultureInfo.CurrentCulture) * DurationUnitScale));
+    }
+
+    private void UpdateDurationField(TimelineSettings settings) =>
+        timelineDuration.Text = (AnimationTimeline.FrameCount(settings) / settings.FramesPerSecond / DurationUnitScale)
+            .ToString("0.######", CultureInfo.CurrentCulture);
+
     private void RefreshTimeline()
     {
         var settings = active?.Engine.Current?.Timeline?.Settings ?? new();
@@ -134,6 +153,7 @@ public partial class MainWindow
                 timelineKeys.Text = settings.KeyFrames.ToString(CultureInfo.CurrentCulture);
                 timelineTransitions.Text = settings.TransitionFrames.ToString(CultureInfo.CurrentCulture);
                 timelineFps.Text = settings.FramesPerSecond.ToString(CultureInfo.CurrentCulture);
+                UpdateDurationField(settings);
                 lastTimelineSettings = settings;
                 lastTimelineSession = active;
             }

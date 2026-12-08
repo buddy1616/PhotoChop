@@ -6,6 +6,7 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="ZXing.Net" Version="0.16.11" />
     <ProjectReference Include="../CHOP.Rendering/CHOP.Rendering.csproj" />
     <ProjectReference Include="../CHOP.CLI/CHOP.CLI.csproj" ReferenceOutputAssembly="false" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />

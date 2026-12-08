@@ -43,6 +43,8 @@ public partial class MainWindow
             ? LayoutColor(Format.Color(ink)) : null;
         private static SolidColorBrush LayoutColor(uint ink) =>
             new(Color.FromArgb((byte)(ink >> 24), (byte)(ink >> 16), (byte)(ink >> 8), (byte)ink));
+        public System.Windows.Media.Imaging.BitmapSource? QrIcon => Layer.Kind == LayerKind.QrCode ? qrLayerIcon.Value : null;
+        public Visibility QrIconVisibility => Layer.Kind == LayerKind.QrCode ? Visibility.Visible : Visibility.Collapsed;
         public Visibility LayoutIconVisibility => Layer.IsLayoutGroup ? Visibility.Visible : Visibility.Collapsed;
         public Thickness Indent => new(Depth * 13, 0, 3, 0);
         public Visibility EffectsVisibility => Layer.Effects.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -386,7 +388,7 @@ public partial class MainWindow
     {
         if (ActiveLayer() is not { } layer) return;
         var session = active;
-        var dialog = new Window { Owner = EditorOwner, Title = "Layer Properties", Width = 440, Height = 480,
+        var dialog = new Window { Owner = EditorOwner, Title = "Layer Properties", Width = 460, Height = layer.Kind == LayerKind.Audio ? 620 : 480,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
         var shell = new DockPanel { Margin = new Thickness(14) };
         var header = new StackPanel();
@@ -394,6 +396,8 @@ public partial class MainWindow
         header.Children.Add(new Label { Content = "Name", Target = name });
         header.Children.Add(name);
         if (layer.Kind == LayerKind.Group) header.Children.Add(GroupPassThrough(layer));
+        if (layer.Kind == LayerKind.Audio) AddAudioProperties(dialog, layer, header);
+        if (layer.Kind == LayerKind.QrCode) AddQrProperties(dialog, layer, header);
         var done = Button("Rename and close", () =>
         {
             if (name.Text == ActiveLayer()?.Name || Run("layer.rename", name.Text, layer.Id)) dialog.DialogResult = true;

@@ -42,6 +42,8 @@
                           Data="{Binding TypeIcon}" Fill="{Binding TypeFill}" ToolTip="{Binding Layer.Kind}"
                           Visibility="{Binding TypeVisibility}"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" />
+                    <Image DockPanel.Dock="Left" Width="18" Height="18" Margin="0,0,5,0" Source="{Binding QrIcon}"
+                           Visibility="{Binding QrIconVisibility}" RenderOptions.BitmapScalingMode="NearestNeighbor" ToolTip="QR Code" />
                     <Viewbox DockPanel.Dock="Left" Width="15" Height="14" Margin="0,0,5,0"
                              Visibility="{Binding LayoutIconVisibility}" ToolTip="Layout">
                         <Canvas Width="16" Height="16">
