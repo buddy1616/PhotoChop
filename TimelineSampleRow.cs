@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Input;
 using Chop.Core;
 using Chop.Rendering;
 
@@ -27,6 +28,7 @@ internal sealed class TimelineSampleRow(string layerId, int track, double durati
         InvalidateVisual();
     }
     public AudioSample[] Samples { get; } = samples;
+    public Action<KeyEventArgs>? KeyboardShortcut { get; set; }
     public Func<string, bool>? IsSelected { get; set; }
     public AudioSample? Ghost { get; set; }
     public double TimeAt(double x) => Math.Clamp(viewStart + x / Math.Max(1, ActualWidth) * VisibleDuration, 0, Duration);

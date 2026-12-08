@@ -24,6 +24,7 @@ public partial class MainWindow
     private readonly TextBlock timelinePosition = new();
     private readonly ScrollBar timelineScroll = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(120, 0, 0, 0) };
     private ScrollViewer? timelineTrackScroll;
+    private FrameworkElement? timelinePaneContent;
     private double timelineViewLength = 1d / 24;
     private double timelineZoom = 1;
     private readonly TimelineGraph timelineGraph = new() { Height = 34 };
@@ -109,6 +110,8 @@ public partial class MainWindow
         timelineScroll.ValueChanged += (_, _) => UpdateTimelineView();
         panel.Children.Add(timelineScroll);
         var dock = new DockPanel();
+        timelinePaneContent = dock;
+        dock.PreviewKeyDown += HandleTimelineSampleShortcut;
         DockPanel.SetDock(panel, System.Windows.Controls.Dock.Top);
         dock.Children.Add(panel);
         timelineTrackScroll = new ScrollViewer { Content = timelineAudioTracks, Margin = new Thickness(8, 0, 8, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };

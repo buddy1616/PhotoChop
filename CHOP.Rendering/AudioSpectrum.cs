@@ -12,15 +12,10 @@ public sealed class AudioSpectrum
     private const int Rate = 24_000;
     private const int Window = 2048;
     private const int Hop = Window / 2;
-    private const int Bands = 128;
     private const int PeakWindow = 128;
     private static readonly ConditionalWeakTable<byte[], Lazy<AudioSpectrum>> cache = new();
     private static readonly double[] taper = Enumerable.Range(0, Window)
         .Select(i => .5 - .5 * Math.Cos(2 * Math.PI * i / (Window - 1))).ToArray();
-    private static readonly int[] bins = Enumerable.Range(0, Window / 2)
-        .Select(i => (int)Math.Clamp(Math.Log(Math.Max(30, i * (double)Rate / Window) / 30) /
-            Math.Log(Rate / 2d / 30) * Bands, 0, Bands - 1)).ToArray();
-
     private static readonly Complex[][] stages = Enumerable.Range(1, BitOperations.Log2((uint)Window))
         .Select(stage => Enumerable.Range(0, 1 << (stage - 1))
             .Select(index => Complex.FromPolarCoordinates(1, -2 * Math.PI * index / (1 << stage))).ToArray()).ToArray();
@@ -39,12 +34,16 @@ public sealed class AudioSpectrum
     public static AudioSpectrum Read(byte[] audio) => cache.GetValue(audio,
         source => new(() => Decode(source))).Value;
 
-    public double Value(double seconds, int band, int bandCount)
+    public double Value(double seconds, int band, int bandCount, int highPassHz = 0, int lowPassHz = Rate / 2)
     {
         if (seconds < 0 || seconds > Duration || spectra.Length == 0) return 0;
         double position = Math.Clamp(seconds * Rate / Hop, 0, spectra.Length - 1);
         int first = (int)position, second = Math.Min(first + 1, spectra.Length - 1);
-        int low = band * Bands / bandCount, high = (band + 1) * Bands / bandCount;
+        double logarithmicStart = highPassHz == 0 ? Math.Min(30, lowPassHz / 2d) : highPassHz;
+        double Edge(int index) => index == 0 ? highPassHz : index == bandCount ? lowPassHz :
+            logarithmicStart * Math.Pow(lowPassHz / logarithmicStart, index / (double)bandCount);
+        int low = Math.Max(1, (int)Math.Ceiling(Edge(band) * Window / Rate));
+        int high = Math.Min(Window / 2, (int)Math.Ceiling(Edge(band + 1) * Window / Rate));
         int a = 0, b = 0;
         for (int i = low; i < high; i++)
         {
@@ -148,12 +147,12 @@ public sealed class AudioSpectrum
                 work[first] += product;
             }
         }
-        var levels = new byte[Bands];
+        var levels = new byte[Window / 2];
         for (int i = 1; i < Window / 2; i++)
         {
             double db = 20 * Math.Log10(Math.Max(1e-10, work[i].Magnitude * 4 / Window));
             byte level = (byte)Math.Round(Math.Clamp((db + 60) / 60, 0, 1) * 255);
-            levels[bins[i]] = Math.Max(levels[bins[i]], level);
+            levels[i] = level;
         }
         return levels;
     }

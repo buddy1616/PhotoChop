@@ -11,7 +11,7 @@ namespace Chop.Rendering;
 public sealed partial class SkiaRenderer : IRasterBackend
 {
     private sealed record Frame(Pixels Pixels, int X = 0, int Y = 0);
-    private sealed record Evaluation(Frame Frame, Effect Effect, Evaluation? Input, int X, int Y);
+    private sealed record Evaluation(Frame Frame, Effect Effect, Evaluation? Input, int X, int Y, bool FixedBounds = false);
     private const long EffectCacheBudget = 64 * 1024 * 1024;
 
     private sealed class Evaluations
@@ -515,7 +515,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 Read(coverage).Rgba.Where((_, index) => index % 4 == 3).ToArray()));
             frame = masked with { X = frame.X, Y = frame.Y };
         }
-        frame = Evaluate(frame.Pixels, effects, frame.X, frame.Y);
+        frame = Evaluate(frame.Pixels, effects, frame.X, frame.Y, fixedBounds: layer.Kind == LayerKind.Audio);
         return layer.FillOpacity == 1 ? frame :
             Evaluate(frame.Pixels, [new("fill-opacity", EffectKind.Opacity, A: layer.FillOpacity)], frame.X, frame.Y);
     }
@@ -795,7 +795,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return effects;
     }
 
-    private Frame Evaluate(Pixels source, Effect[] effects, int x = 0, int y = 0)
+    private Frame Evaluate(Pixels source, Effect[] effects, int x = 0, int y = 0, bool fixedBounds = false)
     {
         if (!effects.Any(ProcessesPixels)) return new(source, x, y);
         var cache = evaluations.GetOrCreateValue(source);
@@ -809,12 +809,12 @@ public sealed partial class SkiaRenderer : IRasterBackend
             {
                 if (!ProcessesPixels(effect)) continue;
                 if (ReducesOverlayCoverage(effect)) strokeSilhouette ??= input?.Frame ?? silhouette;
-                var node = cache.Nodes.Find(item => item.Effect == effect && ReferenceEquals(item.Input, input) && item.X == x && item.Y == y);
+                var node = cache.Nodes.Find(item => item.Effect == effect && ReferenceEquals(item.Input, input) && item.X == x && item.Y == y && item.FixedBounds == fixedBounds);
                 Diagnostics?.Count(node is null ? "Rendered effect cache miss" : "Rendered effect cache hit");
                 if (node is null)
                 {
                     node = new Evaluation(ApplyEffect(input?.Frame ?? silhouette, effect,
-                        effect.Kind == EffectKind.Stroke ? strokeSilhouette : silhouette), effect, input, x, y);
+                        effect.Kind == EffectKind.Stroke ? strokeSilhouette : silhouette, fixedBounds), effect, input, x, y, fixedBounds);
                     cache.Nodes.Add(node);
                 }
                 if (trackSilhouette && effect.Kind == EffectKind.Transform)
@@ -844,7 +844,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         effect.Enabled && effect.Kind == EffectKind.ColorOverlay && !effect.PhotoshopStyle &&
         effect.Opacity > 0 && (Format.Color(effect.Ink) >> 24) < 255;
 
-    private Frame ApplyEffect(Frame frame, Effect effect, Frame? silhouette = null)
+    private Frame ApplyEffect(Frame frame, Effect effect, Frame? silhouette = null, bool fixedBounds = false)
     {
         using var timing = Diagnostics?.Measure($"Effect {effect.Kind} (CPU)");
         var source = frame.Pixels;
@@ -874,7 +874,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         if (effect.Kind == EffectKind.MotionBlur) return MotionBlur(frame, effect.A, effect.B);
         if (effect.Kind == EffectKind.Stroke) return StrokeEffect(frame, effect, silhouette);
         if (effect.Kind == EffectKind.DropShadow) return ShadowEffect(frame, effect);
-        if (effect.Kind == EffectKind.Replicator) return Replicate(frame, effect.Replication ?? new());
+        if (effect.Kind == EffectKind.Replicator) return Replicate(frame, effect.Replication ?? new(), fixedBounds);
         if (effect.Kind == EffectKind.Extrude) return ExtrudeEffect(frame, effect);
         if (effect.Kind == EffectKind.Noise || Effect.IsLegacyNoise(effect.Kind))
             return NoiseEffect(frame, effect.NormalizeNoise());

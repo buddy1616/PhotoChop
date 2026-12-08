@@ -220,6 +220,7 @@ public static class ProjectFile
             if (layer.Kind == LayerKind.Audio)
             {
                 layer.Visualizer?.Validate();
+                Format.Dimensions(layer.Width, layer.Height);
                 layer.AudioClip?.Validate();
                 if (layer.AudioSamples is { } samples) AudioSample.Validate(samples);
                 if (!double.IsFinite(layer.AudioTime) || layer.AudioTime < 0)

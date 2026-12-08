@@ -11,6 +11,20 @@ public partial class MainWindow
     private string? copiedAudioLayer;
     private AudioSample[] copiedAudioSamples = [];
 
+    private static bool IsTimelineSampleShortcut(KeyEventArgs e) =>
+        (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.C or Key.V) ||
+        (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Delete);
+
+    private void HandleTimelineSampleShortcut(object sender, KeyEventArgs e)
+    {
+        if (!IsTimelineSampleShortcut(e) || e.OriginalSource is System.Windows.Controls.Primitives.TextBoxBase or PasswordBox) return;
+        var row = Keyboard.FocusedElement as TimelineSampleRow ??
+            sampleRows.FirstOrDefault(item => item.LayerId == audioSelectionLayer && item.Track == audioSelectionTrack) ??
+            sampleRows.FirstOrDefault(item => item.LayerId == copiedAudioLayer);
+        row?.KeyboardShortcut?.Invoke(e);
+        e.Handled = true;
+    }
+
     private void HookSampleRow(TimelineSampleRow row, AudioSample[] all)
     {
         bool SameTrack() => audioSelectionLayer == row.LayerId && audioSelectionTrack == row.Track;
@@ -66,7 +80,7 @@ public partial class MainWindow
                 foreach (var track in sampleRows) track.InvalidateVisual();
             });
         }
-        row.PreviewKeyDown += (_, e) =>
+        row.KeyboardShortcut = e =>
         {
             if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control) Copy();
             else if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control)

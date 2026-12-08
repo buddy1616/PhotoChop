@@ -149,5 +149,17 @@ public sealed class GeneratedLayerTests
         });
         Assert.Contains(Enumerable.Range(0, 128 * 48), i => visible.Rgba[i * 4 + 3] > 0);
         Assert.NotEqual(visible.Rgba, recolored.Rgba);
+        Assert.True(spectrum.Value(.75, 0, 1, 350, 550) > .8);
+        Assert.True(spectrum.Value(.75, 0, 1, 2000, 3500) < .05);
+        var repeat = new Effect("repeat", EffectKind.Replicator)
+            { Replication = new(ReplicationDirection.Positive, 1, 7, ReplicationDirection.Positive, 1, 3) };
+        var repeated = active.Layers[0] with { Effects = [repeat] };
+        var loud = renderer.RasterizeLayer(active, repeated);
+        var silent = renderer.RasterizeLayer(active, repeated with { AudioTime = .2 });
+        Assert.Equal(263, loud.Pixels.Width);
+        Assert.Equal(99, loud.Pixels.Height);
+        Assert.Equal((loud.X, loud.Y, loud.Pixels.Width, loud.Pixels.Height),
+            (silent.X, silent.Y, silent.Pixels.Width, silent.Pixels.Height));
+        Assert.Throws<InvalidDataException>(() => new AudioVisualizer(HighPassHz: 1800, LowPassHz: 900).Validate());
     }
 }

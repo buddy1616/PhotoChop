@@ -80,7 +80,7 @@ public sealed partial class SkiaRenderer
         float cell = (settings.Upper && settings.Lower ? height / 2f : height) / settings.ValueSteps;
         for (int band = 0; band < settings.Bands; band++)
         {
-            int level = (int)Math.Round(spectrum.Value(layer.AudioTime, band, settings.Bands) * settings.ValueSteps);
+            int level = (int)Math.Round(spectrum.Value(layer.AudioTime, band, settings.Bands, settings.HighPassHz, settings.LowPassHz) * settings.ValueSteps);
             var color = ramp(band / (double)(settings.Bands - 1));
             paint.Color = new SKColor(Byte(color.R), Byte(color.G), Byte(color.B), Byte(color.A));
             float x = band * width / (float)settings.Bands;
