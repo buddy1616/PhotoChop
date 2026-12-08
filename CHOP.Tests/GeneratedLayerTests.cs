@@ -156,10 +156,14 @@ public sealed class GeneratedLayerTests
         var repeated = active.Layers[0] with { Effects = [repeat] };
         var loud = renderer.RasterizeLayer(active, repeated);
         var silent = renderer.RasterizeLayer(active, repeated with { AudioTime = .2 });
-        Assert.Equal(263, loud.Pixels.Width);
-        Assert.Equal(99, loud.Pixels.Height);
+        Assert.Equal(391, loud.Pixels.Width);
+        Assert.Equal(123, loud.Pixels.Height);
         Assert.Equal((loud.X, loud.Y, loud.Pixels.Width, loud.Pixels.Height),
             (silent.X, silent.Y, silent.Pixels.Width, silent.Pixels.Height));
+        var narrower = repeated with { Visualizer = repeated.Visualizer! with
+            { Bands = 24, ValueSteps = 15, HighPassHz = 350, LowPassHz = 550, Lower = true } };
+        var changed = renderer.RasterizeLayer(active, narrower);
+        Assert.Equal((199, 183), (changed.Pixels.Width, changed.Pixels.Height));
         Assert.Throws<InvalidDataException>(() => new AudioVisualizer(HighPassHz: 1800, LowPassHz: 900).Validate());
     }
 }

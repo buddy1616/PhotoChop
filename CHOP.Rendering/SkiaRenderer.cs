@@ -541,7 +541,11 @@ public sealed partial class SkiaRenderer : IRasterBackend
         }
         Effect[] effects = layer.TransformsEnabled ? layer.Effects : [];
         if (PrepareLayer(layer, effects, NativePrecision(document)) is not { } frame)
-            return new(new Pixels(layer.Width, layer.Height, new byte[layer.Width * layer.Height * 4]), layer.RasterX, layer.RasterY);
+        {
+            var (width, height) = layer is { Kind: LayerKind.Audio, Visualizer: { Style: AudioVisualizerStyle.Spectrum } spectrum }
+                ? spectrum.GraphSize() : (layer.Width, layer.Height);
+            return new(new Pixels(width, height, new byte[width * height * 4]), layer.RasterX, layer.RasterY);
+        }
         if (layer.ActiveTransform == new Transform() && layer.Placement == new Placement() && layer.RasterGrid is null)
             return new(frame.Pixels, frame.X, frame.Y);
 

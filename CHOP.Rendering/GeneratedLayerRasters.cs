@@ -68,29 +68,27 @@ public sealed partial class SkiaRenderer
         AudioSpectrum spectrum;
         try { spectrum = AudioSpectrum.Read(audio); }
         catch (Exception error) when (error is IOException or InvalidDataException) { return null; }
-        int width = Math.Min(2048, layer.Width), height = Math.Min(1024, layer.Height);
-        // Render to layer dimensions so its masks and transforms use the same coordinates.
-        using var bitmap = Surface(layer.Width, layer.Height);
+        var (width, height) = settings.GraphSize();
+        using var bitmap = Surface(width, height);
         using var canvas = new SKCanvas(bitmap);
         canvas.Clear(SKColors.Transparent);
-        canvas.Scale(layer.Width / (float)width, layer.Height / (float)height);
         var ramp = GradientRamp.Sampler(settings.FrequencyColors ?? [new(0, "#FF37DBEF"), new(1, "#FFFF5C91")]);
         using var paint = new SKPaint();
         float axis = settings.Upper && settings.Lower ? height / 2f : settings.Upper ? height : 0;
-        float cell = (settings.Upper && settings.Lower ? height / 2f : height) / settings.ValueSteps;
+        const int cell = AudioVisualizer.PixelsPerStep;
         for (int band = 0; band < settings.Bands; band++)
         {
             int level = (int)Math.Round(spectrum.Value(layer.AudioTime, band, settings.Bands, settings.HighPassHz, settings.LowPassHz) * settings.ValueSteps);
             var color = ramp(band / (double)(settings.Bands - 1));
             paint.Color = new SKColor(Byte(color.R), Byte(color.G), Byte(color.B), Byte(color.A));
-            float x = band * width / (float)settings.Bands;
-            float right = (band + 1) * width / (float)settings.Bands;
+            int x = band * AudioVisualizer.PixelsPerBand;
+            const int barWidth = AudioVisualizer.PixelsPerBand - 1;
             for (int step = 0; step < level; step++)
             {
                 float low = step * cell, high = (step + 1) * cell;
-                float gap = Math.Min(1, cell * .15f);
-                if (settings.Upper) canvas.DrawRect(x, axis - high + gap, right - x - .25f, cell - gap, paint);
-                if (settings.Lower) canvas.DrawRect(x, axis + low, right - x - .25f, cell - gap, paint);
+                const int gap = 1;
+                if (settings.Upper) canvas.DrawRect(x, axis - high + gap, barWidth, cell - gap, paint);
+                if (settings.Lower) canvas.DrawRect(x, axis + low, barWidth, cell - gap, paint);
             }
         }
         canvas.Flush();
