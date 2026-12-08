@@ -61,4 +61,56 @@ public sealed class TimelineReplicatorTests
         Assert.Equal(0, Alpha(5, 7));
         Assert.Equal(0, Alpha(5, 1));
     }
+    [Fact]
+    public void RadialSpokesTurnTheChosenEdgeInward()
+    {
+        var layer = new Layer("ink", "Ink", LayerKind.Raster)
+        {
+            Pixels = new(4, 2, Enumerable.Range(0, 8).SelectMany(i => i % 4 < 2
+                ? new byte[] { 255, 0, 0, 255 } : new byte[] { 0, 0, 255, 255 }).ToArray()),
+            RasterX = 20, RasterY = 10
+        };
+        var renderer = new SkiaRenderer();
+        Pixels Render(ReplicationCenterDirection direction) => renderer.Composite(new Document("test", 44, 26)
+        {
+            Layers = [layer with { Effects = [new("copy", EffectKind.Replicator)
+                { Replication = new(Type: ReplicationType.Radial, Spokes: 2, Radius: 8, CenterDirection: direction) }] }]
+        });
+        var left = Render(ReplicationCenterDirection.Left);
+        Assert.Equal(255, left.Rgba[(10 * 44 + 7) * 4]);
+        Assert.Equal(255, left.Rgba[(10 * 44 + 4) * 4 + 2]);
+        var right = Render(ReplicationCenterDirection.Right);
+        Assert.Equal(255, right.Rgba[(10 * 44 + 36) * 4 + 2]);
+        Assert.Equal(255, right.Rgba[(10 * 44 + 39) * 4]);
+    }
+
+    [Fact]
+    public void LinearUsesOneAxisAndProceduralModesKeepTheirOriginal()
+    {
+        var renderer = new SkiaRenderer();
+        Pixels Render(Replication settings) => renderer.Composite(new Document("test", 64, 64)
+        {
+            Layers = [new("art", "Art", LayerKind.Rectangle)
+            {
+                Width = 8, Height = 8, Transform = new(28, 28),
+                Effects = [new("copy", EffectKind.Replicator) { Replication = settings }]
+            }]
+        });
+        byte Alpha(Pixels image, int x, int y) => image.Rgba[(y * image.Width + x) * 4 + 3];
+        var linear = Render(new(ReplicationDirection.Positive, 1, 2, ReplicationDirection.Positive, 1, 2,
+            Type: ReplicationType.Linear, Axis: ReplicationAxis.Vertical));
+        Assert.Equal(255, Alpha(linear, 30, 40));
+        Assert.Equal(0, Alpha(linear, 40, 30));
+        var settings = new Replication(Type: ReplicationType.Random, RandomCopies: 8, RandomSpread: 20, Seed: 23);
+        var random = Render(settings);
+        Assert.Equal(random.Rgba, Render(settings).Rgba);
+        Assert.False(random.Rgba.SequenceEqual(Render(settings with { Seed = 24 }).Rgba));
+        Assert.Equal(255, Alpha(random, 32, 32));
+        var fractal = Render(new(Type: ReplicationType.Fractal, FractalDepth: 1,
+            FractalDistance: 16, FractalScalePercent: 50));
+        Assert.Equal(255, Alpha(fractal, 32, 32));
+        Assert.Equal(255, Alpha(fractal, 32, 16));
+        Assert.Equal(0, Alpha(fractal, 29, 16));
+    }
+
 }

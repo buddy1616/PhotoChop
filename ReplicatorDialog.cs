@@ -18,8 +18,46 @@ public partial class MainWindow
             SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             ShowInTaskbar = false, Content = panel };
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        var type = Choice(panel, "Type", initial.Type);
+        var axisPanel = new StackPanel();
+        panel.Children.Add(axisPanel);
+        var axis = Choice(axisPanel, "Axis", initial.Axis);
         var horizontal = Axis("Horizontal", ["None", "Left", "Right", "Both"], initial.Horizontal, initial.Columns, initial.HorizontalSpacing);
         var vertical = Axis("Vertical", ["None", "Up", "Down", "Both"], initial.Vertical, initial.Rows, initial.VerticalSpacing);
+        var radial = new StackPanel();
+        panel.Children.Add(radial);
+        var spokes = Number(radial, "Spokes", initial.Spokes, 1, 128);
+        var radius = Number(radial, "Distance from center (px)", initial.Radius, 0, Format.MaxDimension);
+        var center = Choice(radial, "Center direction", initial.CenterDirection);
+        var random = new StackPanel();
+        panel.Children.Add(random);
+        var randomCopies = Number(random, "Copies", initial.RandomCopies, 0, 128);
+        var spread = Number(random, "Spread (px)", initial.RandomSpread, 0, Format.MaxDimension);
+        var seed = Number(random, "Seed", initial.Seed, 0, int.MaxValue);
+        var fractal = new StackPanel();
+        panel.Children.Add(fractal);
+        var depth = Number(fractal, "Levels", initial.FractalDepth, 0, 5);
+        var distance = Number(fractal, "Branch distance (px)", initial.FractalDistance, 0, Format.MaxDimension);
+        var scale = Number(fractal, "Copy scale (%)", initial.FractalScalePercent, 10, 90);
+        void ShowOptions()
+        {
+            var selected = (ReplicationType)type.SelectedItem;
+            bool linear = selected == ReplicationType.Linear;
+            axisPanel.Visibility = linear ? Visibility.Visible : Visibility.Collapsed;
+            horizontal.Panel.Visibility = selected == ReplicationType.Grid || linear && (ReplicationAxis)axis.SelectedItem == ReplicationAxis.Horizontal
+                ? Visibility.Visible : Visibility.Collapsed;
+            vertical.Panel.Visibility = selected == ReplicationType.Grid || linear && (ReplicationAxis)axis.SelectedItem == ReplicationAxis.Vertical
+                ? Visibility.Visible : Visibility.Collapsed;
+            radial.Visibility = selected == ReplicationType.Radial ? Visibility.Visible : Visibility.Collapsed;
+            random.Visibility = selected == ReplicationType.Random ? Visibility.Visible : Visibility.Collapsed;
+            fractal.Visibility = selected == ReplicationType.Fractal ? Visibility.Visible : Visibility.Collapsed;
+            timer.Stop();
+            timer.Start();
+        }
+        type.SelectionChanged += (_, _) => ShowOptions();
+        axis.SelectionChanged += (_, _) => ShowOptions();
+        ShowOptions();
+        timer.Stop();
         var live = new CheckBox { Content = "Live preview", IsChecked = true, Margin = new Thickness(0, 10, 0, 3) };
         panel.Children.Add(live);
         var error = new TextBlock { TextWrapping = TextWrapping.Wrap };
@@ -28,9 +66,24 @@ public partial class MainWindow
         Document? draft = null;
         Effect Read()
         {
-            var settings = new Replication((ReplicationDirection)horizontal.Direction.SelectedIndex,
-                Int(horizontal.Count.Text), Int(horizontal.Gap.Text), (ReplicationDirection)vertical.Direction.SelectedIndex,
-                Int(vertical.Count.Text), Int(vertical.Gap.Text));
+            var settings = initial with
+            {
+                Type = (ReplicationType)type.SelectedItem,
+                Axis = (ReplicationAxis)axis.SelectedItem
+            };
+            if (horizontal.Panel.Visibility == Visibility.Visible)
+                settings = settings with { Horizontal = (ReplicationDirection)horizontal.Direction.SelectedIndex,
+                    Columns = Int(horizontal.Count.Text), HorizontalSpacing = Int(horizontal.Gap.Text) };
+            if (vertical.Panel.Visibility == Visibility.Visible)
+                settings = settings with { Vertical = (ReplicationDirection)vertical.Direction.SelectedIndex,
+                    Rows = Int(vertical.Count.Text), VerticalSpacing = Int(vertical.Gap.Text) };
+            if (radial.Visibility == Visibility.Visible)
+                settings = settings with { Spokes = Int(spokes.Text), Radius = Int(radius.Text),
+                    CenterDirection = (ReplicationCenterDirection)center.SelectedItem };
+            if (random.Visibility == Visibility.Visible)
+                settings = settings with { RandomCopies = Int(randomCopies.Text), RandomSpread = Int(spread.Text), Seed = Int(seed.Text) };
+            if (fractal.Visibility == Visibility.Visible)
+                settings = settings with { FractalDepth = Int(depth.Text), FractalDistance = Int(distance.Text), FractalScalePercent = Int(scale.Text) };
             settings.Validate();
             return effect with { Replication = settings };
         }
@@ -68,28 +121,41 @@ public partial class MainWindow
         panel.Children.Add(buttons);
         return dialog.ShowDialog() == true ? result : null;
 
-        (ComboBox Direction, TextBox Count, TextBox Gap) Axis(string label, string[] options, ReplicationDirection direction, int count, int gap)
+        ComboBox Choice<T>(Panel parent, string title, T selected) where T : struct, Enum
         {
+            var choice = new ComboBox { ItemsSource = Enum.GetValues<T>(), SelectedItem = selected };
+            parent.Children.Add(new Label { Content = title, Target = choice });
+            parent.Children.Add(choice);
+            choice.SelectionChanged += (_, _) => { timer.Stop(); timer.Start(); };
+            return choice;
+        }
+
+        TextBox Number(Panel parent, string title, int value, int minimum, int maximum)
+        {
+            var input = new TextBox { Text = value.ToString(), Width = 55, HorizontalAlignment = HorizontalAlignment.Left };
+            NumericWheel.Enable(input, minimum, maximum);
+            parent.Children.Add(new Label { Content = title, Target = input });
+            parent.Children.Add(input);
+            input.TextChanged += (_, _) => { timer.Stop(); timer.Start(); };
+            return input;
+        }
+
+        (StackPanel Panel, ComboBox Direction, TextBox Count, TextBox Gap) Axis(
+            string label, string[] options, ReplicationDirection direction, int count, int gap)
+        {
+            var section = new StackPanel();
+            panel.Children.Add(section);
             var choice = new ComboBox { ItemsSource = options, SelectedIndex = (int)direction };
-            panel.Children.Add(new Label { Content = label + " direction", Target = choice });
-            panel.Children.Add(choice);
+            section.Children.Add(new Label { Content = label + " direction", Target = choice });
+            section.Children.Add(choice);
             var row = new WrapPanel();
-            panel.Children.Add(row);
-            TextBox Number(string title, int value, int maximum)
-            {
-                var input = new TextBox { Text = value.ToString(), Width = 55 };
-                NumericWheel.Enable(input, 0, maximum);
-                row.Children.Add(new Label { Content = title, Target = input });
-                row.Children.Add(input);
-                input.TextChanged += (_, _) => { timer.Stop(); timer.Start(); };
-                return input;
-            }
-            var copies = Number("Copies per side", count, 32);
-            var spacing = Number("Gap (px)", gap, Format.MaxDimension);
+            section.Children.Add(row);
+            var copies = Number(row, "Copies per side", count, 0, 32);
+            var spacing = Number(row, "Gap (px)", gap, 0, Format.MaxDimension);
             void Enable() => copies.IsEnabled = spacing.IsEnabled = choice.SelectedIndex != 0;
             Enable();
             choice.SelectionChanged += (_, _) => { Enable(); timer.Stop(); timer.Start(); };
-            return (choice, copies, spacing);
+            return (section, choice, copies, spacing);
         }
     }
 }
