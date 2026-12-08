@@ -59,7 +59,8 @@ public partial class MainWindow
         CancelTransform();
         CancelGesture();
         Area source = new(0, 0, doc.Width, doc.Height);
-        if (!Guard(() => source = selection ?? SkiaRenderer.BoundedTextBounds(doc, layer) ?? ((layer.Kind == LayerKind.Raster || layer.IsLayoutGroup || layer.IsGeneratedArtwork) && SkiaRenderer.MoveBounds(doc, layer) is { } fast && fast.Width >= 1 && fast.Height >= 1
+        if (!Guard(() => source = selection ?? (layer.Kind == LayerKind.Raster ? renderer.RasterTransformBounds(doc, layer) : null) ??
+            SkiaRenderer.BoundedTextBounds(doc, layer) ?? ((layer.IsLayoutGroup || layer.IsGeneratedArtwork) && SkiaRenderer.MoveBounds(doc, layer) is { } fast && fast.Width >= 1 && fast.Height >= 1
                 ? new Area((int)Math.Floor(fast.Left), (int)Math.Floor(fast.Top), (int)Math.Ceiling(fast.Width), (int)Math.Ceiling(fast.Height))
                 : renderer.VisibleLayerBounds(doc, layer.Id)) ??
             (layer.Kind == LayerKind.Path ? PathControlBounds(doc, layer) : null) ?? source)) return;

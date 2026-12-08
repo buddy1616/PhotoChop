@@ -994,6 +994,17 @@ public partial class MainWindow
         ToolOptions.Children.Clear();
         if (interactiveTransform is { } transform) { TransformOptions(transform); return; }
         OptionLabel(ToolLabel(tool));
+        if (tool == "Move")
+        {
+            foreach (var alignment in Enum.GetValues<LayerAlignment>())
+            {
+                var button = Button(alignment.ToString(), () => RunLayer("layer.align", alignment),
+                    $"Align {alignment.ToString().ToLowerInvariant()} within the selection or canvas");
+                button.IsEnabled = active?.Engine.Current is { } doc && ActiveLayer() is { } layer &&
+                    LayerContentMove.Supports(layer) && Editable(doc, layer.Id);
+                ToolOptions.Children.Add(button);
+            }
+        }
         if (active?.VectorMaskTarget is not null && (tool is "Pen" or "Path Select"))
             ToolOptions.Children.Add(Button("Finish Vector Mask Editing", FinishVectorMaskEditing));
         if (tool == "Bucket")

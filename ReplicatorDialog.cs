@@ -28,7 +28,12 @@ public partial class MainWindow
         panel.Children.Add(radial);
         var spokes = Number(radial, "Spokes", initial.Spokes, 1, 128);
         var radius = Number(radial, "Distance from center (px)", initial.Radius, 0, Format.MaxDimension);
-        var center = Choice(radial, "Center direction", initial.CenterDirection);
+        var center = new TextBox { Text = initial.RadialAngle().ToString("0.###"), Width = 72,
+            HorizontalAlignment = HorizontalAlignment.Left };
+        NumericWheel.Enable(center, 0, 360);
+        radial.Children.Add(new Label { Content = "Center angle (degrees)", Target = center });
+        radial.Children.Add(AngleRow(center));
+        center.TextChanged += (_, _) => { timer.Stop(); timer.Start(); };
         var random = new StackPanel();
         panel.Children.Add(random);
         var randomCopies = Number(random, "Copies", initial.RandomCopies, 0, 128);
@@ -79,7 +84,7 @@ public partial class MainWindow
                     Rows = Int(vertical.Count.Text), VerticalSpacing = Int(vertical.Gap.Text) };
             if (radial.Visibility == Visibility.Visible)
                 settings = settings with { Spokes = Int(spokes.Text), Radius = Int(radius.Text),
-                    CenterDirection = (ReplicationCenterDirection)center.SelectedItem };
+                    CenterAngle = double.Parse(center.Text, System.Globalization.CultureInfo.CurrentCulture) };
             if (random.Visibility == Visibility.Visible)
                 settings = settings with { RandomCopies = Int(randomCopies.Text), RandomSpread = Int(spread.Text), Seed = Int(seed.Text) };
             if (fractal.Visibility == Visibility.Visible)

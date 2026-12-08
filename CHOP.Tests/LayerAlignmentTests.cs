@@ -1,0 +1,58 @@
+using Chop.Core;
+using Chop.Rendering;
+using Xunit;
+
+namespace Chop.Tests;
+
+public sealed class LayerAlignmentTests
+{
+    [Fact]
+    public void AlignmentUsesRenderedBoundsEvenWhenAnEffectExtendsPastTheCanvas()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        engine.Execute(Command.Of("document.create", new NewArgs("test", 64, 48)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("art", "Art", LayerKind.Rectangle,
+            Transform: new(-3, 0), Width: 12, Height: 8)));
+        var stroke = new Effect("stroke", EffectKind.Stroke, A: 4, Alignment: StrokeAlignment.Outside);
+        engine.Execute(Command.Of("effect.add", stroke, "art"));
+        var viewport = new Area(10, 12, 34, 28);
+        engine.Execute(Command.Of("document.selection", viewport));
+        engine.Execute(Command.Of("layer.align", LayerAlignment.Right, "art"));
+        engine.Execute(Command.Of("layer.align", LayerAlignment.Bottom, "art"));
+        var result = engine.Current!;
+        var bounds = renderer.RenderedLayerBounds(result, "art")!.Value;
+        Assert.Equal(viewport.X + viewport.Width, bounds.X + bounds.Width);
+        Assert.Equal(viewport.Y + viewport.Height, bounds.Y + bounds.Height);
+        Assert.Equal(LayerKind.Rectangle, result.Layers.Single().Kind);
+        Assert.Equal(stroke, result.Layers.Single().Effects.Single());
+        Assert.Equal(viewport, result.Selection);
+    }
+
+    [Fact]
+    public void RasterHandlesFollowResizedCanvasButKeepOffCanvasArtwork()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        engine.Execute(Command.Of("document.create", new NewArgs("test", 80, 60)));
+        var bytes = new byte[80 * 60 * 4];
+        bytes[(15 * 80 + 15) * 4 + 3] = 255;
+        engine.Execute(Command.Of("layer.importPng", new ImportArgs("art", "Art", renderer.EncodePng(new(80, 60, bytes)))));
+        engine.Execute(Command.Of("document.resizeCanvas", new ResizeCanvasArgs(50, 40, 0, 0)));
+        var doc = engine.Current!;
+        Assert.Equal(new Area(0, 0, 50, 40), renderer.RasterTransformBounds(doc, doc.Layers.Single()));
+        Assert.Equal((50, 40), (doc.Layers.Single().Pixels!.Width, doc.Layers.Single().Pixels!.Height));
+        engine.Execute(Command.Of("document.resizeImage", new ResizeImageArgs(100, 80)));
+        doc = engine.Current!;
+        Assert.Equal(new Area(0, 0, 100, 80), renderer.RasterTransformBounds(doc, doc.Layers.Single()));
+        Assert.InRange(renderer.RenderedLayerBounds(doc, "art")!.Value.X, 29, 30);
+
+        bytes[(58 * 80 + 78) * 4 + 3] = 255;
+        var outside = new Document("test", 50, 40)
+        {
+            Layers = [new("art", "Art", LayerKind.Raster) { Pixels = new(80, 60, bytes) }]
+        };
+        Assert.Equal(new Area(0, 0, 79, 59), renderer.RasterTransformBounds(outside, outside.Layers.Single()));
+        Assert.Same(outside, renderer.TrimCanvasPadding(outside));
+    }
+}

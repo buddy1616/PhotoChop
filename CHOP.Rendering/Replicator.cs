@@ -56,15 +56,9 @@ public sealed partial class SkiaRenderer
     }
     private static IEnumerable<SKMatrix> Radial(SKRect sourceRect, Replication options)
     {
-        var (dx, dy) = options.CenterDirection switch
-        {
-            ReplicationCenterDirection.Right => (1, 0),
-            ReplicationCenterDirection.Top => (0, -1),
-            ReplicationCenterDirection.Bottom => (0, 1),
-            _ => (-1, 0)
-        };
-        float centerX = sourceRect.MidX + dx * options.Radius;
-        float centerY = sourceRect.MidY + dy * options.Radius;
+        double angle = options.RadialAngle() * Math.PI / 180;
+        float centerX = sourceRect.MidX + (float)(Math.Cos(angle) * options.Radius);
+        float centerY = sourceRect.MidY + (float)(Math.Sin(angle) * options.Radius);
         for (int spoke = 1; spoke < options.Spokes; spoke++)
             yield return SKMatrix.CreateRotationDegrees(360f * spoke / options.Spokes, centerX, centerY);
     }
