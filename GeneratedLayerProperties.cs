@@ -3,7 +3,6 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media.Imaging;
-using System.Windows.Threading;
 using Chop.Core;
 using Chop.Rendering;
 
@@ -35,52 +34,41 @@ public partial class MainWindow
         panel.Children.Add(content);
         var center = new CheckBox { Content = "Leave center blank for an image", IsChecked = settings.BlankCenter, Margin = new Thickness(0, 5, 0, 0) };
         panel.Children.Add(center);
-        var session = active!;
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
-        var live = new CheckBox { Content = "Live preview", IsChecked = true, Margin = new Thickness(0, 5, 0, 0) };
+        var shape = new ComboBox { ItemsSource = Enum.GetValues<QrModuleShape>(), SelectedItem = settings.ModuleShape };
+        panel.Children.Add(new Label { Content = "Module shape", Target = shape });
+        panel.Children.Add(shape);
+        var dimensions = new WrapPanel();
+        TextBox Number(string label, double value, double min, double max)
+        {
+            var box = new TextBox { Width = 54, Text = value.ToString(CultureInfo.CurrentCulture) };
+            NumericWheel.Enable(box, min, max);
+            dimensions.Children.Add(new Label { Content = label, Target = box });
+            dimensions.Children.Add(box);
+            return box;
+        }
+        var radius = Number("Corner radius", settings.CornerRadius, 0, 128);
+        var padding = Number("Padding (modules)", settings.Padding, 4, 24);
+        panel.Children.Add(dimensions);
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        panel.Children.Add(live);
-        panel.Children.Add(status);
-        Document? draft = null;
-        QrCodeSettings Read() => new(content.Text, center.IsChecked == true);
-        void ClearPreview()
+        var session = active;
+        string background = settings.Background, ink = settings.Ink;
+        var autosave = new PropertyAutoSave(dialog, status, () =>
         {
-            timer.Stop();
-            if (draft is null || !ReferenceEquals(draft, preview)) return;
-            preview = draft = null;
-            UpdateCanvas();
-        }
-        void Request()
-        {
-            if (live.IsChecked == true) timer.Start();
-        }
-        timer.Tick += (_, _) =>
-        {
-            if (rendering) return;
-            timer.Stop();
-            if (!ReferenceEquals(active, session) || live.IsChecked != true) return;
-            try
-            {
-                draft = preview = session.Engine.Preview(Command.Of("qr.settings", Read(), layer.Id));
-                status.Text = "";
-                UpdateCanvas();
-            }
-            catch (InvalidDataException error) { status.Text = error.Message; }
-        };
-        content.TextChanged += (_, _) => Request();
-        center.Click += (_, _) => Request();
-        live.Click += (_, _) => { if (live.IsChecked == true) Request(); else ClearPreview(); };
-        dialog.Closed += (_, _) => ClearPreview();
-        panel.Children.Add(Button("Apply QR Settings", () => Guard(() =>
-        {
-            var change = Read();
+            if (!ReferenceEquals(active, session)) return;
+            var change = new QrCodeSettings(content.Text, center.IsChecked == true, (QrModuleShape)shape.SelectedItem,
+                double.Parse(radius.Text, CultureInfo.CurrentCulture), int.Parse(padding.Text, CultureInfo.CurrentCulture), background, ink);
             change.Validate();
-            timer.Stop();
-            if (ReferenceEquals(draft, preview)) preview = null;
-            draft = null;
-            status.Text = "";
-            Run("qr.settings", change, layer.Id);
-        })));
+            if (session?.Engine.Current?.AllLayers().FirstOrDefault(item => item.Id == layer.Id)?.QrCode != change)
+                Run("qr.settings", change, layer.Id);
+        });
+        var colors = new WrapPanel();
+        colors.Children.Add(new Label { Content = "Background" });
+        colors.Children.Add(StyleFields.Swatch(dialog, "QR background", background, value => { background = value; autosave.Queue(); }));
+        colors.Children.Add(new Label { Content = "Code color" });
+        colors.Children.Add(StyleFields.Swatch(dialog, "QR code color", ink, value => { ink = value; autosave.Queue(); }));
+        panel.Children.Add(colors);
+        panel.Children.Add(status);
+        autosave.Watch(content, center, shape, radius, padding);
     }
 
     private void AddAudioProperties(Window dialog, Layer layer, StackPanel panel)
@@ -91,7 +79,7 @@ public partial class MainWindow
         var time = StyleFields.Range(layer.AudioTime, 0, Math.Max(1, layer.AudioTime));
         time.Slider.IsEnabled = time.Input.IsEnabled = false;
         var status = new TextBlock { Text = "Analyzing audio…", TextWrapping = TextWrapping.Wrap };
-        var live = new CheckBox { Content = "Live preview", IsChecked = true };
+        var validation = new TextBlock { TextWrapping = TextWrapping.Wrap };
         panel.Children.Add(new Label { Content = "Visualizer style", Target = style });
         panel.Children.Add(style);
         panel.Children.Add(new Label { Content = "Audio time (seconds)", Target = time.Input });
@@ -113,65 +101,30 @@ public partial class MainWindow
         var lower = new CheckBox { Content = "Lower", IsChecked = settings.Lower, Margin = new Thickness(0, 4, 8, 4) };
         sides.Children.Add(upper);
         sides.Children.Add(lower);
-        sides.Children.Add(live);
+
         panel.Children.Add(sides);
         var colors = settings.FrequencyColors ?? DefaultRamp("#FF37DBEF", "#FFFF5C91");
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
-        var session = active!;
-        Document? draft = null;
-        bool ready = false;
-        bool closed = false;
-        AudioVisualizerEdit Read()
+        var session = active;
+        bool ready = false, closed = false, timeChanged = false;
+        var autosave = new PropertyAutoSave(dialog, validation, () =>
         {
+            if (!ReferenceEquals(active, session)) return;
             var visualizer = new AudioVisualizer((AudioVisualizerStyle)style.SelectedItem,
                 int.Parse(bands.Text, CultureInfo.CurrentCulture), int.Parse(values.Text, CultureInfo.CurrentCulture),
                 upper.IsChecked == true, lower.IsChecked == true, colors);
             visualizer.Validate();
-            return new(visualizer, ready ? time.Slider.Value : null);
-        }
-        void ClearPreview()
+            if (Run("audio.visualizer", new AudioVisualizerEdit(visualizer, ready && timeChanged ? time.Slider.Value : null), layer.Id))
+                timeChanged = false;
+        });
+        panel.Children.Add(Button("Frequency Colors…", () =>
         {
-            if (draft is not null && ReferenceEquals(preview, draft))
-            {
-                preview = null;
-                UpdateCanvas();
-            }
-            draft = null;
-        }
-        void Request()
-        {
-            if (ready && live.IsChecked == true) timer.Start();
-        }
-        timer.Tick += (_, _) =>
-        {
-            if (rendering) return;
-            timer.Stop();
-            if (!ReferenceEquals(active, session) || live.IsChecked != true) return;
-            try
-            {
-                preview = draft = session.Engine.Preview(Command.Of("audio.visualizer", Read(), layer.Id));
-                UpdateCanvas();
-            }
-            catch (Exception error) when (error is FormatException or InvalidDataException or OverflowException) { }
-        };
-        var buttons = new WrapPanel();
-        buttons.Children.Add(Button("Frequency Colors…", () => { colors = EditGradientStops(dialog, colors) ?? colors; Request(); }));
-        buttons.Children.Add(Button("Apply Audio Settings", () => Guard(() =>
-        {
-            var edit = Read();
-            timer.Stop();
-            if (ReferenceEquals(draft, preview)) preview = null;
-            draft = null;
-            Run("audio.visualizer", edit, layer.Id);
-        })));
-        panel.Children.Add(buttons);
-        style.SelectionChanged += (_, _) => Request();
-        bands.TextChanged += (_, _) => Request();
-        values.TextChanged += (_, _) => Request();
-        upper.Click += (_, _) => Request();
-        lower.Click += (_, _) => Request();
-        live.Click += (_, _) => { if (live.IsChecked == true) Request(); else ClearPreview(); };
-        dialog.Closed += (_, _) => { closed = true; timer.Stop(); ClearPreview(); };
+            if (EditGradientStops(dialog, colors) is not { } next) return;
+            colors = next;
+            autosave.Queue();
+        }));
+        panel.Children.Add(validation);
+        autosave.Watch(style, bands, values, upper, lower);
+        dialog.Closed += (_, _) => closed = true;
         dialog.Loaded += async (_, _) =>
         {
             try
@@ -180,7 +133,7 @@ public partial class MainWindow
                 if (closed) return;
                 time = StyleFields.Range(Math.Min(layer.AudioTime, spectrum.Duration), 0, spectrum.Duration);
                 timeHost.Content = time.Row;
-                time.Slider.ValueChanged += (_, _) => Request();
+                time.Slider.ValueChanged += (_, _) => { timeChanged = true; autosave.Queue(); };
                 status.Text = $"Track length {TimeSpan.FromSeconds(spectrum.Duration):g}";
                 ready = true;
             }
