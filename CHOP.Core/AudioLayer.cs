@@ -24,3 +24,20 @@ public static class AudioLayer
         return bytes;
     }
 }
+
+public sealed record AudioVisualizerEdit(AudioVisualizer Settings, double? Time = null);
+
+public enum AudioVisualizerStyle { None, Spectrum }
+
+public sealed record AudioVisualizer(AudioVisualizerStyle Style = AudioVisualizerStyle.None,
+    int Bands = 48, int ValueSteps = 20, bool Upper = true, bool Lower = false,
+    GradientStop[]? FrequencyColors = null)
+{
+    public void Validate()
+    {
+        if (!Enum.IsDefined(Style) || Bands is < 4 or > 128 || ValueSteps is < 1 or > 128 ||
+            Style != AudioVisualizerStyle.None && !Upper && !Lower)
+            throw new InvalidDataException("Use 4–128 frequency bands, 1–128 value steps, and at least one side.");
+        if (FrequencyColors is not null) GradientRamp.Validate(FrequencyColors);
+    }
+}

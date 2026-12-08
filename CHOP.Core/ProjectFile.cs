@@ -216,6 +216,13 @@ public static class ProjectFile
                 throw new InvalidDataException("Invalid layer metadata.");
             CommandEngine.CheckTransform(layer.Transform);
             if (layer.VectorMask is { } vectorMask) CommandEngine.CheckVectorMask(vectorMask);
+            if (layer.Kind == LayerKind.QrCode) (layer.QrCode ?? new()).Validate();
+            if (layer.Kind == LayerKind.Audio)
+            {
+                layer.Visualizer?.Validate();
+                if (!double.IsFinite(layer.AudioTime) || layer.AudioTime < 0)
+                    throw new InvalidDataException("Invalid audio time.");
+            }
             if (layer.PassThrough && layer.Kind != LayerKind.Group)
                 throw new InvalidDataException("Only groups can use pass-through blending.");
             CommandEngine.CheckContours(layer.Contours);

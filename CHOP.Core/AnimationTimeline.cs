@@ -3,7 +3,7 @@ namespace Chop.Core;
 public sealed record TimelineSettings(int KeyFrames = 1, int TransitionFrames = 0, double FramesPerSecond = 24, bool Loop = false);
 
 public sealed record LayerKeyState(string Id, bool Visible, double Opacity, double FillOpacity, bool TransformsEnabled,
-    Transform Transform, Placement Placement, Projective? ImagePlacement, PuppetJoint? Joint, Dictionary<string, bool> Effects, string? Variant = null, PuppetMesh? Mesh = null);
+    Transform Transform, Placement Placement, Projective? ImagePlacement, PuppetJoint? Joint, Dictionary<string, bool> Effects, string? Variant = null, PuppetMesh? Mesh = null, double? AudioTime = null);
 
 public sealed record TimelineKeyFrame(LayerKeyState[] Layers);
 
@@ -11,9 +11,27 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
 {
     public static int FrameCount(TimelineSettings settings) => 1 + (settings.KeyFrames - 1) * (settings.TransitionFrames + 1);
 
+    public static TimelineSettings WithDuration(TimelineSettings settings, double seconds)
+    {
+        ValidateSettings(settings);
+        if (!double.IsFinite(seconds) || seconds <= 0)
+            throw new InvalidDataException("Enter a positive duration in seconds.");
+        int intervals = Math.Max(1, settings.KeyFrames - 1);
+        int keys = Math.Max(2, settings.KeyFrames);
+        double minimum = Math.Max(1, Math.Ceiling((seconds - 1) / intervals));
+        double maximum = Math.Min(1001, Math.Floor((seconds * 240 - 1) / intervals));
+        if (minimum > maximum)
+            throw new InvalidDataException("That duration cannot be represented with the current keyframe count. Adjust the keyframe count first.");
+        int stride = (int)Math.Clamp(Math.Round((seconds * settings.FramesPerSecond - 1) / intervals), minimum, maximum);
+        double fps = (1 + intervals * stride) / seconds;
+        var result = settings with { KeyFrames = keys, TransitionFrames = stride - 1, FramesPerSecond = fps };
+        ValidateSettings(result);
+        return result;
+    }
+
     public static TimelineKeyFrame Capture(Document doc) => new(doc.AllLayers().Select(layer => new LayerKeyState(
         layer.Id, layer.Visible, layer.Opacity, layer.FillOpacity, layer.TransformsEnabled, layer.Transform, layer.Placement,
-        layer.ImagePlacement, layer.PuppetPart?.Joint, layer.Effects.ToDictionary(effect => effect.Id, effect => effect.Enabled), layer.PuppetPart?.ActiveVariant, layer.PuppetPart?.Mesh)).ToArray());
+        layer.ImagePlacement, layer.PuppetPart?.Joint, layer.Effects.ToDictionary(effect => effect.Id, effect => effect.Enabled), layer.PuppetPart?.ActiveVariant, layer.PuppetPart?.Mesh, layer.Kind == LayerKind.Audio ? layer.AudioTime : null)).ToArray());
 
     public static void ValidateSettings(TimelineSettings settings)
     {
@@ -36,6 +54,7 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
                 if (state is null || !Format.ValidId(state.Id) || !ids.Add(state.Id) || state.Effects is null ||
                     state.Effects.Keys.Any(id => !Format.ValidId(id)) || state.Transform is null || state.Placement is null ||
                     !double.IsFinite(state.Opacity) || state.Opacity is < 0 or > 1 ||
+                    state.AudioTime is { } audioTime && (!double.IsFinite(audioTime) || audioTime < 0) ||
                     !double.IsFinite(state.FillOpacity) || state.FillOpacity is < 0 or > 1)
                     throw new InvalidDataException("Invalid layer state in keyframe.");
                 state.Transform.NativeMatrix().Inverse();
@@ -141,6 +160,7 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
                 next = next with { Visible = state.Visible, Opacity = state.Opacity, FillOpacity = state.FillOpacity,
                     Transform = layer.PuppetPart is null ? state.Transform : layer.Transform, TransformsEnabled = state.TransformsEnabled,
                     Placement = state.Placement, ImagePlacement = state.ImagePlacement, PuppetPart = part,
+                    AudioTime = state.AudioTime ?? layer.AudioTime,
                     Effects = effects.SequenceEqual(layer.Effects, ReferenceEqualityComparer.Instance) ? layer.Effects : effects };
             }
             if (next.Puppet is not null) next = PuppetRig.Synchronize(next);
@@ -181,6 +201,7 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
                 Scale(from.ScaleY, to.ScaleY), Angle(from.Rotation, to.Rotation), Matrix(from.Warp, to.Warp)),
             Placement = new(Lerp(p.X, q.X), Lerp(p.Y, q.Y), Scale(p.ScaleX, q.ScaleX), Scale(p.ScaleY, q.ScaleY)),
             ImagePlacement = Matrix(a.ImagePlacement, b.ImagePlacement),
+            AudioTime = a.AudioTime is { } audio && b.AudioTime is { } nextAudio ? Lerp(audio, nextAudio) : a.AudioTime,
             Mesh = PuppetMesh.Interpolate(a.Mesh, b.Mesh, t),
             Joint = a.Joint is { } j && b.Joint is { } k
                 ? new(new(Lerp(j.Position.X, k.Position.X), Lerp(j.Position.Y, k.Position.Y)), Angle(j.Rotation, k.Rotation),

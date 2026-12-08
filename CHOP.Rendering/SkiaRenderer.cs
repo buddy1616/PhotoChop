@@ -34,6 +34,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
     });
 
     private readonly ConditionalWeakTable<Pixels, Evaluations> evaluations = new();
+    private static readonly Pixels EmptyGeneratedRaster = new(1, 1, new byte[4]);
     private readonly ConditionalWeakTable<Layer, Pixels> vectors = new();
     private readonly ConditionalWeakTable<RichText, RichTextRaster> textRasters = new();
     private readonly ConditionalWeakTable<Pixels, ConditionalWeakTable<AlphaMask, MaskRaster>> maskedRasters = new();
@@ -182,7 +183,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
     {
         foreach (var layer in layers)
         {
-            if (!layer.Visible || layer.Opacity == 0 || layer.Kind == LayerKind.Audio) continue;
+            if (!layer.Visible || layer.Opacity == 0) continue;
             if (IsPassThroughGroup(layer, withinClippingStack))
             {
                 var world = SKMatrix.Concat(parent, LayerMatrix(layer, !layer.TransformsEnabled));
@@ -276,7 +277,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         Action<SKCanvas, Frame, SKPaint?>? drawLeaf = null, ColorSettings? precision = null,
         Func<SKCanvas, Layer, Effect[], Area?, SKPaint, Effect?, bool>? drawEffects = null)
     {
-        if (!layer.Visible || layer.Opacity == 0 || layer.Kind is LayerKind.Effect or LayerKind.Audio) return;
+        if (!layer.Visible || layer.Opacity == 0 || layer.Kind == LayerKind.Effect) return;
         if (layer.PuppetPart?.Mesh is not null) layer = DeformPuppetArtwork(layer);
         using var timing = MeasureLayer(layer);
         bool bypass = !layer.TransformsEnabled;
@@ -494,11 +495,14 @@ public sealed partial class SkiaRenderer : IRasterBackend
             {
                 LayerKind.Raster or LayerKind.Chop => raster?.Pixels,
                 LayerKind.Text => raster?.Pixels ?? TextRaster(layer),
+                LayerKind.Audio => layer.Visualizer is { Style: AudioVisualizerStyle.Spectrum } ? vectors.GetValue(layer, input =>
+                    AudioRaster(input) ?? EmptyGeneratedRaster) : null,
+                LayerKind.QrCode => vectors.GetValue(layer, input => RenderQrCode(input.QrCode ?? new(), input.Width)),
                 LayerKind.Fill => FillSource(layer, fillArea?.Width ?? layer.Width, fillArea?.Height ?? layer.Height),
                 LayerKind.Rectangle when layer.IsLayoutObject => LayoutObjectRaster(layer, layoutRotation),
                 _ => vectors.GetValue(layer, Rasterize)
             };
-            if (source is null) return null;
+            if (source is null || ReferenceEquals(source, EmptyGeneratedRaster)) return null;
             int pad = LayoutPadding(layer);
             frame = new(precision is null ? source : PixelBuffer.Convert(source, precision),
                 (fillArea?.X ?? raster?.X ?? layer.RasterX) - pad, (fillArea?.Y ?? raster?.Y ?? layer.RasterY) - pad);

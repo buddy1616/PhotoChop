@@ -344,7 +344,7 @@ public sealed class CommandEngine(IRasterBackend backend)
     private static Document StoreFrame(Document document, int key, string command)
     {
         if (document.Timeline is null) return document;
-        if (command != "timeline.configure") document = AnimationTimeline.Record(document, key);
+        if (command is not ("timeline.configure" or "timeline.duration")) document = AnimationTimeline.Record(document, key);
         return AnimationTimeline.AtKeyFrame(document, 0);
     }
 
@@ -384,6 +384,10 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layers.moveContent" => "Move Layers",
         "layer.moveSelection" => "Move floating pixels",
         "selection.wand" => "Magic Wand",
+        "audio.visualizer" => "Configure Audio Visualizer",
+        "audio.time" => "Set Audio Time",
+        "timeline.duration" => "Set Timeline Duration",
+        "qr.settings" => "Configure QR Code",
         "document.orient" => $"Image {command.Read<OrientationAction>()}",
         "layer.warp" => command.Read<WarpArgs>().Kind.ToString(),
         "layer.bucket" => "Paint Bucket",
@@ -861,7 +865,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 CheckTransform(result);
                 return Edit(item => LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, item.Id)), item, result));
             }
-            if (layer.Layout is null && layer.Puppet is null && layer.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } area)
+            if (!layer.IsGeneratedArtwork && layer.Layout is null && layer.Puppet is null && layer.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } area)
                 return TransformSelected(doc, layer, area, transform);
             var local = backend.ToParentSpace(doc, layer, transform);
             var combined = (layer.Transform.Warp ?? Projective.Identity).Then(local);
@@ -877,8 +881,27 @@ public sealed class CommandEngine(IRasterBackend backend)
                 NewId(input.Id);
                 if (input.Data is not { } bytes || input.Path is not null) throw new InvalidDataException("Audio data is required.");
                 return With(Insert(layers, null, null, new Layer(input.Id, Name(input.Name), LayerKind.Audio)
-                { AudioFormat = AudioLayer.Identify(bytes), AudioData = bytes }));
+                { AudioFormat = AudioLayer.Identify(bytes), AudioData = bytes, Width = Math.Min(doc.Width, 2048),
+                    Height = Math.Clamp(doc.Height / 2, 1, 1024), Transform = new(0, doc.Height / 4) }));
             }
+            case "audio.visualizer":
+                var visualizer = command.Read<AudioVisualizerEdit>();
+                visualizer.Settings.Validate();
+                if (visualizer.Time is { } time) Range(time, 0, double.MaxValue);
+                return Edit(layer => layer.Kind == LayerKind.Audio ? layer with { Visualizer = visualizer.Settings, AudioTime = visualizer.Time ?? layer.AudioTime }
+                    : throw new InvalidDataException("Select an audio layer."));
+            case "audio.time":
+                double audioTime = Range(command.Read<double>(), 0, double.MaxValue);
+                return Edit(layer => layer.Kind == LayerKind.Audio ? layer with { AudioTime = audioTime }
+                    : throw new InvalidDataException("Select an audio layer."));
+            case "qr.settings":
+                var qr = command.Read<QrCodeSettings>();
+                qr.Validate();
+                return Edit(layer => layer.Kind == LayerKind.QrCode ? layer with { QrCode = qr }
+                    : throw new InvalidDataException("Select a QR code layer."));
+            case "timeline.duration":
+                return AnimationTimeline.Configure(doc, AnimationTimeline.WithDuration(doc.Timeline?.Settings ?? new(),
+                    command.Read<double>()), command.KeyFrame ?? KeyFrame);
             case "timeline.configure":
                 return AnimationTimeline.Configure(doc, command.Read<TimelineSettings>(), command.KeyFrame ?? KeyFrame);
             case "document.color":
@@ -1312,8 +1335,11 @@ public sealed class CommandEngine(IRasterBackend backend)
                 {
                     Transform = create.Transform ?? new(), Text = create.Typography?.PlainText ?? create.Text, Typography = create.Typography,
                     Font = create.Font, Size = create.Size, TextBend = create.TextBend, Color = create.Color, CornerRadius = create.CornerRadius,
-                    Width = create.Kind is LayerKind.Raster or LayerKind.Fill ? doc.Width : create.Width,
-                    Height = create.Kind is LayerKind.Raster or LayerKind.Fill ? doc.Height : create.Height
+                    QrCode = create.Kind == LayerKind.QrCode ? new QrCodeSettings() : null,
+                    Width = create.Kind == LayerKind.QrCode ? Math.Max(256, create.Width) :
+                        create.Kind is LayerKind.Raster or LayerKind.Fill ? doc.Width : create.Width,
+                    Height = create.Kind == LayerKind.QrCode ? Math.Max(256, create.Width) :
+                        create.Kind is LayerKind.Raster or LayerKind.Fill ? doc.Height : create.Height
                 };
                 var createdDocument = With(Insert(layers, create.Parent, null, createdLayer));
                 if (create.CanvasAlignedText && create.Kind == LayerKind.Text && create.Parent is not null)
@@ -1515,6 +1541,11 @@ public sealed class CommandEngine(IRasterBackend backend)
                     }
                     if (layer.Layout is not null || !LayerContentMove.Supports(layer))
                         throw new InvalidDataException("Select a layer with movable content.");
+                    if (layer.IsGeneratedArtwork)
+                    {
+                        var local = backend.ToParentSpace(doc, layer, PuppetRig.Translation(contentDelta.X, contentDelta.Y));
+                        return layer.TranslatePlacement(new(local.C / layer.Placement.ScaleX, local.F / layer.Placement.ScaleY));
+                    }
                     RequireEditableSubtree(layers, [layer]);
                     return backend.MoveLayerContent(doc, layer, contentDelta);
                 });
@@ -1631,6 +1662,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                     throw new InvalidDataException("This layer cannot be transformed as pixels.");
                 var args = command.Read<WarpArgs>();
                 var matrix = Projective.FromQuad(args.Source, args.Corners);
+                if (target.IsGeneratedArtwork) return ApplySpatial(matrix);
                 if (matrix == Projective.Identity) return doc;
                 var working = doc;
                 if (target.Kind != LayerKind.Raster)
@@ -2420,7 +2452,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         t.Warp?.Inverse();
     }
 
-    public static bool SupportsEffect(Layer layer, EffectKind kind) => layer.Kind != LayerKind.Audio && kind switch
+    public static bool SupportsEffect(Layer layer, EffectKind kind) => kind switch
     {
         EffectKind.PathFill => layer.Kind == LayerKind.Path,
         EffectKind.Transform => layer.Kind is not (LayerKind.Effect or LayerKind.Fill),
