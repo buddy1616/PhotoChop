@@ -1285,6 +1285,10 @@ public partial class MainWindow
 
     private void OnKey(object sender, KeyEventArgs e)
     {
+        if (IsTimelineSampleShortcut(e) &&
+            (timelinePaneContent?.IsKeyboardFocusWithin == true || e.OriginalSource is TimelineSampleRow))
+            return;
+
         if ((tool is "Pen" or "Path Select") && (e.Key is Key.Escape or Key.Enter) && (pathDrag is not null || penLayer is not null))
         {
             if (e.Key == Key.Escape) { CancelPathEditing(); RefreshPathOverlay(); }

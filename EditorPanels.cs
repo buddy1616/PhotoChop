@@ -388,7 +388,7 @@ public partial class MainWindow
     {
         if (ActiveLayer() is not { } layer) return;
         var session = active;
-        var dialog = new Window { Owner = EditorOwner, Title = "Layer Properties", Width = 460, Height = layer.Kind is LayerKind.Audio or LayerKind.QrCode ? 620 : 480,
+        var dialog = new Window { Owner = EditorOwner, Title = "Layer Properties", Width = 460, Height = layer.Kind == LayerKind.Audio ? 690 : layer.Kind == LayerKind.QrCode ? 620 : 480,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
         var shell = new DockPanel { Margin = new Thickness(14) };
         var header = new StackPanel();

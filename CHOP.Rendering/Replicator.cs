@@ -5,7 +5,7 @@ namespace Chop.Rendering;
 
 public sealed partial class SkiaRenderer
 {
-    private static Frame Replicate(Frame frame, Replication options)
+    private static Frame Replicate(Frame frame, Replication options, bool fixedBounds)
     {
         static (int First, int Last) Range(ReplicationDirection direction, int count) => (
             direction is ReplicationDirection.Negative or ReplicationDirection.Both ? -count : 0,
@@ -15,9 +15,12 @@ public sealed partial class SkiaRenderer
         var (top, bottom) = Range(options.Vertical, options.Rows);
         if (left == right && top == bottom) return frame;
 
-        var crop = styleSourceCrops.GetValue(frame.Pixels, CropStyleSource);
-        if (crop.Pixels is not { } content) return frame;
-        frame = new Frame(content, frame.X + crop.X, frame.Y + crop.Y);
+        if (!fixedBounds)
+        {
+            var crop = styleSourceCrops.GetValue(frame.Pixels, CropStyleSource);
+            if (crop.Pixels is not { } content) return frame;
+            frame = new Frame(content, frame.X + crop.X, frame.Y + crop.Y);
+        }
         int stepX = frame.Pixels.Width + options.HorizontalSpacing;
         int stepY = frame.Pixels.Height + options.VerticalSpacing;
         int width = frame.Pixels.Width + (right - left) * stepX;

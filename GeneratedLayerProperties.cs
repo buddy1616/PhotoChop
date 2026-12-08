@@ -33,22 +33,24 @@ public partial class MainWindow
         panel.Children.Add(new Label { Content = "QR content", Target = content });
         panel.Children.Add(content);
         var center = new CheckBox { Content = "Leave center blank with background", IsChecked = settings.BlankCenter, Margin = new Thickness(0, 5, 0, 0) };
-        panel.Children.Add(center);
+        var centerRow = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };
+        centerRow.Children.Add(center);
+        panel.Children.Add(centerRow);
         var shape = new ComboBox { ItemsSource = Enum.GetValues<QrModuleShape>(), SelectedItem = settings.ModuleShape };
         panel.Children.Add(new Label { Content = "Module shape", Target = shape });
         panel.Children.Add(shape);
         var dimensions = new WrapPanel();
-        TextBox Number(string label, double value, double min, double max)
+        TextBox Number(WrapPanel row, string label, double value, double min, double max)
         {
             var box = new TextBox { Width = 54, Text = value.ToString(CultureInfo.CurrentCulture) };
             NumericWheel.Enable(box, min, max);
-            dimensions.Children.Add(new Label { Content = label, Target = box });
-            dimensions.Children.Add(box);
+            row.Children.Add(new Label { Content = label, Target = box });
+            row.Children.Add(box);
             return box;
         }
-        var radius = Number("Corner radius", settings.CornerRadius, 0, 128);
-        var padding = Number("Padding (modules)", settings.Padding, 4, 24);
-        var centerSize = Number("Center width (%)", settings.CenterPercent, 10, 40);
+        var radius = Number(dimensions, "Corner radius", settings.CornerRadius, 0, 128);
+        var padding = Number(dimensions, "Padding (modules)", settings.Padding, 4, 24);
+        var centerSize = Number(centerRow, "Width (%)", settings.CenterPercent, 10, 40);
         centerSize.IsEnabled = center.IsChecked == true;
         center.Click += (_, _) => centerSize.IsEnabled = center.IsChecked == true;
         panel.Children.Add(dimensions);
@@ -100,6 +102,22 @@ public partial class MainWindow
         metrics.Children.Add(new Label { Content = "Value steps", Target = values });
         metrics.Children.Add(values);
         panel.Children.Add(metrics);
+        TextBox AudioNumber(WrapPanel row, string label, int value, int min, int max)
+        {
+            var field = new TextBox { Width = 58, Text = value.ToString(CultureInfo.CurrentCulture) };
+            NumericWheel.Enable(field, min, max);
+            row.Children.Add(new Label { Content = label, Target = field });
+            row.Children.Add(field);
+            return field;
+        }
+        var frequency = new WrapPanel();
+        var highPass = AudioNumber(frequency, "High-pass (Hz)", settings.HighPassHz, 0, 11999);
+        var lowPass = AudioNumber(frequency, "Low-pass (Hz)", settings.LowPassHz, 1, 12000);
+        panel.Children.Add(frequency);
+        var footprint = new WrapPanel();
+        var width = AudioNumber(footprint, "Graph width (px)", layer.Width, 1, Format.MaxDimension);
+        var height = AudioNumber(footprint, "Graph height (px)", layer.Height, 1, Format.MaxDimension);
+        panel.Children.Add(footprint);
         var sides = new WrapPanel();
         var upper = new CheckBox { Content = "Upper", IsChecked = settings.Upper, Margin = new Thickness(0, 4, 8, 4) };
         var lower = new CheckBox { Content = "Lower", IsChecked = settings.Lower, Margin = new Thickness(0, 4, 8, 4) };
@@ -117,9 +135,13 @@ public partial class MainWindow
             if (!ReferenceEquals(active, session)) return;
             var visualizer = new AudioVisualizer((AudioVisualizerStyle)style.SelectedItem,
                 int.Parse(bands.Text, CultureInfo.CurrentCulture), int.Parse(values.Text, CultureInfo.CurrentCulture),
-                upper.IsChecked == true, lower.IsChecked == true, colors);
+                upper.IsChecked == true, lower.IsChecked == true, colors,
+                Int(highPass.Text), Int(lowPass.Text));
             visualizer.Validate();
-            if (Run("audio.visualizer", new AudioVisualizerEdit(visualizer, ready && timeChanged ? time.Slider.Value : null), layer.Id))
+            int graphWidth = Int(width.Text), graphHeight = Int(height.Text);
+            Format.Dimensions(graphWidth, graphHeight);
+            if (Run("audio.visualizer", new AudioVisualizerEdit(visualizer,
+                ready && timeChanged ? time.Slider.Value : null, graphWidth, graphHeight), layer.Id))
                 timeChanged = false;
         });
         panel.Children.Add(Button("Frequency Colors…", () =>
@@ -129,7 +151,7 @@ public partial class MainWindow
             autosave.Queue();
         }));
         panel.Children.Add(validation);
-        autosave.Watch(style, bands, values, upper, lower);
+        autosave.Watch(style, bands, values, upper, lower, highPass, lowPass, width, height);
         dialog.Closed += (_, _) => closed = true;
         dialog.Loaded += async (_, _) =>
         {

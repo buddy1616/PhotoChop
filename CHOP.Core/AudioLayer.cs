@@ -25,19 +25,21 @@ public static class AudioLayer
     }
 }
 
-public sealed record AudioVisualizerEdit(AudioVisualizer Settings, double? Time = null);
+public sealed record AudioVisualizerEdit(AudioVisualizer Settings, double? Time = null, int? Width = null, int? Height = null);
 
 public enum AudioVisualizerStyle { None, Spectrum }
 
 public sealed record AudioVisualizer(AudioVisualizerStyle Style = AudioVisualizerStyle.None,
     int Bands = 48, int ValueSteps = 20, bool Upper = true, bool Lower = false,
-    GradientStop[]? FrequencyColors = null)
+    GradientStop[]? FrequencyColors = null, int HighPassHz = 0, int LowPassHz = 12000)
 {
     public void Validate()
     {
         if (!Enum.IsDefined(Style) || Bands is < 4 or > 128 || ValueSteps is < 1 or > 128 ||
             Style != AudioVisualizerStyle.None && !Upper && !Lower)
             throw new InvalidDataException("Use 4–128 frequency bands, 1–128 value steps, and at least one side.");
+        if (HighPassHz < 0 || LowPassHz > 12000 || HighPassHz >= LowPassHz)
+            throw new InvalidDataException("Set the high-pass cutoff below the low-pass cutoff, within 0–12,000 Hz.");
         if (FrequencyColors is not null) GradientRamp.Validate(FrequencyColors);
     }
 }
