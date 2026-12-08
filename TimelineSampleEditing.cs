@@ -7,6 +7,10 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
+    private Session? copiedAudioSession;
+    private string? copiedAudioLayer;
+    private AudioSample[] copiedAudioSamples = [];
+
     private void HookSampleRow(TimelineSampleRow row, AudioSample[] all)
     {
         bool SameTrack() => audioSelectionLayer == row.LayerId && audioSelectionTrack == row.Track;
@@ -37,11 +41,39 @@ public partial class MainWindow
             if (ids.Count > 0 && Save(all.Where(item => !ids.Contains(item.Id)).ToArray())) audioSelection.Clear();
         }
 
+        bool CanPaste() => ReferenceEquals(copiedAudioSession, active) && copiedAudioLayer == row.LayerId && copiedAudioSamples.Length != 0;
+        void Copy()
+        {
+            var selected = Selected().OrderBy(item => item.Position).ToArray();
+            if (selected.Length == 0) return;
+            copiedAudioSession = active;
+            copiedAudioLayer = row.LayerId;
+            copiedAudioSamples = selected;
+        }
+        void Paste(AudioSample? anchor, double cursor)
+        {
+            if (!CanPaste()) return;
+            double position = anchor?.End ?? Selected().MaxBy(item => item.End)?.End ?? cursor;
+            Guard(() =>
+            {
+                var pasted = AudioSample.Paste(copiedAudioSamples, all, row.Track, position,
+                    copiedAudioSamples.Select(_ => Format.Id()).ToArray());
+                if (!Save([.. all, .. pasted])) return;
+                audioSelectionLayer = row.LayerId;
+                audioSelectionTrack = pasted[0].Track;
+                audioSelection.Clear();
+                foreach (var item in pasted) audioSelection.Add(item.Id);
+                foreach (var track in sampleRows) track.InvalidateVisual();
+            });
+        }
         row.PreviewKeyDown += (_, e) =>
         {
-            if (e.Key != Key.Delete || Selected().Length == 0) return;
+            if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control) Copy();
+            else if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control)
+                Paste(null, timelineSlider.Value / (displayedAudioSettings?.FramesPerSecond ?? 24));
+            else if (e.Key == Key.Delete && Selected().Length != 0) Delete();
+            else return;
             e.Handled = true;
-            Delete();
         };
         row.MouseRightButtonUp += (_, e) =>
         {
@@ -73,6 +105,8 @@ public partial class MainWindow
                 }
             }
             var selected = Selected();
+            Item(menu, "Copy Samples", Copy, "Ctrl+C").IsEnabled = selected.Length > 0;
+            Item(menu, "Paste Samples", () => Paste(sample, cursor), "Ctrl+V").IsEnabled = CanPaste();
             var merge = new MenuItem { Header = "Merge Samples", IsEnabled = AudioSample.CanMerge(selected) };
             merge.Click += (_, _) =>
             {
@@ -150,7 +184,7 @@ public partial class MainWindow
                 }) ?? row;
                 double position = Math.Max(0, destination.TimeAt(e.GetPosition(destination).X) -
                     (row.TimeAt(down.X) - original.Position));
-                double snapDistance = destination.Duration * 6 / Math.Max(1, destination.ActualWidth);
+                double snapDistance = destination.VisibleDuration * 6 / Math.Max(1, destination.ActualWidth);
                 var nearby = all.Where(item => item.Id != original.Id && item.Track == destination.Track)
                     .SelectMany(item => new[] { item.End, item.Position - original.Duration })
                     .Append(0).Where(edge => edge >= 0 && Math.Abs(edge - position) <= snapDistance)

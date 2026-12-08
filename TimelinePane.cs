@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using AvalonDock.Layout;
@@ -20,6 +22,10 @@ public partial class MainWindow
     private readonly CheckBox timelineLoop = new() { Content = "Loop", VerticalAlignment = VerticalAlignment.Center };
     private readonly Slider timelineSlider = new() { Minimum = 0, TickFrequency = 1, IsSnapToTickEnabled = true };
     private readonly TextBlock timelinePosition = new();
+    private readonly ScrollBar timelineScroll = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(120, 0, 0, 0) };
+    private ScrollViewer? timelineTrackScroll;
+    private double timelineViewLength = 1d / 24;
+    private double timelineZoom = 1;
     private readonly TimelineGraph timelineGraph = new() { Height = 34 };
     private readonly DispatcherTimer timelineClock = new(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(8) };
     private LayoutAnchorable? timelineDock;
@@ -54,6 +60,7 @@ public partial class MainWindow
         panel.Children.Add(settings);
         timelineGraph.Margin = new Thickness(120, 0, 0, 0);
         timelineSlider.Margin = new Thickness(120, 0, 0, 0);
+        timelineSlider.ToolTip = "Scrub the full timeline";
         panel.Children.Add(timelineGraph);
         panel.Children.Add(timelineSlider);
         var playback = new WrapPanel();
@@ -79,15 +86,55 @@ public partial class MainWindow
         };
         timelineGraph.MouseLeftButtonDown += (_, e) =>
         {
-            if (timelineGraph.ActualWidth <= 0 || !timelineSlider.IsEnabled) return;
-            timelineSlider.Value = Math.Round(Math.Clamp((e.GetPosition(timelineGraph).X - 5) /
-                Math.Max(1, timelineGraph.ActualWidth - 10), 0, 1) * timelineSlider.Maximum);
+            if (timelineSlider.IsEnabled)
+                timelineSlider.Value = timelineGraph.FrameAt(e.GetPosition(timelineGraph).X);
+        };
+        timelineGraph.MouseRightButtonUp += (_, e) =>
+        {
+            if (active?.Engine.Current is not { } doc) return;
+            var settings = doc.Timeline?.Settings ?? new();
+            double x = e.GetPosition(timelineGraph).X;
+            int frame = timelineGraph.FrameAt(x);
+            int key = timelineGraph.HitKey(x);
+            var menu = new ContextMenu();
+            int at = key < 0 ? frame : AnimationTimeline.KeyPosition(settings, key);
+            Item(menu, "Insert Keyframe at Cursor", () => EditTimelineKey(at, true)).IsEnabled = key < 0 &&
+                AnimationTimeline.KeyPosition(settings, AnimationTimeline.KeyAt(settings, frame)) != frame;
+            if (key >= 0) Item(menu, "Delete Keyframe", () => EditTimelineKey(at, false)).IsEnabled = settings.KeyFrames > 1;
+            menu.PlacementTarget = timelineGraph;
+            menu.IsOpen = true;
+            e.Handled = true;
         };
         timelineClock.Tick += (_, _) => AdvanceTimeline();
+        timelineScroll.ValueChanged += (_, _) => UpdateTimelineView();
+        panel.Children.Add(timelineScroll);
         var dock = new DockPanel();
         DockPanel.SetDock(panel, System.Windows.Controls.Dock.Top);
         dock.Children.Add(panel);
-        dock.Children.Add(new ScrollViewer { Content = timelineAudioTracks, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        timelineTrackScroll = new ScrollViewer { Content = timelineAudioTracks, Margin = new Thickness(8, 0, 8, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        dock.Children.Add(timelineTrackScroll);
+        dock.PreviewMouseWheel += (_, e) =>
+        {
+            var input = e.OriginalSource as DependencyObject;
+            while (input is System.Windows.Media.Visual visual)
+            {
+                if (input is TextBox or ComboBox) return;
+                input = VisualTreeHelper.GetParent(visual);
+            }
+            double ticks = e.Delta / 120d;
+            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+                timelineScroll.Value = Math.Clamp(timelineScroll.Value - ticks * timelineViewLength * .12, 0, timelineScroll.Maximum);
+            else if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+                timelineTrackScroll.ScrollToVerticalOffset(timelineTrackScroll.VerticalOffset - ticks * 48);
+            else
+            {
+                double anchor = Math.Clamp(e.GetPosition(timelineGraph).X / Math.Max(1, timelineGraph.ActualWidth), 0, 1);
+                double time = timelineScroll.Value + timelineViewLength * anchor;
+                timelineZoom = Math.Clamp(timelineZoom * Math.Pow(1.15, ticks), 1, 4096);
+                UpdateTimelineExtent(lastTimelineSettings ?? new(), time, anchor);
+            }
+            e.Handled = true;
+        };
         return dock;
     }
 
@@ -121,6 +168,29 @@ public partial class MainWindow
         RefreshTimeline();
     }
 
+    private void EditTimelineKey(int frame, bool insert)
+    {
+        if (Run(insert ? "timeline.insertKey" : "timeline.deleteKey", frame)) SeekTimeline(frame, refresh: true);
+    }
+
+    private void UpdateTimelineExtent(TimelineSettings settings, double? time = null, double anchor = 0)
+    {
+        double duration = AnimationTimeline.FrameCount(settings) / settings.FramesPerSecond;
+        timelineViewLength = Math.Clamp(duration / timelineZoom, 1 / settings.FramesPerSecond, duration);
+        timelineScroll.Maximum = duration - timelineViewLength;
+        timelineScroll.ViewportSize = timelineViewLength;
+        timelineScroll.SmallChange = timelineViewLength * .12;
+        timelineScroll.LargeChange = timelineViewLength * .85;
+        if (time is { } point) timelineScroll.Value = Math.Clamp(point - timelineViewLength * anchor, 0, timelineScroll.Maximum);
+        UpdateTimelineView();
+    }
+
+    private void UpdateTimelineView()
+    {
+        timelineGraph.SetView(timelineScroll.Value, timelineViewLength);
+        foreach (var row in sampleRows) row.SetView(timelineScroll.Value, timelineViewLength);
+    }
+
     private void ConfigureTimeline()
     {
         if (active?.Engine.Current is not { } doc) return;
@@ -128,6 +198,9 @@ public partial class MainWindow
         {
             var settings = new TimelineSettings(int.Parse(timelineKeys.Text, CultureInfo.CurrentCulture),
                 int.Parse(timelineTransitions.Text, CultureInfo.CurrentCulture), double.Parse(timelineFps.Text, CultureInfo.CurrentCulture), timelineLoop.IsChecked == true);
+            if (doc.Timeline?.Settings is { KeyPositions: not null } previous &&
+                previous.KeyFrames == settings.KeyFrames && previous.TransitionFrames == settings.TransitionFrames)
+                settings = settings with { KeyPositions = previous.KeyPositions, TotalFrames = previous.TotalFrames };
             AnimationTimeline.ValidateSettings(settings);
             if (settings.KeyFrames < (doc.Timeline?.Settings.KeyFrames ?? 1) && !Confirm("Remove the keyframes beyond the new count?")) return;
             StopTimeline();
@@ -151,8 +224,8 @@ public partial class MainWindow
     private void RefreshTimeline()
     {
         var settings = active?.Engine.Current?.Timeline?.Settings ?? new();
-        int stride = settings.TransitionFrames + 1;
-        int frame = active?.TimelineTween is null ? (active?.Engine.KeyFrame ?? 0) * stride : active.TimelineDisplayFrame;
+        int frame = active?.TimelineTween is null ? AnimationTimeline.KeyPosition(settings, active?.Engine.KeyFrame ?? 0) : active.TimelineDisplayFrame;
+        int key = AnimationTimeline.KeyAt(settings, frame);
         updatingTimeline = true;
         try
         {
@@ -162,16 +235,22 @@ public partial class MainWindow
                 timelineTransitions.Text = settings.TransitionFrames.ToString(CultureInfo.CurrentCulture);
                 timelineFps.Text = settings.FramesPerSecond.ToString(CultureInfo.CurrentCulture);
                 UpdateDurationField(settings);
+                if (!ReferenceEquals(lastTimelineSession, active))
+                {
+                    timelineZoom = 1;
+                    timelineScroll.Value = 0;
+                }
                 lastTimelineSettings = settings;
                 lastTimelineSession = active;
+                UpdateTimelineExtent(settings);
             }
             timelineLoop.IsChecked = settings.Loop;
             int total = AnimationTimeline.FrameCount(settings);
             timelineSlider.IsEnabled = active is not null && total > 1;
             timelineSlider.Maximum = total - 1;
             timelineSlider.Value = frame;
-            timelinePosition.Text = active is null ? "" : frame % stride == 0
-                ? $"Frame {frame + 1} / {total}  ·  Keyframe {frame / stride + 1}"
+            timelinePosition.Text = active is null ? "" : frame == AnimationTimeline.KeyPosition(settings, key)
+                ? $"Frame {frame + 1} / {total}  ·  Keyframe {key + 1}"
                 : $"Frame {frame + 1} / {total}  ·  Transition";
             timelineGraph.Refresh(settings, frame);
             RefreshTimelineAudio(active?.Engine.Current, settings, frame);
@@ -199,15 +278,15 @@ public partial class MainWindow
         }
         var settings = doc.Timeline?.Settings ?? new();
         frame = Math.Clamp(frame, 0, AnimationTimeline.FrameCount(settings) - 1);
-        int stride = settings.TransitionFrames + 1;
-        int key = frame / stride;
+        int key = AnimationTimeline.KeyAt(settings, frame);
+        bool atKey = AnimationTimeline.KeyPosition(settings, key) == frame;
         if (session.Engine.KeyFrame != key) session.Engine.SeekKeyFrame(key);
         session.TimelineDisplayFrame = frame;
         var keyed = session.Engine.Current!;
-        var rendered = frame % stride == 0
+        var rendered = atKey
             ? AnimationTimeline.WithAudioTime(keyed, frame / settings.FramesPerSecond)
             : AnimationTimeline.AtFrame(doc, frame);
-        session.TimelineTween = frame % stride == 0 && ReferenceEquals(keyed, rendered) ? null : rendered;
+        session.TimelineTween = atKey && ReferenceEquals(keyed, rendered) ? null : rendered;
         seekingTimeline = true;
         try
         {
@@ -220,7 +299,7 @@ public partial class MainWindow
     private static double KeyPlaybackTime(Session session, Document document)
     {
         var settings = document.Timeline?.Settings ?? new();
-        return session.Engine.KeyFrame * (settings.TransitionFrames + 1) / settings.FramesPerSecond;
+        return AnimationTimeline.KeyPosition(settings, session.Engine.KeyFrame) / settings.FramesPerSecond;
     }
 
     // Transition frames are playback samples. Editing starts on the preceding keyframe.
@@ -316,6 +395,27 @@ internal sealed class TimelineGraph : FrameworkElement
         InvalidateVisual();
     }
 
+    private double start, length = 1d / 24;
+
+    public void SetView(double offset, double duration)
+    {
+        start = offset;
+        length = duration;
+        InvalidateVisual();
+    }
+
+    private double At(int frame) => (frame / settings.FramesPerSecond - start) / length * ActualWidth;
+
+    public int FrameAt(double x) => Math.Clamp((int)Math.Round((start + x / Math.Max(1, ActualWidth) * length) *
+        settings.FramesPerSecond), 0, AnimationTimeline.FrameCount(settings) - 1);
+
+    public int HitKey(double x)
+    {
+        for (int key = 0; key < settings.KeyFrames; key++)
+            if (Math.Abs(At(AnimationTimeline.KeyPosition(settings, key)) - x) <= 5) return key;
+        return -1;
+    }
+
     protected override void OnRender(DrawingContext context)
     {
         double width = ActualWidth;
@@ -323,16 +423,14 @@ internal sealed class TimelineGraph : FrameworkElement
         context.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, width, ActualHeight));
         double middle = ActualHeight / 2;
         context.DrawLine(new Pen(Track, 1), new Point(0, middle), new Point(width, middle));
-        int stride = settings.TransitionFrames + 1;
-        int frames = AnimationTimeline.FrameCount(settings);
-        double At(double frame) => 5 + frame / Math.Max(1, frames - 1) * Math.Max(0, width - 10);
-        if (frames <= 160)
-            for (int frame = 1; frame < frames; frame++)
-                if (frame % stride != 0)
-                    context.DrawLine(new Pen(Track, 1), new Point(At(frame), middle - 3), new Point(At(frame), middle + 3));
+        int first = FrameAt(0), end = FrameAt(width);
+        if (end - first <= 160)
+            for (int frame = first; frame <= end; frame++)
+                context.DrawLine(new Pen(Track, 1), new Point(At(frame), middle - 3), new Point(At(frame), middle + 3));
         for (int key = 0; key < settings.KeyFrames; key++)
         {
-            double x = At(key * stride);
+            double x = At(AnimationTimeline.KeyPosition(settings, key));
+            if (x < 0 || x > width) continue;
             var diamond = new StreamGeometry();
             using (var shape = diamond.Open())
             {
@@ -344,6 +442,6 @@ internal sealed class TimelineGraph : FrameworkElement
             context.DrawGeometry(Key, null, diamond);
         }
         double playhead = At(current);
-        context.DrawLine(new Pen(CursorBrush, 2), new Point(playhead, 1), new Point(playhead, ActualHeight - 1));
+        if (playhead >= 0 && playhead <= width) context.DrawLine(new Pen(CursorBrush, 2), new Point(playhead, 1), new Point(playhead, ActualHeight - 1));
     }
 }

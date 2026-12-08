@@ -34,7 +34,7 @@ public sealed class GeneratedLayerTests
             var reopened = ProjectFile.Open(path);
             var pixels = renderer.Composite(reopened);
             Assert.Equal(content, Scan(pixels));
-            Assert.Contains(Enumerable.Range(0, 256 * 256), i => pixels.Rgba[i * 4 + 3] == 0);
+            Assert.Equal(new byte[] { 255, 255, 255, 255 }, pixels.Rgba.AsSpan((128 * 256 + 128) * 4, 4).ToArray());
             Assert.True(CommandEngine.SupportsEffect(reopened.Layers.Single(layer => layer.Id == "qr"), EffectKind.ColorOverlay));
             Assert.Equal("Photoshop Sucks", Scan(SkiaRenderer.QrIcon()));
             engine.Execute(Command.Of("layer.moveContent", new PointD(10, 10), "qr"));
@@ -51,11 +51,16 @@ public sealed class GeneratedLayerTests
         var pixels = SkiaRenderer.RenderQrCode(settings, 256);
         Assert.Equal(content, Scan(pixels));
         Assert.Equal(0, pixels.Rgba[3]);
+        Assert.Equal(new byte[] { 255, 238, 187, 255 }, pixels.Rgba.AsSpan((128 * 256 + 128) * 4, 4).ToArray());
         int topMiddle = 128 * 4;
         Assert.Equal(new byte[] { 255, 238, 187, 255 }, pixels.Rgba[topMiddle..(topMiddle + 4)]);
         Assert.False(SkiaRenderer.RenderQrCode(settings with { ModuleShape = QrModuleShape.Square }, 256).Rgba
             .SequenceEqual(pixels.Rgba));
         Assert.Throws<InvalidDataException>(() => (settings with { Padding = 0 }).Validate());
+        Assert.Throws<InvalidDataException>(() => (settings with { CenterPercent = 41 }).Validate());
+        var larger = SkiaRenderer.RenderQrCode(settings with { CenterPercent = 40 }, 256);
+        Assert.True(larger.Rgba.Where((_, i) => i % 4 == 0).Count(red => red == 24) <
+            pixels.Rgba.Where((_, i) => i % 4 == 0).Count(red => red == 24));
     }
 
     [Fact]

@@ -1,6 +1,6 @@
 namespace Chop.Core;
 
-public sealed record TimelineSettings(int KeyFrames = 1, int TransitionFrames = 0, double FramesPerSecond = 24, bool Loop = false);
+public sealed record TimelineSettings(int KeyFrames = 1, int TransitionFrames = 0, double FramesPerSecond = 24, bool Loop = false, int[]? KeyPositions = null, int? TotalFrames = null);
 
 public sealed record LayerKeyState(string Id, bool Visible, double Opacity, double FillOpacity, bool TransformsEnabled,
     Transform Transform, Placement Placement, Projective? ImagePlacement, PuppetJoint? Joint, Dictionary<string, bool> Effects, string? Variant = null, PuppetMesh? Mesh = null, double? AudioTime = null);
@@ -9,13 +9,58 @@ public sealed record TimelineKeyFrame(LayerKeyState[] Layers);
 
 public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFrame[] KeyFrames)
 {
-    public static int FrameCount(TimelineSettings settings) => 1 + (settings.KeyFrames - 1) * (settings.TransitionFrames + 1);
+    public static int FrameCount(TimelineSettings settings) => settings.TotalFrames ?? 1 + (settings.KeyFrames - 1) * (settings.TransitionFrames + 1);
+
+    public static int KeyPosition(TimelineSettings settings, int key) =>
+        settings.KeyPositions?[key] ?? key * (settings.TransitionFrames + 1);
+
+    public static int KeyAt(TimelineSettings settings, int frame)
+    {
+        if (settings.KeyPositions is not { } positions)
+            return Math.Clamp(frame / (settings.TransitionFrames + 1), 0, settings.KeyFrames - 1);
+        int index = Array.BinarySearch(positions, frame);
+        return index >= 0 ? index : Math.Max(0, ~index - 1);
+    }
+
+    internal static Document EditKey(Document doc, int frame, bool insert)
+    {
+        var timeline = doc.Timeline ?? new(new(), [Capture(doc)]);
+        var settings = timeline.Settings;
+        int total = FrameCount(settings);
+        if (frame < 0 || frame >= total) throw new InvalidDataException("Choose a frame on the timeline.");
+        var positions = Enumerable.Range(0, settings.KeyFrames).Select(key => KeyPosition(settings, key)).ToList();
+        var keys = timeline.KeyFrames.ToList();
+        int index = positions.BinarySearch(frame);
+        if (insert)
+        {
+            if (index >= 0) return doc;
+            var state = Capture(AtFrameCore(doc, timeline, frame));
+            positions.Insert(~index, frame);
+            keys.Insert(~index, state);
+        }
+        else
+        {
+            if (index < 0) throw new InvalidDataException("Choose a keyframe to delete.");
+            if (keys.Count == 1) throw new InvalidDataException("Keep at least one keyframe.");
+            positions.RemoveAt(index);
+            keys.RemoveAt(index);
+        }
+        var updated = settings with { KeyFrames = keys.Count, KeyPositions = positions.ToArray(), TotalFrames = total };
+        ValidateSettings(updated);
+        return doc with { Timeline = new(updated, keys.ToArray()) };
+    }
 
     public static TimelineSettings WithDuration(TimelineSettings settings, double seconds)
     {
         ValidateSettings(settings);
         if (!double.IsFinite(seconds) || seconds <= 0)
             throw new InvalidDataException("Enter a positive duration in seconds.");
+        if (settings.KeyPositions is not null)
+        {
+            var retimed = settings with { FramesPerSecond = FrameCount(settings) / seconds };
+            ValidateSettings(retimed);
+            return retimed;
+        }
         int intervals = Math.Max(1, settings.KeyFrames - 1);
         int keys = Math.Max(2, settings.KeyFrames);
         double minimum = Math.Max(1, Math.Ceiling((seconds - 1) / intervals));
@@ -38,6 +83,14 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
         if (settings.KeyFrames is < 1 or > 1000 || settings.TransitionFrames is < 0 or > 1000 ||
             !double.IsFinite(settings.FramesPerSecond) || settings.FramesPerSecond is < 1 or > 240)
             throw new InvalidDataException("Use 1–1000 keyframes, 0–1000 transition frames, and 1–240 FPS.");
+        if (settings.KeyPositions is { } positions)
+        {
+            if (settings.TotalFrames is not (>= 1 and <= 1_000_000) || positions.Length != settings.KeyFrames ||
+                positions.Any(frame => frame < 0 || frame >= settings.TotalFrames) ||
+                positions.Zip(positions.Skip(1)).Any(pair => pair.First >= pair.Second))
+                throw new InvalidDataException("Invalid timeline keyframe positions.");
+        }
+        else if (settings.TotalFrames is not null) throw new InvalidDataException("Explicit duration requires keyframe positions.");
     }
 
     internal static void Validate(AnimationTimeline timeline)
@@ -131,11 +184,18 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
         if (doc.Timeline is not { } timeline)
             return frame == 0 ? WithAudioTime(doc, 0) : throw new InvalidDataException("Choose an existing frame.");
         if (frame < 0 || frame >= FrameCount(timeline.Settings)) throw new InvalidDataException("Choose an existing frame.");
-        int stride = timeline.Settings.TransitionFrames + 1;
-        int first = frame / stride;
-        int offset = frame % stride;
-        var materialized = Materialize(doc, timeline.KeyFrames[first], offset == 0 ? null : timeline.KeyFrames[first + 1], (double)offset / stride);
-        return WithAudioTime(materialized, frame / timeline.Settings.FramesPerSecond);
+        return WithAudioTime(AtFrameCore(doc, timeline, frame), frame / timeline.Settings.FramesPerSecond);
+    }
+
+    private static Document AtFrameCore(Document doc, AnimationTimeline timeline, int frame)
+    {
+        var settings = timeline.Settings;
+        int first = KeyAt(settings, frame);
+        int start = KeyPosition(settings, first);
+        if (frame <= start || first == settings.KeyFrames - 1)
+            return Materialize(doc, timeline.KeyFrames[first], null, 0);
+        int end = KeyPosition(settings, first + 1);
+        return Materialize(doc, timeline.KeyFrames[first], timeline.KeyFrames[first + 1], (double)(frame - start) / (end - start));
     }
 
     public static Document WithAudioTime(Document doc, double seconds)

@@ -11,7 +11,7 @@ public enum Blend
     Normal, Multiply, Screen, Overlay, Add, Darken, Lighten, ColorBurn, ColorDodge, HardLight, SoftLight,
     Difference, Exclusion, Hue, Saturation, Color, Luminosity, LinearBurn, LinearLight, VividLight, PinLight, HardMix, Subtract, Divide
 }
-public enum EffectKind { BrightnessContrast, HueSaturation, Grayscale, GaussianBlur, Transform, Opacity, BlendMode, MotionBlur, Stroke, DropShadow, BitCrush, PathFill, ColorOverlay, Glow, InnerShadow, BevelEmboss, GradientOverlay, PatternOverlay, Burn, Dodge, MonochromeNoise, ColorNoise, FilmGrain, Extrude, Noise }
+public enum EffectKind { BrightnessContrast, HueSaturation, Grayscale, GaussianBlur, Transform, Opacity, BlendMode, MotionBlur, Stroke, DropShadow, BitCrush, PathFill, ColorOverlay, Glow, InnerShadow, BevelEmboss, GradientOverlay, PatternOverlay, Burn, Dodge, MonochromeNoise, ColorNoise, FilmGrain, Extrude, Noise, Replicator }
 public enum NoiseType { Monochromatic, Color, FilmGrain }
 
 public readonly record struct PointD(double X, double Y);
@@ -32,6 +32,7 @@ public sealed record CmykColor(double Cyan, double Magenta, double Yellow, doubl
 public sealed record Effect(string Id, EffectKind Kind, bool Enabled = true, double A = 0, double B = 0, Transform? Spatial = null, Blend Mode = Blend.Normal, string Ink = "#FF000000", StrokeAlignment Alignment = StrokeAlignment.Outside,
     double Size = 0, double Spread = 0, double Opacity = 1, GradientStop[]? Stops = null, LayerTexture? Texture = null, BevelLighting? Lighting = null, bool UseGlobalLight = false, StyleContour Contour = StyleContour.Linear, CmykColor? CmykInk = null, bool PhotoshopStyle = false, double GlowRange = 50, bool PreciseGlow = false, NoiseType NoiseType = NoiseType.Monochromatic)
 {
+    public Replication? Replication { get; init; }
     [JsonIgnore] public bool ProfiledCmykStyle { get; init; }
 
     public static bool IsLegacyNoise(EffectKind kind) => kind is EffectKind.MonochromeNoise or EffectKind.ColorNoise or EffectKind.FilmGrain;

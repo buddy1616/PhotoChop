@@ -33,12 +33,12 @@ public sealed partial class SkiaRenderer
         return frame with { Pixels = result.Finish() };
     }
 
-    private sealed record ExtrusionCrop(Pixels? Pixels, int X, int Y);
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pixels, ExtrusionCrop> extrudeCrops = new();
+    private sealed record StyleSourceCrop(Pixels? Pixels, int X, int Y);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pixels, StyleSourceCrop> styleSourceCrops = new();
 
-    private static ExtrusionCrop CropExtrusionSource(Pixels source)
+    private static StyleSourceCrop CropStyleSource(Pixels source)
     {
-        var bounds = source.Native is null ? ContentBounds(source, 0, 0) : NativeBounds();
+        var bounds = source.Native is null ? ContentBounds(source, 0, 0, emptyIfTransparent: true) : NativeBounds();
         SKRect NativeBounds()
         {
             int left = source.Width, top = source.Height, right = 0, bottom = 0;
@@ -64,7 +64,7 @@ public sealed partial class SkiaRenderer
     {
         if (effect.Opacity == 0) return front;
         var original = front;
-        var crop = extrudeCrops.GetValue(original.Pixels, CropExtrusionSource);
+        var crop = styleSourceCrops.GetValue(original.Pixels, CropStyleSource);
         if (crop.Pixels is null) return front;
         front = new Frame(crop.Pixels, front.X + crop.X, front.Y + crop.Y);
         double angle = effect.A * Math.PI / 180;

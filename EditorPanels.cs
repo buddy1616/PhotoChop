@@ -743,6 +743,7 @@ public partial class MainWindow
     private Effect? EffectForm(Effect effect)
     {
         effect = effect.NormalizeNoise();
+        if (effect.Kind == EffectKind.Replicator) return EditReplicator(effect);
         if (effect.Kind == EffectKind.Noise) return EditNoiseEffect(effect);
         if (effect.Kind == EffectKind.Grayscale) return effect;
         if (effect.Kind is EffectKind.Glow or EffectKind.InnerShadow or EffectKind.BevelEmboss or
