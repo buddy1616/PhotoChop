@@ -84,6 +84,7 @@ public partial class MainWindow
             row.Children.Add(waveform);
             host.Children.Add(row);
             sampleRows.Add(waveform);
+            waveform.SetView(timelineScroll.Value, timelineViewLength);
             waveform.SetPlayhead(timelineSlider.Value / (displayedAudioSettings?.FramesPerSecond ?? 24));
             HookSampleRow(waveform, samples);
             if (restoreFocus && audioSelectionLayer == layer.Id && audioSelectionTrack == track)

@@ -25,8 +25,9 @@ public sealed partial class SkiaRenderer
         canvas.DrawRoundRect(frame, radius, radius, paint);
         paint.Color = new SKColor(Format.Color(settings.Ink));
         paint.IsAntialias = false;
-        using var clear = new SKPaint { BlendMode = SKBlendMode.Clear };
-        int center = width / 2, half = width / 16;
+        int centerSize = Math.Max(1, (int)Math.Round(width * settings.CenterPercent / 100d));
+        int centerStart = (width - centerSize) / 2;
+        int centerEnd = centerStart + centerSize;
         int version = (width - 21) / 4;
         int[] alignment = AlignmentCenters(version, width);
         for (int y = 0; y < width; y++)
@@ -36,11 +37,10 @@ public sealed partial class SkiaRenderer
             bool structural = alignmentPattern || x == 6 || y == 6 ||
                 x <= 8 && (y <= 8 || y >= width - 8) || y <= 8 && x >= width - 8 ||
                 version >= 7 && (x < 6 && y >= width - 11 || y < 6 && x >= width - 11);
-            bool hole = settings.BlankCenter && !structural && Math.Abs(x - center) <= half && Math.Abs(y - center) <= half;
-            if (!hole && !modules[y + 4][x + 4]) continue;
+            bool hole = settings.BlankCenter && !structural && x >= centerStart && x < centerEnd && y >= centerStart && y < centerEnd;
+            if (hole || !modules[y + 4][x + 4]) continue;
             var rect = SKRect.Create(offset + x * unit, offset + y * unit, unit, unit);
-            if (hole) canvas.DrawRect(rect, clear);
-            else if (settings.ModuleShape == QrModuleShape.Dot && !structural && unit >= 2)
+            if (settings.ModuleShape == QrModuleShape.Dot && !structural && unit >= 2)
             {
                 paint.IsAntialias = true;
                 canvas.DrawCircle(rect.MidX, rect.MidY, unit * .5f, paint);

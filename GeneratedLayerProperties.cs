@@ -32,7 +32,7 @@ public partial class MainWindow
             Height = 58, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         panel.Children.Add(new Label { Content = "QR content", Target = content });
         panel.Children.Add(content);
-        var center = new CheckBox { Content = "Leave center blank for an image", IsChecked = settings.BlankCenter, Margin = new Thickness(0, 5, 0, 0) };
+        var center = new CheckBox { Content = "Leave center blank with background", IsChecked = settings.BlankCenter, Margin = new Thickness(0, 5, 0, 0) };
         panel.Children.Add(center);
         var shape = new ComboBox { ItemsSource = Enum.GetValues<QrModuleShape>(), SelectedItem = settings.ModuleShape };
         panel.Children.Add(new Label { Content = "Module shape", Target = shape });
@@ -48,6 +48,9 @@ public partial class MainWindow
         }
         var radius = Number("Corner radius", settings.CornerRadius, 0, 128);
         var padding = Number("Padding (modules)", settings.Padding, 4, 24);
+        var centerSize = Number("Center width (%)", settings.CenterPercent, 10, 40);
+        centerSize.IsEnabled = center.IsChecked == true;
+        center.Click += (_, _) => centerSize.IsEnabled = center.IsChecked == true;
         panel.Children.Add(dimensions);
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var session = active;
@@ -56,7 +59,8 @@ public partial class MainWindow
         {
             if (!ReferenceEquals(active, session)) return;
             var change = new QrCodeSettings(content.Text, center.IsChecked == true, (QrModuleShape)shape.SelectedItem,
-                double.Parse(radius.Text, CultureInfo.CurrentCulture), int.Parse(padding.Text, CultureInfo.CurrentCulture), background, ink);
+                double.Parse(radius.Text, CultureInfo.CurrentCulture), int.Parse(padding.Text, CultureInfo.CurrentCulture), background, ink,
+                int.Parse(centerSize.Text, CultureInfo.CurrentCulture));
             change.Validate();
             if (session?.Engine.Current?.AllLayers().FirstOrDefault(item => item.Id == layer.Id)?.QrCode != change)
                 Run("qr.settings", change, layer.Id);
@@ -68,7 +72,7 @@ public partial class MainWindow
         colors.Children.Add(StyleFields.Swatch(dialog, "QR code color", ink, value => { ink = value; autosave.Queue(); }));
         panel.Children.Add(colors);
         panel.Children.Add(status);
-        autosave.Watch(content, center, shape, radius, padding);
+        autosave.Watch(content, center, shape, radius, padding, centerSize);
     }
 
     private void AddAudioProperties(Window dialog, Layer layer, StackPanel panel)

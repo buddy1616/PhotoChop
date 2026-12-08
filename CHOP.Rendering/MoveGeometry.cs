@@ -82,7 +82,7 @@ public sealed partial class SkiaRenderer
         return new(Unpremultiply(preview), bounds);
     }
 
-    private static SKRect ContentBounds(Pixels pixels, int x, int y)
+    private static SKRect ContentBounds(Pixels pixels, int x, int y, bool emptyIfTransparent = false)
     {
         int left = pixels.Width, right = -1, top = pixels.Height, bottom = -1;
         for (int row = 0; row < pixels.Height; row++)
@@ -98,7 +98,7 @@ public sealed partial class SkiaRenderer
                 if (left == 0 && right == pixels.Width - 1) break;
             }
         }
-        return right < 0 ? SKRect.Create(x, y, pixels.Width, pixels.Height)
+        return right < 0 ? (emptyIfTransparent ? SKRect.Empty : SKRect.Create(x, y, pixels.Width, pixels.Height))
             : SKRect.Create(x + left, y + top, right - left + 1, bottom - top + 1);
     }
 

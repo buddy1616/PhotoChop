@@ -15,12 +15,22 @@ internal sealed class TimelineSampleRow(string layerId, int track, double durati
     private readonly Dictionary<string, Geometry> silhouettes = new();
     public string LayerId { get; } = layerId;
     public int Track { get; } = track;
-    public double Duration { get; } = duration;
+    private double viewStart;
+    private double Duration { get; } = duration;
+    public double VisibleDuration { get; private set; } = duration;
+    public void SetView(double start, double length)
+    {
+        if (viewStart == start && VisibleDuration == length) return;
+        viewStart = start;
+        VisibleDuration = length;
+        silhouettes.Clear();
+        InvalidateVisual();
+    }
     public AudioSample[] Samples { get; } = samples;
     public Func<string, bool>? IsSelected { get; set; }
     public AudioSample? Ghost { get; set; }
-    public double TimeAt(double x) => Math.Clamp(x / Math.Max(1, ActualWidth) * Duration, 0, Duration);
-    private double X(double time) => time / Duration * ActualWidth;
+    public double TimeAt(double x) => Math.Clamp(viewStart + x / Math.Max(1, ActualWidth) * VisibleDuration, 0, Duration);
+    private double X(double time) => (time - viewStart) / VisibleDuration * ActualWidth;
 
     public AudioSample? Hit(Point point) => Samples.LastOrDefault(sample => point.X >= X(sample.Position) && point.X < X(sample.End));
 
@@ -57,8 +67,8 @@ internal sealed class TimelineSampleRow(string layerId, int track, double durati
 
     private void DrawSample(DrawingContext context, AudioSample sample, bool ghost)
     {
-        double left = X(sample.Position), width = X(sample.Duration);
-        if (left >= ActualWidth || width <= 0) return;
+        double left = X(sample.Position), width = sample.Duration / VisibleDuration * ActualWidth;
+        if (left >= ActualWidth || left + width <= 0 || width <= 0) return;
         var box = new Rect(left, 1, width, ActualHeight - 2);
         var outline = ghost ? Brushes.Gold : IsSelected?.Invoke(sample.Id) == true ? Brushes.DeepSkyBlue : Brushes.SlateGray;
         context.DrawRectangle(Brushes.MidnightBlue, new Pen(outline, 1), box);
@@ -101,23 +111,24 @@ internal sealed class TimelineSampleRow(string layerId, int track, double durati
             foreach (var span in sample.Spans)
             {
                 double length = span.End - span.Start;
-                double pixels = X(length), left = X(time);
+                double start = Math.Max(time, viewStart), stop = Math.Min(time + length, viewStart + VisibleDuration);
+                double sourceStart = span.Start + start - time;
                 time += length;
-                if (left >= ActualWidth) break;
-                int count = Math.Clamp((int)Math.Ceiling(Math.Min(ActualWidth - left, pixels)), 1, 1600);
-                double visible = Math.Min(1, (ActualWidth - left) / pixels);
+                if (start >= stop) continue;
+                double left = X(start), pixels = X(stop) - left, shown = stop - start;
+                int count = Math.Clamp((int)Math.Ceiling(pixels), 1, 1600);
                 var peaks = new double[count];
                 for (int i = 0; i < count; i++)
                 {
-                    double from = Math.Max(clip.TrimStart, span.Start + i * length * visible / count);
-                    double to = Math.Min(clip.End(spectrum!.Duration), span.Start + (i + 1) * length * visible / count);
+                    double from = Math.Max(clip.TrimStart, sourceStart + i * shown / count);
+                    double to = Math.Min(clip.End(spectrum!.Duration), sourceStart + (i + 1) * shown / count);
                     peaks[i] = from < to ? Math.Max(.5, spectrum.Peak(from, to) * (middle - 3)) : 0;
                 }
                 path.BeginFigure(new Point(left, middle), true, true);
                 for (int i = 0; i < count; i++)
-                    path.LineTo(new Point(left + (i + .5) * pixels * visible / count, middle - peaks[i]), true, false);
+                    path.LineTo(new Point(left + (i + .5) * pixels / count, middle - peaks[i]), true, false);
                 for (int i = count - 1; i >= 0; i--)
-                    path.LineTo(new Point(left + (i + .5) * pixels * visible / count, middle + peaks[i]), true, false);
+                    path.LineTo(new Point(left + (i + .5) * pixels / count, middle + peaks[i]), true, false);
             }
         }
         geometry.Freeze();

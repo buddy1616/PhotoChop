@@ -344,7 +344,7 @@ public sealed class CommandEngine(IRasterBackend backend)
     private static Document StoreFrame(Document document, int key, string command)
     {
         if (document.Timeline is null) return document;
-        if (command is not ("timeline.configure" or "timeline.duration")) document = AnimationTimeline.Record(document, key);
+        if (command is not ("timeline.configure" or "timeline.duration" or "timeline.insertKey" or "timeline.deleteKey")) document = AnimationTimeline.Record(document, key);
         return AnimationTimeline.AtKeyFrame(document, 0);
     }
 
@@ -388,6 +388,8 @@ public sealed class CommandEngine(IRasterBackend backend)
         "audio.samples" => "Edit Timeline Audio Samples",
         "audio.clip" => "Edit Audio Clip",
         "audio.time" => "Set Audio Time",
+        "timeline.insertKey" => "Insert Timeline Keyframe",
+        "timeline.deleteKey" => "Delete Timeline Keyframe",
         "timeline.duration" => "Set Timeline Duration",
         "qr.settings" => "Configure QR Code",
         "document.orient" => $"Image {command.Read<OrientationAction>()}",
@@ -911,6 +913,9 @@ public sealed class CommandEngine(IRasterBackend backend)
                 qr.Validate();
                 return Edit(layer => layer.Kind == LayerKind.QrCode ? layer with { QrCode = qr }
                     : throw new InvalidDataException("Select a QR code layer."));
+            case "timeline.insertKey":
+            case "timeline.deleteKey":
+                return AnimationTimeline.EditKey(doc, command.Read<int>(), command.Name == "timeline.insertKey");
             case "timeline.duration":
                 return AnimationTimeline.Configure(doc, AnimationTimeline.WithDuration(doc.Timeline?.Settings ?? new(),
                     command.Read<double>()), command.KeyFrame ?? KeyFrame);
@@ -2500,6 +2505,9 @@ public sealed class CommandEngine(IRasterBackend backend)
             case EffectKind.FilmGrain:
                 Range(effect.A, 0, 1);
                 Range(effect.B, 0, int.MaxValue);
+                break;
+            case EffectKind.Replicator:
+                (effect.Replication ?? new()).Validate();
                 break;
             case EffectKind.Extrude:
                 Range(effect.A, 0, 360);

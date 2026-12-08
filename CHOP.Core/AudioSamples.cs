@@ -114,6 +114,23 @@ public sealed record AudioSample(string Id, int Track, double Position, AudioSpa
             ordered[0].FadeIn, ordered[^1].FadeOut, envelopes.Count == 0 ? null : envelopes.ToArray());
     }
 
+    public static AudioSample[] Paste(AudioSample[] source, AudioSample[] existing, int track, double position, string[] ids)
+    {
+        if (source.Length == 0 || source.Length != ids.Length)
+            throw new InvalidDataException("Copy samples before pasting.");
+        double start = source.Min(item => item.Position);
+        var result = source.Select((item, index) => item with
+            { Id = ids[index], Position = position + (item.Position - start), Track = track }).ToArray();
+        if (result.Any(item => existing.Any(other => other.Track == track &&
+            other.Position < item.End - .000001 && other.End > item.Position + .000001)))
+        {
+            int newTrack = existing.Max(item => item.Track) + 1;
+            result = result.Select(item => item with { Track = newTrack }).ToArray();
+        }
+        Validate([.. existing, .. result]);
+        return result;
+    }
+
     public static AudioSample[] Resolve(Layer layer, double duration)
     {
         if (layer.AudioClip is not { OnTimeline: true } clip) return [];
