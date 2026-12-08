@@ -79,6 +79,30 @@ public sealed class GeneratedLayerTests
     }
 
     [Fact]
+    public void AudioClipTrimmingAndPlacementRoundTrip()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        engine.Execute(Command.Of("document.create", new NewArgs("test", 128, 64)));
+        engine.Execute(Command.Of("layer.importAudio", new AudioImport("audio", "Track",
+            Data: [.. "RIFF"u8, 4, 0, 0, 0, .. "WAVE"u8])));
+        var clip = new AudioClip(true, 2, 1, 3);
+        engine.Execute(Command.Of("audio.clip", clip, "audio"));
+        Assert.Null(clip.SourceTime(1.99, 6));
+        Assert.Equal(1, clip.SourceTime(2, 6));
+        Assert.Equal(2, clip.SourceTime(3, 6));
+        Assert.Null(clip.SourceTime(4, 6));
+        Assert.Null(clip.SourceTime(3, 2));
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".chop");
+        try
+        {
+            ProjectFile.Save(path, engine.Current!);
+            Assert.Equal(clip, ProjectFile.Open(path).AllLayers().Single(layer => layer.Id == "audio").AudioClip);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void SpectrumRespondsToAudioTimeAndAcceptsEffects()
     {
         try
@@ -107,7 +131,10 @@ public sealed class GeneratedLayerTests
         };
         var renderer = new SkiaRenderer();
         var document = new Document("test", 128, 48) { Layers = [layer] };
-        Assert.Equal(1, AudioSpectrum.Read(audio).Duration, 6);
+        var spectrum = AudioSpectrum.Read(audio);
+        Assert.Equal(1, spectrum.Duration, 6);
+        Assert.Equal(0, spectrum.Peak(.1, .2));
+        Assert.InRange(spectrum.Peak(.7, .8), .7, .8);
         Assert.All(renderer.Composite(document with { Layers = [layer with { AudioTime = .2 }] }).Rgba, b => Assert.Equal(0, b));
         var active = document with { Layers = [layer with { AudioTime = .75 }] };
         var visible = renderer.Composite(active);

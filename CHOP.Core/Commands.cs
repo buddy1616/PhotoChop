@@ -385,6 +385,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layer.moveSelection" => "Move floating pixels",
         "selection.wand" => "Magic Wand",
         "audio.visualizer" => "Configure Audio Visualizer",
+        "audio.clip" => "Edit Audio Clip",
         "audio.time" => "Set Audio Time",
         "timeline.duration" => "Set Timeline Duration",
         "qr.settings" => "Configure QR Code",
@@ -889,6 +890,11 @@ public sealed class CommandEngine(IRasterBackend backend)
                 visualizer.Settings.Validate();
                 if (visualizer.Time is { } time) Range(time, 0, double.MaxValue);
                 return Edit(layer => layer.Kind == LayerKind.Audio ? layer with { Visualizer = visualizer.Settings, AudioTime = visualizer.Time ?? layer.AudioTime }
+                    : throw new InvalidDataException("Select an audio layer."));
+            case "audio.clip":
+                var clip = command.Read<AudioClip>();
+                clip.Validate();
+                return Edit(layer => layer.Kind == LayerKind.Audio ? layer with { AudioClip = clip }
                     : throw new InvalidDataException("Select an audio layer."));
             case "audio.time":
                 double audioTime = Range(command.Read<double>(), 0, double.MaxValue);

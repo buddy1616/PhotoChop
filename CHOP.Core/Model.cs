@@ -95,6 +95,7 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
     public bool InitiallyCollapsed { get; init; }
     [JsonIgnore] public bool IsGeneratedArtwork => Kind is LayerKind.Audio or LayerKind.QrCode;
     public AudioVisualizer? Visualizer { get; init; }
+    public AudioClip? AudioClip { get; init; }
     public double AudioTime { get; init; }
     public QrCodeSettings? QrCode { get; init; }
     public AudioFormat? AudioFormat { get; init; }
