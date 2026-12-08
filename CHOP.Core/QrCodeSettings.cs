@@ -1,10 +1,18 @@
 namespace Chop.Core;
 
-public sealed record QrCodeSettings(string Content = "https://github.com/buddy1616/PhotoChop", bool BlankCenter = false)
+public enum QrModuleShape { Square, Dot }
+
+public sealed record QrCodeSettings(string Content = "https://github.com/buddy1616/PhotoChop", bool BlankCenter = false,
+    QrModuleShape ModuleShape = QrModuleShape.Square, double CornerRadius = 0, int Padding = 4,
+    string Background = "#FFFFFFFF", string Ink = "#FF000000")
 {
     public void Validate()
     {
         if (string.IsNullOrWhiteSpace(Content) || System.Text.Encoding.UTF8.GetByteCount(Content) > 512)
             throw new InvalidDataException("Enter QR content between 1 and 512 UTF-8 bytes.");
+        if (!Enum.IsDefined(ModuleShape) || !double.IsFinite(CornerRadius) || CornerRadius is < 0 or > 128 || Padding is < 4 or > 24)
+            throw new InvalidDataException("Use 4–24 modules of padding and a corner radius from 0 to 128 pixels.");
+        Format.Color(Background);
+        Format.Color(Ink);
     }
 }

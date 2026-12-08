@@ -13,32 +13,43 @@ public sealed partial class SkiaRenderer
         settings.Validate();
         using var code = QRCodeGenerator.GenerateQrCode(settings.Content, QRCodeGenerator.ECCLevel.H, forceUtf8: true, eciMode: QRCodeGenerator.EciMode.Utf8);
         var modules = code.ModuleMatrix;
-        int unit = Math.Max(1, size / modules.Count);
-        size = Math.Max(size, modules.Count);
-        int offset = (size - modules.Count * unit) / 2;
-        var pixels = new byte[checked(size * size * 4)];
-        Array.Fill(pixels, (byte)255);
-        int center = modules.Count / 2;
-        int half = (modules.Count - 8) / 16;
-        int version = (modules.Count - 29) / 4;
-        int[] alignment = AlignmentCenters(version, modules.Count - 8);
-        for (int y = 0; y < modules.Count; y++)
-        for (int x = 0; x < modules.Count; x++)
+        int width = modules.Count - 8;
+        int unit = Math.Max(1, size / (width + settings.Padding * 2));
+        int offset = (size - width * unit) / 2;
+        using var bitmap = Surface(size, size);
+        using var canvas = new SKCanvas(bitmap);
+        canvas.Clear(SKColors.Transparent);
+        using var paint = new SKPaint { Color = new SKColor(Format.Color(settings.Background)), IsAntialias = true };
+        var frame = SKRect.Create(size, size);
+        float radius = (float)Math.Min(settings.CornerRadius, Math.Min(size / 2d, offset * 2d));
+        canvas.DrawRoundRect(frame, radius, radius, paint);
+        paint.Color = new SKColor(Format.Color(settings.Ink));
+        paint.IsAntialias = false;
+        using var clear = new SKPaint { BlendMode = SKBlendMode.Clear };
+        int center = width / 2, half = width / 16;
+        int version = (width - 21) / 4;
+        int[] alignment = AlignmentCenters(version, width);
+        for (int y = 0; y < width; y++)
+        for (int x = 0; x < width; x++)
         {
-            bool hole = settings.BlankCenter && Math.Abs(x - center) <= half && Math.Abs(y - center) <= half &&
-                !(alignment.Any(a => Math.Abs(a + 4 - x) <= 2) && alignment.Any(a => Math.Abs(a + 4 - y) <= 2));
-            if (!hole && !modules[y][x]) continue;
-            for (int row = 0; row < unit; row++)
+            bool alignmentPattern = alignment.Any(a => Math.Abs(a - x) <= 2) && alignment.Any(a => Math.Abs(a - y) <= 2);
+            bool structural = alignmentPattern || x == 6 || y == 6 ||
+                x <= 8 && (y <= 8 || y >= width - 8) || y <= 8 && x >= width - 8 ||
+                version >= 7 && (x < 6 && y >= width - 11 || y < 6 && x >= width - 11);
+            bool hole = settings.BlankCenter && !structural && Math.Abs(x - center) <= half && Math.Abs(y - center) <= half;
+            if (!hole && !modules[y + 4][x + 4]) continue;
+            var rect = SKRect.Create(offset + x * unit, offset + y * unit, unit, unit);
+            if (hole) canvas.DrawRect(rect, clear);
+            else if (settings.ModuleShape == QrModuleShape.Dot && !structural && unit >= 2)
             {
-                int index = ((offset + y * unit + row) * size + offset + x * unit) * 4;
-                for (int i = 0; i < unit; i++, index += 4)
-                {
-                    pixels[index] = pixels[index + 1] = pixels[index + 2] = 0;
-                    if (hole) pixels[index + 3] = 0;
-                }
+                paint.IsAntialias = true;
+                canvas.DrawCircle(rect.MidX, rect.MidY, unit * .5f, paint);
+                paint.IsAntialias = false;
             }
+            else canvas.DrawRect(rect, paint);
         }
-        return new(size, size, pixels);
+        canvas.Flush();
+        return Unpremultiply(bitmap);
     }
 
     // ISO alignment patterns must remain intact even where they cross the center opening.

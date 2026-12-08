@@ -44,6 +44,21 @@ public sealed class GeneratedLayerTests
     }
 
     [Fact]
+    public void DottedQrWithRoundedColoredFrameStillScans()
+    {
+        const string content = "Rounded dots";
+        var settings = new QrCodeSettings(content, true, QrModuleShape.Dot, 32, 8, "#FFFFEEBB", "#FF182738");
+        var pixels = SkiaRenderer.RenderQrCode(settings, 256);
+        Assert.Equal(content, Scan(pixels));
+        Assert.Equal(0, pixels.Rgba[3]);
+        int topMiddle = 128 * 4;
+        Assert.Equal(new byte[] { 255, 238, 187, 255 }, pixels.Rgba[topMiddle..(topMiddle + 4)]);
+        Assert.False(SkiaRenderer.RenderQrCode(settings with { ModuleShape = QrModuleShape.Square }, 256).Rgba
+            .SequenceEqual(pixels.Rgba));
+        Assert.Throws<InvalidDataException>(() => (settings with { Padding = 0 }).Validate());
+    }
+
+    [Fact]
     public void AudioTimeIsKeyedAndDurationIsSetInSeconds()
     {
         var engine = new CommandEngine(new SkiaRenderer());

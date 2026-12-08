@@ -1,5 +1,4 @@
 using System.IO;
-using System.Windows.Threading;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
@@ -98,13 +97,15 @@ public partial class MainWindow
 
         if (selected.PuppetPart is { } part)
         {
+            Layer CurrentPart() => session.Engine.Current!.AllLayers().Single(item => item.Id == selected.Id);
+            var validation = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            PropertyAutoSave? configuration = null;
+            Action? refreshJointFields = null;
             if (rig.Mode == PuppetMode.Rig)
             {
                 var root = new Layer("", "(Root joint)", LayerKind.Group);
                 var parents = new[] { root }.Concat(group.Children.Where(layer => layer.Id != selected.Id)).ToArray();
                 var parent = Choice("Parent joint", parents, parents.FirstOrDefault(layer => layer.Id == part.ParentId), nameof(Layer.Name));
-                Save("Set Parent", () => Run("puppet.reparent",
-                    new PuppetReparent(parent.SelectedItem is Layer layer && layer.Id.Length > 0 ? layer.Id : null), selected.Id));
                 var px = Number("Pivot X", part.Pivot.X);
                 var py = Number("Pivot Y", part.Pivot.Y);
                 var ax = Number("Attachment X", part.Attachment.X);
@@ -114,14 +115,29 @@ public partial class MainWindow
                 var positionLock = Toggle("Lock position", part.LockPosition);
                 var rotationLock = Toggle("Lock rotation", part.LockRotation);
                 var scaleLock = Toggle("Lock scale", part.LockScale);
-                fields.Children.Add(Button("Apply Joint Settings", () => Guard(() =>
+                configuration = new PropertyAutoSave(dialog, validation, () =>
                 {
-                    if (Run("puppet.configure", part with
+                    var current = CurrentPart().PuppetPart!;
+                    var next = current with
                     {
                         Pivot = new(Read(px), Read(py)), Attachment = new(Read(ax), Read(ay)), Minimum = Optional(min), Maximum = Optional(max),
                         LockPosition = positionLock.IsChecked == true, LockRotation = rotationLock.IsChecked == true, LockScale = scaleLock.IsChecked == true
-                    }, selected.Id)) dialog.Close();
-                })));
+                    };
+                    if (next != current)
+                    {
+                        _ = session.Engine.Preview(Command.Of("puppet.configure", next, selected.Id));
+                        Run("puppet.configure", next, selected.Id);
+                    }
+                });
+                configuration.Watch(px, py, ax, ay, min, max, positionLock, rotationLock, scaleLock);
+                parent.SelectionChanged += (_, _) =>
+                {
+                    string? id = parent.SelectedItem is Layer { Id.Length: > 0 } choice ? choice.Id : null;
+                    string? previous = CurrentPart().PuppetPart!.ParentId;
+                    if (id == previous) return;
+                    if (Run("puppet.reparent", new PuppetReparent(id), selected.Id)) refreshJointFields?.Invoke();
+                    else parent.SelectedItem = parents.First(item => item.Id == (previous ?? ""));
+                };
             }
             var x = Number("Local X", part.Joint.Position.X);
             var y = Number("Local Y", part.Joint.Position.Y);
@@ -144,55 +160,42 @@ public partial class MainWindow
                 return value;
             }
 
-            PuppetJoint ReadJoint() => part.Joint with
+            var jointAutosave = new PropertyAutoSave(dialog, validation, () =>
             {
-                Position = new(ReadEdit(x, initial[0], part.Joint.Position.X, "Local X"),
-                    ReadEdit(y, initial[1], part.Joint.Position.Y, "Local Y")),
-                Rotation = ReadEdit(angle, initial[2], part.Joint.Rotation, "Local rotation"),
-                ScaleX = ReadEdit(sx, initial[3], part.Joint.ScaleX, "Scale X", PuppetJoint.MinScale, PuppetJoint.MaxScale),
-                ScaleY = ReadEdit(sy, initial[4], part.Joint.ScaleY, "Scale Y", PuppetJoint.MinScale, PuppetJoint.MaxScale)
-            };
-            var live = Toggle("Live preview", true);
-            var validation = new TextBlock { TextWrapping = TextWrapping.Wrap };
+                var current = CurrentPart().PuppetPart!;
+                var joint = current.Joint;
+                var next = joint with
+                {
+                    Position = current.LockPosition ? joint.Position : new(ReadEdit(x, initial[0], joint.Position.X, "Local X"),
+                        ReadEdit(y, initial[1], joint.Position.Y, "Local Y")),
+                    Rotation = current.LockRotation ? joint.Rotation : ReadEdit(angle, initial[2], joint.Rotation, "Local rotation"),
+                    ScaleX = current.LockScale ? joint.ScaleX : ReadEdit(sx, initial[3], joint.ScaleX, "Scale X", PuppetJoint.MinScale, PuppetJoint.MaxScale),
+                    ScaleY = current.LockScale ? joint.ScaleY : ReadEdit(sy, initial[4], joint.ScaleY, "Scale Y", PuppetJoint.MinScale, PuppetJoint.MaxScale)
+                };
+                if (next != joint) Run("puppet.joint", next, selected.Id);
+            });
+            void RefreshJointFields()
+            {
+                var current = CurrentPart().PuppetPart!;
+                var joint = current.Joint;
+                x.IsEnabled = y.IsEnabled = !current.LockPosition;
+                ((FrameworkElement)angle.Parent).IsEnabled = !current.LockRotation;
+                sx.IsEnabled = sy.IsEnabled = !current.LockScale;
+                var values = new[] { joint.Position.X, joint.Position.Y, joint.Rotation, joint.ScaleX, joint.ScaleY };
+                var boxes = new[] { x, y, angle, sx, sy };
+                jointAutosave.UpdateControls(() =>
+                {
+                    for (int i = 0; i < boxes.Length; i++)
+                        boxes[i].Text = initial[i] = values[i].ToString(CultureInfo.CurrentCulture);
+                });
+            }
+            refreshJointFields = () => { jointAutosave.Flush(); RefreshJointFields(); };
             fields.Children.Add(validation);
-            var originalPreview = preview;
-            var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(45) };
-            timer.Tick += (_, _) =>
-            {
-                timer.Stop();
-                if (!ReferenceEquals(active, session) || !ReferenceEquals(session.Engine.Current, doc)) return;
-                try
-                {
-                    preview = live.IsChecked == true
-                        ? session.Engine.Preview(doc, Command.Of("puppet.joint", ReadJoint(), selected.Id))
-                        : originalPreview;
-                    validation.Text = "";
-                    UpdateCanvas();
-                }
-                catch (Exception error) when (error is FormatException or InvalidDataException or OverflowException)
-                { validation.Text = error.Message; }
-            };
-            void QueuePreview() { timer.Stop(); timer.Start(); }
-            foreach (var box in new[] { x, y, angle, sx, sy }) box.TextChanged += (_, _) => QueuePreview();
-            live.Click += (_, _) => QueuePreview();
+            jointAutosave.Watch(x, y, angle, sx, sy);
+            jointAutosave.Saved += RefreshJointFields;
+            if (configuration is not null) configuration.Saved += refreshJointFields;
             dialog.Loaded += (_, _) => puppetPropertiesPreviewOpen = true;
-            dialog.Closed += (_, _) =>
-            {
-                timer.Stop();
-                puppetPropertiesPreviewOpen = false;
-                if (ReferenceEquals(active, session))
-                {
-                    preview = originalPreview;
-                    UpdateCanvas();
-                }
-            };
-            fields.Children.Add(Button("Apply Local Transform", () => Guard(() =>
-            {
-                var joint = ReadJoint();
-                timer.Stop();
-                preview = originalPreview;
-                if (Run("puppet.joint", joint, selected.Id)) dialog.Close();
-            })));
+            dialog.Closed += (_, _) => puppetPropertiesPreviewOpen = false;
             if (selected.Children.Any(art => art.Id == part.ActiveVariant && art.Kind == LayerKind.Raster))
             {
                 fields.Children.Add(Button("Edit Mesh on Canvas", () =>
@@ -204,7 +207,11 @@ public partial class MainWindow
             }
             var variant = Choice("Active artwork", selected.Children,
                 selected.Children.FirstOrDefault(layer => layer.Id == part.ActiveVariant), nameof(Layer.Name));
-            Save("Switch Artwork", () => variant.SelectedItem is Layer layer && Run("puppet.variant", layer.Id, selected.Id));
+            variant.SelectionChanged += (_, _) =>
+            {
+                if (variant.SelectedItem is Layer layer && layer.Id != CurrentPart().PuppetPart!.ActiveVariant)
+                    Run("puppet.variant", layer.Id, selected.Id);
+            };
             Save("Reset Joint to Rest", () => Run("puppet.pose", new PuppetPoseAction("reset", PartId: selected.Id), group.Id));
         }
         else
@@ -212,7 +219,11 @@ public partial class MainWindow
             Label("Alt-drag a limb to pose its chain. Right-drag a joint to rotate it in either mode. Left-drag to edit its pivot in Rig or move the joint in Pose.");
             var mode = Choice("Mode", Enum.GetValues<PuppetMode>(), rig.Mode);
             var show = Toggle("Show joints on canvas", rig.ShowRig);
-            Save("Apply Mode", () => Run("puppet.options", new PuppetOptions((PuppetMode)mode.SelectedItem, show.IsChecked == true), group.Id));
+            var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            fields.Children.Add(status);
+            var autosave = new PropertyAutoSave(dialog, status, () =>
+                Run("puppet.options", new PuppetOptions((PuppetMode)mode.SelectedItem, show.IsChecked == true), group.Id));
+            autosave.Watch(mode, show);
             Save("Set Current as Rest Pose", () => Run("puppet.pose", new PuppetPoseAction("setRest"), group.Id));
             Save("Restore Rest Pose", () => Run("puppet.pose", new PuppetPoseAction("reset"), group.Id));
             var poses = Choice("Saved poses", rig.Poses?.Keys.ToArray() ?? [], null);
