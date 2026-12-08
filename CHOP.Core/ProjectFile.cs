@@ -221,6 +221,7 @@ public static class ProjectFile
             {
                 layer.Visualizer?.Validate();
                 layer.AudioClip?.Validate();
+                if (layer.AudioSamples is { } samples) AudioSample.Validate(samples);
                 if (!double.IsFinite(layer.AudioTime) || layer.AudioTime < 0)
                     throw new InvalidDataException("Invalid audio time.");
             }

@@ -13,6 +13,7 @@ public sealed class AudioSpectrum
     private const int Window = 2048;
     private const int Hop = Window / 2;
     private const int Bands = 128;
+    private const int PeakWindow = 128;
     private static readonly ConditionalWeakTable<byte[], Lazy<AudioSpectrum>> cache = new();
     private static readonly double[] taper = Enumerable.Range(0, Window)
         .Select(i => .5 - .5 * Math.Cos(2 * Math.PI * i / (Window - 1))).ToArray();
@@ -55,8 +56,8 @@ public sealed class AudioSpectrum
 
     public double Peak(double start, double end)
     {
-        int first = (int)Math.Clamp(Math.Floor(start * Rate / Hop), 0, peaks.Length);
-        int last = (int)Math.Clamp(Math.Ceiling(end * Rate / Hop), first, peaks.Length);
+        int first = (int)Math.Clamp(Math.Floor(start * Rate / PeakWindow), 0, peaks.Length);
+        int last = (int)Math.Clamp(Math.Ceiling(end * Rate / PeakWindow), first, peaks.Length);
         byte peak = 0;
         for (int i = first; i < last; i++) peak = Math.Max(peak, peaks[i]);
         return peak / 255d;
@@ -101,10 +102,14 @@ public sealed class AudioSpectrum
                 append[read..].Clear();
                 count += read / sizeof(float);
                 result.Add(Analyze(samples, work));
-                float peak = 0;
-                foreach (float sample in samples.AsSpan(Hop))
-                    if (float.IsFinite(sample)) peak = Math.Max(peak, Math.Abs(sample));
-                peaks.Add((byte)Math.Round(Math.Min(1, peak) * 255));
+                int sampleCount = read / sizeof(float);
+                for (int first = 0; first < sampleCount; first += PeakWindow)
+                {
+                    float peak = 0;
+                    foreach (float sample in samples.AsSpan(Hop + first, Math.Min(PeakWindow, sampleCount - first)))
+                        if (float.IsFinite(sample)) peak = Math.Max(peak, Math.Abs(sample));
+                    peaks.Add((byte)Math.Round(Math.Min(1, peak) * 255));
+                }
                 if (read < append.Length) break;
             }
             decoder.WaitForExit();

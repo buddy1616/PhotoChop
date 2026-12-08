@@ -13,48 +13,82 @@ public partial class MainWindow
     private readonly List<AudioClipPlayer> timelinePlayers = [];
     private Layer[] displayedAudioTracks = [];
     private TimelineSettings? displayedAudioSettings;
+    private Session? audioSelectionSession;
+    private string? audioSelectionLayer;
+    private int audioSelectionTrack;
+    private readonly HashSet<string> audioSelection = [];
+    private readonly List<TimelineSampleRow> sampleRows = [];
 
     private static Layer[] TimelineAudioLayers(Document? document) => document?.AllLayers()
         .Where(layer => layer.AudioClip?.OnTimeline == true && layer.AudioData is not null).ToArray() ?? [];
 
     private void RefreshTimelineAudio(Document? document, TimelineSettings settings, int frame)
     {
+        if (!ReferenceEquals(active, audioSelectionSession))
+        {
+            audioSelectionSession = active;
+            audioSelectionLayer = null;
+            audioSelection.Clear();
+        }
         var tracks = TimelineAudioLayers(document);
         double duration = AnimationTimeline.FrameCount(settings) / settings.FramesPerSecond;
         if (settings != displayedAudioSettings || tracks.Length != displayedAudioTracks.Length ||
             !tracks.Zip(displayedAudioTracks).All(pair => pair.First.Id == pair.Second.Id && pair.First.Name == pair.Second.Name &&
-                pair.First.AudioClip == pair.Second.AudioClip && ReferenceEquals(pair.First.AudioData, pair.Second.AudioData)))
+                pair.First.AudioClip == pair.Second.AudioClip && ReferenceEquals(pair.First.AudioData, pair.Second.AudioData) &&
+                ReferenceEquals(pair.First.AudioSamples, pair.Second.AudioSamples)))
         {
+            bool restoreFocus = System.Windows.Input.Keyboard.FocusedElement is TimelineSampleRow;
             displayedAudioTracks = tracks;
             displayedAudioSettings = settings;
             timelineAudioTracks.Children.Clear();
+            sampleRows.Clear();
             foreach (var layer in tracks)
-            {
-                var waveform = new AudioWaveform { Height = 34, Duration = duration, AudioClip = layer.AudioClip! };
-                var row = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
-                var label = new TextBlock { Text = layer.Name, ToolTip = layer.Name, Width = 120, TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center };
-                DockPanel.SetDock(label, System.Windows.Controls.Dock.Left);
-                row.Children.Add(label);
-                row.Children.Add(waveform);
-                waveform.MouseLeftButtonDown += (_, e) =>
-                {
-                    if (waveform.ActualWidth > 0)
-                        timelineSlider.Value = Math.Clamp(Math.Floor(e.GetPosition(waveform).X / waveform.ActualWidth *
-                            AnimationTimeline.FrameCount(settings)), 0, timelineSlider.Maximum);
-                };
-                timelineAudioTracks.Children.Add(row);
-                _ = LoadTrackWaveform(waveform, layer.AudioData!);
-            }
+                _ = AddTimelineSampleRows(layer, duration, restoreFocus);
         }
-        foreach (DockPanel row in timelineAudioTracks.Children)
-            if (row.Children[1] is AudioWaveform waveform) waveform.SetPlayhead(frame / settings.FramesPerSecond);
+        foreach (var row in sampleRows) row.SetPlayhead(frame / settings.FramesPerSecond);
     }
 
-    private static async Task LoadTrackWaveform(AudioWaveform waveform, byte[] bytes)
+    private async Task AddTimelineSampleRows(Layer layer, double duration, bool restoreFocus)
     {
-        try { waveform.SetSpectrum(await Task.Run(() => AudioSpectrum.Read(bytes))); }
-        catch (Exception error) when (error is IOException or InvalidDataException) { waveform.ToolTip = error.Message; }
+        var host = new StackPanel();
+        timelineAudioTracks.Children.Add(host);
+        host.Children.Add(new TextBlock { Text = layer.Name + " · Loading waveform…" });
+        AudioSpectrum? spectrum = null;
+        string? errorText = null;
+        try { spectrum = await Task.Run(() => AudioSpectrum.Read(layer.AudioData!)); }
+        catch (Exception error) when (error is IOException or InvalidDataException) { errorText = error.Message; }
+        if (!timelineAudioTracks.Children.Contains(host)) return;
+        host.Children.Clear();
+        if (errorText is not null)
+            host.Children.Add(new TextBlock { Text = layer.Name + " · " + errorText });
+        var samples = AudioSample.Resolve(layer, spectrum?.Duration ?? duration);
+        var tracks = samples.Select(item => item.Track).Distinct().Order().ToArray();
+        if (tracks.Length == 0) tracks = [0];
+        foreach (int track in tracks)
+            AddTrack(track, false);
+        AddTrack(tracks[^1] + 1, true);
+
+        void AddTrack(int track, bool drop)
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
+            var label = new TextBlock
+            {
+                Text = drop ? "Drop for new track" : track == 0 ? layer.Name : $"{layer.Name} · {track + 1}",
+                ToolTip = layer.Name, Width = 120, TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(label, System.Windows.Controls.Dock.Left);
+            row.Children.Add(label);
+            var waveform = new TimelineSampleRow(layer.Id, track, duration, layer.AudioClip!, spectrum,
+                samples.Where(item => item.Track == track).ToArray()) { Height = drop ? 22 : 40 };
+            row.Children.Add(waveform);
+            host.Children.Add(row);
+            sampleRows.Add(waveform);
+            waveform.SetPlayhead(timelineSlider.Value / (displayedAudioSettings?.FramesPerSecond ?? 24));
+            HookSampleRow(waveform, samples);
+            if (restoreFocus && audioSelectionLayer == layer.Id && audioSelectionTrack == track)
+                waveform.Focus();
+        }
     }
 
     private Task StartTimelineAudio(Document doc)
@@ -63,9 +97,14 @@ public partial class MainWindow
         var opens = new List<Task>();
         foreach (var layer in TimelineAudioLayers(doc))
         {
-            var player = new AudioClipPlayer(layer.AudioClip!, error => Say($"Audio playback: {error}"));
-            timelinePlayers.Add(player);
-            opens.Add(OpenAudio(player, layer, error => Say($"Audio playback: {error}")));
+            var schedules = layer.AudioSamples is { } samples
+                ? samples.GroupBy(sample => sample.Track).Select(track => track.ToArray()).ToArray() : new AudioSample[]?[] { null };
+            foreach (var schedule in schedules)
+            {
+                var player = new AudioClipPlayer(layer.AudioClip!, error => Say($"Audio playback: {error}"), schedule);
+                timelinePlayers.Add(player);
+                opens.Add(OpenAudio(player, layer, error => Say($"Audio playback: {error}")));
+            }
         }
         return Task.WhenAll(opens);
     }
@@ -93,7 +132,20 @@ internal sealed class AudioWaveform : FrameworkElement
     private Geometry? silhouette;
     private Size silhouetteSize;
     private double playhead;
+    private double viewStart, viewLength;
     private double trimStart, trimEnd;
+
+    public void SetView(double start, double length)
+    {
+        viewStart = start;
+        viewLength = length;
+        silhouette = null;
+        InvalidateVisual();
+    }
+
+    public double TimeAt(double x) => Math.Clamp(viewStart + x / Math.Max(1, ActualWidth) * VisibleLength, 0, Duration);
+    private double VisibleLength => viewLength > 0 ? viewLength : Duration;
+    public double At(double time) => (time - viewStart) / VisibleLength * ActualWidth;
 
     public void SetSpectrum(AudioSpectrum data) { spectrum = data; silhouette = null; InvalidateVisual(); }
     public void SetPlayhead(double time) { playhead = time; InvalidateVisual(); }
@@ -113,8 +165,8 @@ internal sealed class AudioWaveform : FrameworkElement
         if (silhouette is not null) context.DrawGeometry(Brushes.LightSkyBlue, null, silhouette);
         if (TrimEditor)
         {
-            double left = Math.Clamp(trimStart / Duration * width, 0, width);
-            double right = Math.Clamp(trimEnd / Duration * width, left, width);
+            double left = Math.Clamp(At(trimStart), 0, width);
+            double right = Math.Clamp(At(trimEnd), left, width);
             var shade = new SolidColorBrush(Color.FromArgb(160, 0, 0, 0));
             context.DrawRectangle(shade, null, new Rect(0, 0, left, height));
             context.DrawRectangle(shade, null, new Rect(right, 0, width - right, height));
@@ -122,26 +174,26 @@ internal sealed class AudioWaveform : FrameworkElement
             context.DrawLine(marker, new Point(left, 0), new Point(left, height));
             context.DrawLine(marker, new Point(right, 0), new Point(right, height));
         }
-        double cursor = Math.Clamp(playhead / Duration * width, 0, width);
+        double cursor = Math.Clamp(At(playhead), 0, width);
         context.DrawLine(new Pen(Brushes.White, 1), new Point(cursor, 0), new Point(cursor, height));
     }
     private Geometry? MakeSilhouette(double width, double height)
     {
-        double start = Math.Clamp(AudioClip.Position, 0, Duration);
-
         if (spectrum is { } data)
         {
-            double length = Math.Clamp(AudioClip.End(data.Duration) - AudioClip.TrimStart, 0, Duration - start);
-            double x = start / Duration * width;
-            double extent = length / Duration * width;
+            double start = Math.Max(viewStart, AudioClip.Position);
+            double end = Math.Min(viewStart + VisibleLength, AudioClip.Position + AudioClip.End(data.Duration) - AudioClip.TrimStart);
+            double length = end - start;
+            double x = At(start), extent = length / VisibleLength * width;
+            double sourceStart = AudioClip.TrimStart + start - AudioClip.Position;
             if (extent > 0)
             {
                 var geometry = new StreamGeometry();
                 int columns = Math.Clamp((int)Math.Ceiling(extent), 1, 1800);
                 var peaks = new double[columns];
                 for (int i = 0; i < columns; i++)
-                    peaks[i] = Math.Max(.6, data.Peak(AudioClip.TrimStart + i * length / columns,
-                        AudioClip.TrimStart + (i + 1) * length / columns) * (height / 2 - 3));
+                    peaks[i] = Math.Max(.6, data.Peak(sourceStart + i * length / columns,
+                        sourceStart + (i + 1) * length / columns) * (height / 2 - 3));
                 using (var path = geometry.Open())
                 {
                     double middle = height / 2;

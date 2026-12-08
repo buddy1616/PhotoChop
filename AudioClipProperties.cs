@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Threading;
 using Chop.Core;
 using Chop.Rendering;
@@ -16,6 +18,7 @@ public partial class MainWindow
         var add = new CheckBox { Content = "Add to timeline", IsChecked = clip.OnTimeline };
         var position = new TextBox { Width = 68, Text = clip.Position.ToString(CultureInfo.CurrentCulture) };
         NumericWheel.Enable(position, 0);
+        position.IsEnabled = layer.AudioSamples is null;
         var fields = new WrapPanel();
         fields.Children.Add(add);
         fields.Children.Add(new Label { Content = "Timeline start (seconds)", Target = position });
@@ -88,12 +91,53 @@ public partial class MainWindow
         var wave = new AudioWaveform { Duration = duration, TrimEditor = true, Height = 94 };
         wave.SetSpectrum(spectrum);
         panel.Children.Add(wave);
+        double viewLength = duration;
+        var scroll = new ScrollBar { Orientation = Orientation.Horizontal, Minimum = 0, Maximum = 0, ViewportSize = duration };
+        panel.Children.Add(scroll);
+        scroll.ValueChanged += (_, _) => wave.SetView(scroll.Value, viewLength);
+        void Zoom(double factor, double anchor)
+        {
+            double time = scroll.Value + viewLength * anchor;
+            viewLength = Math.Clamp(viewLength * factor, Math.Min(duration, .02), duration);
+            scroll.Maximum = duration - viewLength;
+            scroll.ViewportSize = viewLength;
+            scroll.SmallChange = viewLength / 16;
+            scroll.LargeChange = viewLength * .8;
+            scroll.Value = Math.Clamp(time - viewLength * anchor, 0, scroll.Maximum);
+            wave.SetView(scroll.Value, viewLength);
+        }
+        var zoom = new WrapPanel();
+        zoom.Children.Add(Button("Zoom In", () => Zoom(.5, .5)));
+        zoom.Children.Add(Button("Zoom Out", () => Zoom(2, .5)));
+        zoom.Children.Add(Button("Fit", () => Zoom(duration / viewLength, .5)));
+        panel.Children.Add(zoom);
+        wave.PreviewMouseWheel += (_, e) =>
+        {
+            Zoom(Math.Pow(.8, e.Delta / 120d), Math.Clamp(e.GetPosition(wave).X / Math.Max(1, wave.ActualWidth), 0, 1));
+            e.Handled = true;
+        };
         var start = StyleFields.Range(Math.Min(clip.TrimStart, duration), 0, duration);
         var end = StyleFields.Range(clip.End(duration), 0, duration);
         panel.Children.Add(new Label { Content = "Start (seconds)", Target = start.Input });
         panel.Children.Add(start.Row);
         panel.Children.Add(new Label { Content = "End (seconds)", Target = end.Input });
         panel.Children.Add(end.Row);
+        Slider? marker = null;
+        void MoveMarker(double x)
+        {
+            if (marker == start.Slider) marker.Value = Math.Min(wave.TimeAt(x), Math.Max(0, end.Slider.Value - .0001));
+            if (marker == end.Slider) marker.Value = Math.Max(wave.TimeAt(x), Math.Min(duration, start.Slider.Value + .0001));
+        }
+        wave.MouseLeftButtonDown += (_, e) =>
+        {
+            double x = e.GetPosition(wave).X;
+            marker = Math.Abs(x - wave.At(start.Slider.Value)) <= Math.Abs(x - wave.At(end.Slider.Value)) ? start.Slider : end.Slider;
+            wave.CaptureMouse();
+            MoveMarker(x);
+        };
+        wave.MouseMove += (_, e) => { if (wave.IsMouseCaptured) MoveMarker(e.GetPosition(wave).X); };
+        wave.MouseLeftButtonUp += (_, _) => { marker = null; wave.ReleaseMouseCapture(); };
+        wave.LostMouseCapture += (_, _) => marker = null;
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var audition = new AudioAudition(layer, error => status.Text = error, wave.SetPlayhead);
         var session = active;
