@@ -380,6 +380,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layer.contentAwareFill" => "Content-Aware Fill",
         "layer.warpPixels" => "Transform layer pixels",
         "layer.move" => "Move layer",
+        "layer.align" => "Align Layer",
         "layer.moveContent" => "Move Layer Content",
         "layers.moveContent" => "Move Layers",
         "layer.moveSelection" => "Move floating pixels",
@@ -1037,7 +1038,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                     throw new InvalidDataException("Choose a canvas anchor.");
                 int sx = (int)((long)(canvas.Width - doc.Width) * canvas.AnchorX / 2);
                 int sy = (int)((long)(canvas.Height - doc.Height) * canvas.AnchorY / 2);
-                return Reframe(doc, canvas.Width, canvas.Height, sx, sy, 1, 1);
+                return backend.TrimCanvasPadding(Reframe(doc, canvas.Width, canvas.Height, sx, sy, 1, 1));
             case "document.resizeImage":
                 var size = command.Read<ResizeImageArgs>();
                 Format.Dimensions(size.Width, size.Height);
@@ -1567,6 +1568,30 @@ public sealed class CommandEngine(IRasterBackend backend)
                     RequireEditableSubtree(layers, [layer]);
                     return backend.MoveLayerContent(doc, layer, contentDelta);
                 });
+            case "layer.align":
+            {
+                var alignment = command.Read<LayerAlignment>();
+                if (!Enum.IsDefined(alignment)) throw new InvalidDataException("Choose a layer alignment.");
+                var layer = Wanted();
+                EnsureEditable(layers, layer.Id);
+                if (!LayerContentMove.Supports(layer)) throw new InvalidDataException("Select a movable layer.");
+                if (backend.RenderedLayerBounds(doc, layer.Id) is not { } bounds) return doc;
+                var viewport = doc.Selection ?? new Area(0, 0, doc.Width, doc.Height);
+                var delta = alignment switch
+                {
+                    LayerAlignment.Left => new PointD(viewport.X - bounds.X, 0),
+                    LayerAlignment.Center => new PointD(viewport.X - bounds.X + (viewport.Width - bounds.Width) / 2d, 0),
+                    LayerAlignment.Right => new PointD(viewport.X - bounds.X + viewport.Width - bounds.Width, 0),
+                    LayerAlignment.Top => new PointD(0, viewport.Y - bounds.Y),
+                    LayerAlignment.Middle => new PointD(0, viewport.Y - bounds.Y + (viewport.Height - bounds.Height) / 2d),
+                    _ => new PointD(0, viewport.Y - bounds.Y + viewport.Height - bounds.Height)
+                };
+                if (delta == default) return doc;
+                if (layer.IsLayoutObject || layer.PuppetPart is not null)
+                    return Apply(doc, Command.Of("layer.moveContent", delta, layer.Id));
+                var local = backend.ToParentSpace(doc, layer, PuppetRig.Translation(delta.X, delta.Y));
+                return Edit(item => item.TranslatePlacement(new(local.C / item.Placement.ScaleX, local.F / item.Placement.ScaleY)));
+            }
             case "layer.move":
                 if (Wanted().Kind is LayerKind.Effect or LayerKind.Fill) throw new InvalidDataException("This layer type cannot be moved.");
                 var movement = command.Read<PointD>();

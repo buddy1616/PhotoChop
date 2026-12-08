@@ -232,6 +232,7 @@ public interface IRasterBackend
     RasterEdit PaintArea(Document document, Layer layer, Area bounds, Func<int, int, bool> contains, uint color);
     RasterEdit PaintGradient(Document document, Layer layer, Area bounds, GradientArgs gradient);
     RasterEdit RasterizeLayer(Document document, Layer layer);
+    Area? RenderedLayerBounds(Document document, string id);
     RasterEdit? ResolveRaster(Layer layer);
     Projective ParentCoordinates(Document document, Layer layer);
     Projective ToParentSpace(Document document, Layer layer, Projective transform);
@@ -239,6 +240,7 @@ public interface IRasterBackend
     RasterEdit? TransformPixels(Document document, Layer layer, Area selection, Projective transform);
     Layer MoveLayerContent(Document document, Layer layer, PointD worldDelta);
     Layer PrepareRasterEditing(Document document, Layer layer);
+    Document TrimCanvasPadding(Document document);
     PixelSelection? BucketRegion(Document document, Layer layer, BucketArgs options, bool clipToSelection = true, bool sealMatchingEdges = false);
     Layer? MoveSelection(Document document, Layer layer, Area selection, int dx, int dy);
     RasterEdit ClearSelection(Document document, Layer layer);

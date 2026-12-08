@@ -11,12 +11,22 @@ public sealed record Replication(ReplicationDirection Horizontal = ReplicationDi
     ReplicationType Type = ReplicationType.Grid, ReplicationAxis Axis = ReplicationAxis.Horizontal,
     int Spokes = 8, int Radius = 64, ReplicationCenterDirection CenterDirection = ReplicationCenterDirection.Left,
     int RandomCopies = 12, int RandomSpread = 100, int Seed = 1,
-    int FractalDepth = 3, int FractalDistance = 80, int FractalScalePercent = 50)
+    int FractalDepth = 3, int FractalDistance = 80, int FractalScalePercent = 50, double? CenterAngle = null)
 {
+    public double RadialAngle() => CenterAngle ?? CenterDirection switch
+    {
+        ReplicationCenterDirection.Right => 0,
+        ReplicationCenterDirection.Top => 270,
+        ReplicationCenterDirection.Bottom => 90,
+        _ => 180
+    };
+
     public void Validate()
     {
         if (!Enum.IsDefined(Type) || !Enum.IsDefined(Axis) || !Enum.IsDefined(CenterDirection))
             throw new InvalidDataException("Choose a valid replication type, axis, and center direction.");
+        if (CenterAngle is { } angle && (!double.IsFinite(angle) || angle is < 0 or > 360))
+            throw new InvalidDataException("Enter a center angle between 0 and 360 degrees.");
         if (Spokes is < 1 or > 128 || Radius is < 0 or > Format.MaxDimension)
             throw new InvalidDataException("Use 1–128 spokes and a nonnegative distance from center.");
         if (RandomCopies is < 0 or > 128 || RandomSpread is < 0 or > Format.MaxDimension || Seed < 0)
