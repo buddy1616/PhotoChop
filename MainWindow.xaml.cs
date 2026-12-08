@@ -178,6 +178,7 @@ public partial class MainWindow : Window
         Closed += (_, _) => System.Windows.Interop.ComponentDispatcher.ThreadFilterMessage -= TextEditorKeyMessage;
         InputManager.Current.PreProcessInput += WorkspaceShortcuts;
         Closed += (_, _) => InputManager.Current.PreProcessInput -= WorkspaceShortcuts;
+        Closed += (_, _) => { timelineClock.Stop(); StopTimelineAudio(); };
         Dock.Theme = new AvalonDock.Themes.Vs2013DarkTheme();
         Dock.AllowMixedOrientation = true;
         Dock.LayoutFloatingWindowControlCreated += (_, e) =>
@@ -1064,6 +1065,7 @@ public partial class MainWindow : Window
     private void RemoveSession(Session session)
     {
         if (!sessions.Remove(session)) return;
+        if (ReferenceEquals(session, timelinePlaying)) StopTimeline();
         session.ReleaseSharedViewport();
         _ = gpu?.ReleaseDocument(session.GpuResources);
         if (sessions.Count == 0)
@@ -1184,7 +1186,7 @@ public partial class MainWindow : Window
         }
         canvas.ImageWidth = doc.Width;
         canvas.ImageHeight = doc.Height;
-        if (preview is null && editingText?.Draft is null && paintGesture is null && !active.KeepPaintFrame && !active.KeepTextFrame &&
+        if (timelinePlaying is null && active.TimelineTween is null && preview is null && editingText?.Draft is null && paintGesture is null && !active.KeepPaintFrame && !active.KeepTextFrame &&
             active.MaskOnly is null && !active.VectorMaskOnly && active.ChannelView is null or "composite") canvas.Frame = active.Frame is { } priorFrame &&
             priorFrame.PixelWidth == doc.Width && priorFrame.PixelHeight == doc.Height ? priorFrame : null;
         canvas.Guides = preferences.ShowGuides ? doc.Guides : [];

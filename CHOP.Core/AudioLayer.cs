@@ -41,3 +41,21 @@ public sealed record AudioVisualizer(AudioVisualizerStyle Style = AudioVisualize
         if (FrequencyColors is not null) GradientRamp.Validate(FrequencyColors);
     }
 }
+
+public sealed record AudioClip(bool OnTimeline = false, double Position = 0, double TrimStart = 0, double? TrimEnd = null)
+{
+    public void Validate()
+    {
+        if (!double.IsFinite(Position) || Position < 0 || !double.IsFinite(TrimStart) || TrimStart < 0 ||
+            TrimEnd is { } end && (!double.IsFinite(end) || end <= TrimStart))
+            throw new InvalidDataException("Enter a nonnegative timeline position and a trim end after the start.");
+    }
+
+    public double End(double duration) => Math.Min(duration, TrimEnd ?? duration);
+
+    public double? SourceTime(double timelineTime, double duration)
+    {
+        double time = TrimStart + (timelineTime - Position);
+        return time >= TrimStart && time < End(duration) ? time : null;
+    }
+}

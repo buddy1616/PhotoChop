@@ -105,7 +105,9 @@ public partial class MainWindow
         panel.Children.Add(sides);
         var colors = settings.FrequencyColors ?? DefaultRamp("#FF37DBEF", "#FFFF5C91");
         var session = active;
+        AudioSpectrum? analysis = null;
         bool ready = false, closed = false, timeChanged = false;
+        AddAudioClipProperties(dialog, layer, panel, () => analysis, () => time.Slider.Value);
         var autosave = new PropertyAutoSave(dialog, validation, () =>
         {
             if (!ReferenceEquals(active, session)) return;
@@ -131,6 +133,7 @@ public partial class MainWindow
             {
                 var spectrum = await Task.Run(() => AudioSpectrum.Read(audio));
                 if (closed) return;
+                analysis = spectrum;
                 time = StyleFields.Range(Math.Min(layer.AudioTime, spectrum.Duration), 0, spectrum.Duration);
                 timeHost.Content = time.Row;
                 time.Slider.ValueChanged += (_, _) => { timeChanged = true; autosave.Queue(); };

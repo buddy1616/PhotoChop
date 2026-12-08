@@ -25,7 +25,9 @@ public partial class MainWindow
     private LayoutAnchorable? timelineDock;
     private Session? timelinePlaying;
     private long timelineStart;
+    private int timelinePlaybackRequest;
     private int timelineStartFrame;
+    private double lastAudioPosition;
     private bool updatingTimeline;
     private bool seekingTimeline;
     private TimelineSettings? lastTimelineSettings;
@@ -50,6 +52,8 @@ public partial class MainWindow
         settings.Children.Add(Button("Set Duration", SetTimelineDuration));
         timelineDurationUnit.SelectionChanged += (_, _) => UpdateDurationField(active?.Engine.Current?.Timeline?.Settings ?? new());
         panel.Children.Add(settings);
+        timelineGraph.Margin = new Thickness(120, 0, 0, 0);
+        timelineSlider.Margin = new Thickness(120, 0, 0, 0);
         panel.Children.Add(timelineGraph);
         panel.Children.Add(timelineSlider);
         var playback = new WrapPanel();
@@ -80,7 +84,11 @@ public partial class MainWindow
                 Math.Max(1, timelineGraph.ActualWidth - 10), 0, 1) * timelineSlider.Maximum);
         };
         timelineClock.Tick += (_, _) => AdvanceTimeline();
-        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var dock = new DockPanel();
+        DockPanel.SetDock(panel, System.Windows.Controls.Dock.Top);
+        dock.Children.Add(panel);
+        dock.Children.Add(new ScrollViewer { Content = timelineAudioTracks, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        return dock;
     }
 
     private void ShowTimeline(bool show)
@@ -98,7 +106,7 @@ public partial class MainWindow
             var center = root.Children.FirstOrDefault(child => child == documentPane ||
                 child is ILayoutContainer branch && branch.Descendents().OfType<LayoutDocumentPane>().Any());
             if (center is null) return;
-            var bottom = new LayoutAnchorablePane { DockHeight = new GridLength(168), DockMinHeight = 100 };
+            var bottom = new LayoutAnchorablePane { DockHeight = new GridLength(226), DockMinHeight = 135 };
             timelineDock = NewPanel(TimelinePaneName);
             timelineDock.Hiding += (_, _) => { StopTimeline(); SnapTimelineToKey(); };
             bottom.Children.Add(timelineDock);
@@ -166,6 +174,7 @@ public partial class MainWindow
                 ? $"Frame {frame + 1} / {total}  ·  Keyframe {frame / stride + 1}"
                 : $"Frame {frame + 1} / {total}  ·  Transition";
             timelineGraph.Refresh(settings, frame);
+            RefreshTimelineAudio(active?.Engine.Current, settings, frame);
         }
         finally { updatingTimeline = false; }
     }
@@ -219,42 +228,56 @@ public partial class MainWindow
         SeekTimeline(last ? (int)timelineSlider.Maximum : 0, refresh: true);
     }
 
-    private void PlayTimeline()
+    private async void PlayTimeline()
     {
-        if (active is not { } session || session.Engine.Current is not { Timeline.Settings: { KeyFrames: > 1 } settings } doc) return;
+        if (active is not { } session || session.Engine.Current is not { } doc) return;
+        var settings = doc.Timeline?.Settings ?? new();
+        if (AnimationTimeline.FrameCount(settings) <= 1 && TimelineAudioLayers(doc).Length == 0) return;
         if (doc.Floating is not null) { Say("Deselect to commit floating pixels before playing."); return; }
         FinishTextEdit();
         CancelTransform();
         CancelPathEditing();
         CancelGesture();
+        StopTimeline();
         timelinePlaying = session;
+        int request = ++timelinePlaybackRequest;
         int frame = (int)timelineSlider.Value;
+        await StartTimelineAudio(doc);
+        if (request != timelinePlaybackRequest || !ReferenceEquals(active, session)) return;
         timelineStartFrame = frame == AnimationTimeline.FrameCount(settings) - 1 ? 0 : frame;
         timelineStart = Stopwatch.GetTimestamp();
         SeekTimeline(timelineStartFrame, refresh: false);
         timelineClock.Start();
+        lastAudioPosition = timelineStartFrame / settings.FramesPerSecond;
+        foreach (var player in timelinePlayers) player.Sync(lastAudioPosition);
     }
 
     private void AdvanceTimeline()
     {
-        if (!ReferenceEquals(active, timelinePlaying) || timelinePlaying?.Engine.Current?.Timeline is not { } timeline)
+        if (!ReferenceEquals(active, timelinePlaying) || timelinePlaying?.Engine.Current is not { } document)
         { StopTimeline(); return; }
-        if (rendering) return;
-        int total = AnimationTimeline.FrameCount(timeline.Settings);
-        double elapsed = Math.Floor(Stopwatch.GetElapsedTime(timelineStart).TotalSeconds * timeline.Settings.FramesPerSecond);
-        if (elapsed + timelineStartFrame >= total && timelineLoop.IsChecked != true)
+        var settings = document.Timeline?.Settings ?? new();
+        int total = AnimationTimeline.FrameCount(settings);
+        double elapsed = Stopwatch.GetElapsedTime(timelineStart).TotalSeconds + timelineStartFrame / settings.FramesPerSecond;
+        double duration = total / settings.FramesPerSecond;
+        if (elapsed >= duration && !settings.Loop)
         {
-            SeekTimeline(total - 1, refresh: true);
             StopTimeline();
+            SeekTimeline(total - 1, refresh: false);
             return;
         }
-        int frame = (int)((elapsed + timelineStartFrame) % total);
-        if (frame != timelinePlaying.TimelineDisplayFrame) SeekTimeline(frame, refresh: false);
+        double position = elapsed % duration;
+        foreach (var player in timelinePlayers) player.Sync(position, seek: position < lastAudioPosition);
+        lastAudioPosition = position;
+        int frame = Math.Min(total - 1, (int)(position * settings.FramesPerSecond));
+        if (!rendering && frame != timelinePlaying.TimelineDisplayFrame) SeekTimeline(frame, refresh: false);
     }
 
     private void StopTimeline()
     {
+        timelinePlaybackRequest++;
         timelineClock.Stop();
+        StopTimelineAudio();
         if (timelinePlaying is { } session)
         {
             timelinePlaying = null;

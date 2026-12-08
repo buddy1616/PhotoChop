@@ -25,12 +25,14 @@ public sealed class AudioSpectrum
             .Select(index => Complex.FromPolarCoordinates(1, -2 * Math.PI * index / (1 << stage))).ToArray()).ToArray();
 
     private readonly byte[][] spectra;
+    private readonly byte[] peaks;
     public double Duration { get; }
 
-    private AudioSpectrum(double duration, byte[][] spectra)
+    private AudioSpectrum(double duration, byte[][] spectra, byte[] peaks)
     {
         Duration = duration;
         this.spectra = spectra;
+        this.peaks = peaks;
     }
 
     public static AudioSpectrum Read(byte[] audio) => cache.GetValue(audio,
@@ -49,6 +51,15 @@ public sealed class AudioSpectrum
             b = Math.Max(b, spectra[second][i]);
         }
         return (a + (b - a) * (position - first)) / 255;
+    }
+
+    public double Peak(double start, double end)
+    {
+        int first = (int)Math.Clamp(Math.Floor(start * Rate / Hop), 0, peaks.Length);
+        int last = (int)Math.Clamp(Math.Ceiling(end * Rate / Hop), first, peaks.Length);
+        byte peak = 0;
+        for (int i = first; i < last; i++) peak = Math.Max(peak, peaks[i]);
+        return peak / 255d;
     }
 
     private static AudioSpectrum Decode(byte[] audio)
@@ -78,6 +89,7 @@ public sealed class AudioSpectrum
             var samples = new float[Window];
             var work = new Complex[Window];
             var result = new List<byte[]>();
+            var peaks = new List<byte>();
             var stream = decoder.StandardOutput.BaseStream;
             long count = 0;
             while (true)
@@ -89,6 +101,10 @@ public sealed class AudioSpectrum
                 append[read..].Clear();
                 count += read / sizeof(float);
                 result.Add(Analyze(samples, work));
+                float peak = 0;
+                foreach (float sample in samples.AsSpan(Hop))
+                    if (float.IsFinite(sample)) peak = Math.Max(peak, Math.Abs(sample));
+                peaks.Add((byte)Math.Round(Math.Min(1, peak) * 255));
                 if (read < append.Length) break;
             }
             decoder.WaitForExit();
@@ -96,7 +112,7 @@ public sealed class AudioSpectrum
             if (decoder.ExitCode != 0 || count == 0)
                 throw new InvalidDataException(string.IsNullOrWhiteSpace(error) ? "No playable audio was found." : error.Trim());
             input.GetAwaiter().GetResult();
-            return new(count / (double)Rate, result.ToArray());
+            return new(count / (double)Rate, result.ToArray(), peaks.ToArray());
         }
         finally
         {
