@@ -63,7 +63,7 @@ public sealed partial class SkiaRenderer
 
     private static Pixels? AudioRaster(Layer layer)
     {
-        if (layer is not { AudioData: { } audio, Visualizer: { Style: AudioVisualizerStyle.Spectrum } settings })
+        if (layer.AudioTime < 0 || layer is not { AudioData: { } audio, Visualizer: { Style: AudioVisualizerStyle.Spectrum } settings })
             return null;
         AudioSpectrum spectrum;
         try { spectrum = AudioSpectrum.Read(audio); }

@@ -68,6 +68,7 @@ public partial class MainWindow : Window
         public WindowsGpuCompositor.DocumentResources GpuResources { get; } = new();
         public System.Windows.Media.Imaging.BitmapSource? Frame { get; set; }
         public Document? Rendered { get; set; }
+        public Document? RenderedVisual { get; set; }
         public SharedViewportImage? SharedViewport { get; set; }
         public bool SharedViewportUnavailable { get; set; }
         public Document? SharedFrameDocument { get; set; }
@@ -1226,6 +1227,10 @@ public partial class MainWindow : Window
                     preview is null ? textEdit?.Draft : null;
                 var textCommand = textDraft is null ? null : textEdit?.DraftCommand;
                 var target = preview ?? textDraft ?? session.TimelineTween ?? snapshot;
+                double keyedTime = KeyPlaybackTime(session, snapshot);
+                if (!ReferenceEquals(target, session.TimelineTween))
+                    target = AnimationTimeline.WithAudioTime(target, keyedTime);
+                var renderedVisual = session.Rendered is { } saved ? session.RenderedVisual ?? saved : null;
                 var move = gesture == "Move" ? moveOriginal : null;
                 var shift = selectionDragDelta;
                 string? targetId = moveId;
@@ -1238,7 +1243,7 @@ public partial class MainWindow : Window
                     ? target.AllLayers().FirstOrDefault(layer => layer.Id == maskId && layer.Mask is not null) : null;
                 var vectorLayer = session.VectorMaskOnly && session.VectorMaskTarget is { } vectorId
                     ? target.AllLayers().FirstOrDefault(layer => layer.Id == vectorId && layer.VectorMask is not null) : null;
-                bool cached = !isPreview && maskLayer is null && vectorLayer is null && channel is null && session.Rendered is { } prior &&
+                bool cached = !isPreview && maskLayer is null && vectorLayer is null && channel is null && renderedVisual is { } prior &&
                     SkiaRenderer.SameComposite(target, prior) && (session.Frame is not null ||
                         ReferenceEquals(session.SharedFrameDocument, prior) && StrokeTone(tool) == TonalStroke.None);
                 if (!cached && modalRender && !waiting)
@@ -1249,7 +1254,7 @@ public partial class MainWindow : Window
                 }
                 var cpuComposite = paintCommand is null && shift is null && channel?.Component is not null &&
                     session.RenderBackend?.StartsWith("CPU", StringComparison.Ordinal) == true &&
-                    session.Rendered is { } source && SkiaRenderer.SameComposite(target, source) ? session.Composite : null;
+                    renderedVisual is { } source && SkiaRenderer.SameComposite(target, source) ? session.Composite : null;
                 var diagnostics = renderer.Diagnostics;
                 long requestedAt = diagnostics is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
                 diagnostics?.Count(cached ? "Document frame cache hit" : "Document frame cache miss");
@@ -1277,6 +1282,8 @@ public partial class MainWindow : Window
                         if (session.MaskOnly is { } editMask)
                             maskLayer = target.AllLayers().FirstOrDefault(layer => layer.Id == editMask && layer.Mask is not null);
                     }
+                    if (shift is not null || paintCommand is not null)
+                        target = AnimationTimeline.WithAudioTime(target, keyedTime);
                     var gpuFrame = accelerator?.TryRender(renderer, target, session.GpuResources, shareViewport);
                     if (gpuFrame?.Shared is { } shared)
                     {
@@ -1293,7 +1300,7 @@ public partial class MainWindow : Window
                     Area dirtyArea = default;
                     var dirty = accelerated is null && maskLayer is null && vectorLayer is null && channel is null &&
                         session.RenderBackend?.StartsWith("CPU", StringComparison.Ordinal) == true &&
-                        session.Rendered is { } rendered && session.Composite is { } oldFrame
+                        renderedVisual is { } rendered && session.Composite is { } oldFrame
                         ? renderer.TryCompositeDirtyStroke(rendered, target, oldFrame, out dirtyArea) : null;
                     if (dirty is not null && patchDestination is not null)
                     {
@@ -1381,6 +1388,7 @@ public partial class MainWindow : Window
                 if (!isPreview && maskLayer is null && vectorLayer is null && channel is null)
                 {
                     session.Rendered = snapshot;
+                    session.RenderedVisual = target;
                     session.RenderBackend = frame.Backend;
                     session.Composite = frame.Pixels;
                     session.Frame = frame.Bitmap;

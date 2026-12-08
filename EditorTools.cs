@@ -1198,7 +1198,7 @@ public partial class MainWindow
             return;
         if (!IsActive && !Application.Current.Windows.OfType<AvalonDock.Controls.LayoutFloatingWindowControl>().Any(host => host.IsActive))
             return;
-        if (Keyboard.FocusedElement is TextBoxBase or PasswordBox ||
+        if (Keyboard.FocusedElement is TextBoxBase or PasswordBox or TimelineSampleRow ||
             Menus.Items.OfType<MenuItem>().Any(menu => menu.IsSubmenuOpen)) return;
         var modifiers = Keyboard.Modifiers;
         Key shortcutKey = e.Key == Key.System ? e.SystemKey : e.Key;

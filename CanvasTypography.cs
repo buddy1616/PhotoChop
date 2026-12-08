@@ -243,6 +243,8 @@ public partial class MainWindow
             {
                 if (exactFrame is null) return;
                 session.Rendered = session.Engine.Current;
+                session.RenderedVisual = session.Rendered is { } rendered
+                    ? AnimationTimeline.WithAudioTime(rendered, KeyPlaybackTime(session, rendered)) : null;
                 session.Frame = exactFrame.Bitmap;
                 session.Composite = exactFrame.Pixels;
                 session.RenderBackend = exactFrame.Backend;

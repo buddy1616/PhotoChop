@@ -203,7 +203,11 @@ public partial class MainWindow
         int key = frame / stride;
         if (session.Engine.KeyFrame != key) session.Engine.SeekKeyFrame(key);
         session.TimelineDisplayFrame = frame;
-        session.TimelineTween = frame % stride == 0 ? null : AnimationTimeline.AtFrame(doc, frame);
+        var keyed = session.Engine.Current!;
+        var rendered = frame % stride == 0
+            ? AnimationTimeline.WithAudioTime(keyed, frame / settings.FramesPerSecond)
+            : AnimationTimeline.AtFrame(doc, frame);
+        session.TimelineTween = frame % stride == 0 && ReferenceEquals(keyed, rendered) ? null : rendered;
         seekingTimeline = true;
         try
         {
@@ -211,6 +215,12 @@ public partial class MainWindow
             else { RefreshTimeline(); UpdateCanvas(); }
         }
         finally { seekingTimeline = false; }
+    }
+
+    private static double KeyPlaybackTime(Session session, Document document)
+    {
+        var settings = document.Timeline?.Settings ?? new();
+        return session.Engine.KeyFrame * (settings.TransitionFrames + 1) / settings.FramesPerSecond;
     }
 
     // Transition frames are playback samples. Editing starts on the preceding keyframe.

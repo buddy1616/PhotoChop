@@ -129,12 +129,43 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
     public static Document AtFrame(Document doc, int frame)
     {
         if (doc.Timeline is not { } timeline)
-            return frame == 0 ? doc : throw new InvalidDataException("Choose an existing frame.");
+            return frame == 0 ? WithAudioTime(doc, 0) : throw new InvalidDataException("Choose an existing frame.");
         if (frame < 0 || frame >= FrameCount(timeline.Settings)) throw new InvalidDataException("Choose an existing frame.");
         int stride = timeline.Settings.TransitionFrames + 1;
         int first = frame / stride;
         int offset = frame % stride;
-        return Materialize(doc, timeline.KeyFrames[first], offset == 0 ? null : timeline.KeyFrames[first + 1], (double)offset / stride);
+        var materialized = Materialize(doc, timeline.KeyFrames[first], offset == 0 ? null : timeline.KeyFrames[first + 1], (double)offset / stride);
+        return WithAudioTime(materialized, frame / timeline.Settings.FramesPerSecond);
+    }
+
+    public static Document WithAudioTime(Document doc, double seconds)
+    {
+        Layer[] Update(Layer[] layers)
+        {
+            Layer Transform(Layer layer)
+            {
+                if (layer.Children.Length != 0)
+                {
+                    var children = Update(layer.Children);
+                    return ReferenceEquals(children, layer.Children) ? layer : layer with { Children = children };
+                }
+                if (layer.AudioClip is not { OnTimeline: true } clip || layer.Visualizer is not { Style: AudioVisualizerStyle.Spectrum })
+                    return layer;
+                double sourceTime = -1;
+                if (layer.AudioSamples is { } samples)
+                {
+                    foreach (var sample in samples.OrderBy(item => item.Track))
+                        if (sample.At(seconds, clip.TrimStart, clip.TrimEnd ?? double.PositiveInfinity) is { } source)
+                        { sourceTime = source.SourceTime; break; }
+                }
+                else sourceTime = clip.SourceTime(seconds, double.PositiveInfinity) ?? -1;
+                return sourceTime == layer.AudioTime ? layer : layer with { AudioTime = sourceTime };
+            }
+            var changed = layers.Select(Transform).ToArray();
+            return changed.SequenceEqual(layers, ReferenceEqualityComparer.Instance) ? layers : changed;
+        }
+        var layers = Update(doc.Layers);
+        return ReferenceEquals(layers, doc.Layers) ? doc : doc with { Layers = layers };
     }
 
     private static Document Materialize(Document doc, TimelineKeyFrame first, TimelineKeyFrame? second, double t)
