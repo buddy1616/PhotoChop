@@ -892,14 +892,9 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var visualizer = command.Read<AudioVisualizerEdit>();
                 visualizer.Settings.Validate();
                 if (visualizer.Time is { } time) Range(time, 0, double.MaxValue);
-                return Edit(layer =>
-                {
-                    if (layer.Kind != LayerKind.Audio) throw new InvalidDataException("Select an audio layer.");
-                    int width = visualizer.Width ?? layer.Width, height = visualizer.Height ?? layer.Height;
-                    Format.Dimensions(width, height);
-                    return layer with { Visualizer = visualizer.Settings, AudioTime = visualizer.Time ?? layer.AudioTime,
-                        Width = width, Height = height };
-                });
+                return Edit(layer => layer.Kind == LayerKind.Audio
+                    ? layer with { Visualizer = visualizer.Settings, AudioTime = visualizer.Time ?? layer.AudioTime }
+                    : throw new InvalidDataException("Select an audio layer."));
             case "audio.samples":
                 var samples = command.Read<AudioSample[]>();
                 AudioSample.Validate(samples);

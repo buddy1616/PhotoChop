@@ -114,10 +114,6 @@ public partial class MainWindow
         var highPass = AudioNumber(frequency, "High-pass (Hz)", settings.HighPassHz, 0, 11999);
         var lowPass = AudioNumber(frequency, "Low-pass (Hz)", settings.LowPassHz, 1, 12000);
         panel.Children.Add(frequency);
-        var footprint = new WrapPanel();
-        var width = AudioNumber(footprint, "Graph width (px)", layer.Width, 1, Format.MaxDimension);
-        var height = AudioNumber(footprint, "Graph height (px)", layer.Height, 1, Format.MaxDimension);
-        panel.Children.Add(footprint);
         var sides = new WrapPanel();
         var upper = new CheckBox { Content = "Upper", IsChecked = settings.Upper, Margin = new Thickness(0, 4, 8, 4) };
         var lower = new CheckBox { Content = "Lower", IsChecked = settings.Lower, Margin = new Thickness(0, 4, 8, 4) };
@@ -138,10 +134,8 @@ public partial class MainWindow
                 upper.IsChecked == true, lower.IsChecked == true, colors,
                 Int(highPass.Text), Int(lowPass.Text));
             visualizer.Validate();
-            int graphWidth = Int(width.Text), graphHeight = Int(height.Text);
-            Format.Dimensions(graphWidth, graphHeight);
             if (Run("audio.visualizer", new AudioVisualizerEdit(visualizer,
-                ready && timeChanged ? time.Slider.Value : null, graphWidth, graphHeight), layer.Id))
+                ready && timeChanged ? time.Slider.Value : null), layer.Id))
                 timeChanged = false;
         });
         panel.Children.Add(Button("Frequency Colors…", () =>
@@ -151,7 +145,7 @@ public partial class MainWindow
             autosave.Queue();
         }));
         panel.Children.Add(validation);
-        autosave.Watch(style, bands, values, upper, lower, highPass, lowPass, width, height);
+        autosave.Watch(style, bands, values, upper, lower, highPass, lowPass);
         dialog.Closed += (_, _) => closed = true;
         dialog.Loaded += async (_, _) =>
         {

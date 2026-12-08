@@ -25,7 +25,7 @@ public static class AudioLayer
     }
 }
 
-public sealed record AudioVisualizerEdit(AudioVisualizer Settings, double? Time = null, int? Width = null, int? Height = null);
+public sealed record AudioVisualizerEdit(AudioVisualizer Settings, double? Time = null);
 
 public enum AudioVisualizerStyle { None, Spectrum }
 
@@ -33,6 +33,11 @@ public sealed record AudioVisualizer(AudioVisualizerStyle Style = AudioVisualize
     int Bands = 48, int ValueSteps = 20, bool Upper = true, bool Lower = false,
     GradientStop[]? FrequencyColors = null, int HighPassHz = 0, int LowPassHz = 12000)
 {
+    public const int PixelsPerBand = 4;
+    public const int PixelsPerStep = 3;
+    public (int Width, int Height) GraphSize() =>
+        (Bands * PixelsPerBand, ValueSteps * PixelsPerStep * (Upper && Lower ? 2 : 1));
+
     public void Validate()
     {
         if (!Enum.IsDefined(Style) || Bands is < 4 or > 128 || ValueSteps is < 1 or > 128 ||
