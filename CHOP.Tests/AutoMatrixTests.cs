@@ -92,6 +92,28 @@ public sealed class AutoMatrixTests
     }
 
     [Fact]
+    public void CenterScaleAnchorsToAllVisualizerSpokesEvenInSilence()
+    {
+        var art = new Layer("visualizer", "Visualizer", LayerKind.Audio)
+        {
+            Width = 40, Height = 10, Transform = new(100, 60),
+            Visualizer = new(Style: AudioVisualizerStyle.Spectrum),
+            Effects = [new("repeat", EffectKind.Replicator)
+                { Replication = new(Type: ReplicationType.Radial, Spokes: 2, Radius: 30) }]
+        };
+        var doc = new Document("test", 240, 120)
+        {
+            Layers = [art],
+            AutoMatrixLinks = [new("scale", new(art.Id, "Transform.ScaleX.Center"), new(art.Id, "Opacity"),
+                TargetMin: 1, TargetMax: 2)]
+        };
+        var pivot = art.Visualizer.SizeOn(art).Width / 2d - 30;
+        var actual = new SkiaRenderer().ApplyAutoMatrix(doc).Layers.Single().Transform;
+        Assert.Equal(2, actual.ScaleX);
+        Assert.Equal(100 + pivot, actual.NativeMatrix().Map(pivot, 0).X, 9);
+    }
+
+    [Fact]
     public void CanvasResizeDoesNotIntroduceMotionBetweenMatchingKeys()
     {
         var engine = new CommandEngine(new SkiaRenderer());

@@ -244,7 +244,7 @@ public interface IRasterBackend
     PointD LayerPointFromCanvas(Document document, Layer layer, PointD point);
     Projective ToParentSpace(Document document, Layer layer, Projective transform);
     RasterEdit? KneadPixels(Document document, Layer layer, KneadArgs args);
-    RasterEdit? TransformPixels(Document document, Layer layer, Area selection, Projective transform);
+    RasterEdit? TransformPixels(Document document, Layer layer, Area selection, Projective transform, bool antialias = false);
     Layer MoveLayerContent(Document document, Layer layer, PointD worldDelta);
     Layer PrepareRasterEditing(Document document, Layer layer);
     Document TrimCanvasPadding(Document document);

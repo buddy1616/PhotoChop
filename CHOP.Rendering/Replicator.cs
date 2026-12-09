@@ -7,14 +7,7 @@ public sealed partial class SkiaRenderer
 {
     private static Frame Replicate(Frame frame, Replication options, bool fixedBounds)
     {
-        static (int First, int Last) Range(ReplicationDirection direction, int count) => (
-            direction is ReplicationDirection.Negative or ReplicationDirection.Both ? -count : 0,
-            direction is ReplicationDirection.Positive or ReplicationDirection.Both ? count : 0);
-
-        bool horizontal = options.Type != ReplicationType.Linear || options.Axis == ReplicationAxis.Horizontal;
-        bool vertical = options.Type != ReplicationType.Linear || options.Axis == ReplicationAxis.Vertical;
-        var (left, right) = horizontal ? Range(options.Horizontal, options.Columns) : (0, 0);
-        var (top, bottom) = vertical ? Range(options.Vertical, options.Rows) : (0, 0);
+        var (left, right, top, bottom) = ReplicationGrid(options);
         bool empty = options.Type switch
         {
             ReplicationType.Radial => options.Spokes == 1,
@@ -31,12 +24,8 @@ public sealed partial class SkiaRenderer
             frame = new Frame(content, frame.X + crop.X, frame.Y + crop.Y);
         }
         var sourceRect = SKRect.Create(frame.Pixels.Width, frame.Pixels.Height);
-        switch (options.Type)
-        {
-            case ReplicationType.Radial: return ReplicateTransformed(frame, Radial(sourceRect, options));
-            case ReplicationType.Random: return ReplicateTransformed(frame, RandomPlacement(options));
-            case ReplicationType.Fractal: return ReplicateTransformed(frame, Fractal(sourceRect, options));
-        }
+        if (ReplicationPlacements(sourceRect, options) is { } placements)
+            return ReplicateTransformed(frame, placements);
 
         int stepX = frame.Pixels.Width + options.HorizontalSpacing;
         int stepY = frame.Pixels.Height + options.VerticalSpacing;
@@ -54,6 +43,48 @@ public sealed partial class SkiaRenderer
         canvas.Flush();
         return new(Unpremultiply(destination, precision), frame.X + left * stepX, frame.Y + top * stepY);
     }
+    private static (int Left, int Right, int Top, int Bottom) ReplicationGrid(Replication options)
+    {
+        static (int First, int Last) Range(ReplicationDirection direction, int count) => (
+            direction is ReplicationDirection.Negative or ReplicationDirection.Both ? -count : 0,
+            direction is ReplicationDirection.Positive or ReplicationDirection.Both ? count : 0);
+
+        bool horizontal = options.Type != ReplicationType.Linear || options.Axis == ReplicationAxis.Horizontal;
+        bool vertical = options.Type != ReplicationType.Linear || options.Axis == ReplicationAxis.Vertical;
+        var (left, right) = horizontal ? Range(options.Horizontal, options.Columns) : (0, 0);
+        var (top, bottom) = vertical ? Range(options.Vertical, options.Rows) : (0, 0);
+        return (left, right, top, bottom);
+    }
+
+    private static IEnumerable<SKMatrix>? ReplicationPlacements(SKRect source, Replication options) => options.Type switch
+    {
+        ReplicationType.Radial => Radial(source, options),
+        ReplicationType.Random => RandomPlacement(options),
+        ReplicationType.Fractal => Fractal(source, options),
+        _ => null
+    };
+
+    private static Area ReplicatedBounds(Area area, Replication options)
+    {
+        var source = SKRect.Create(area.Width, area.Height);
+        if (ReplicationPlacements(source, options) is { } placements)
+        {
+            var bounds = PlacementBounds(source, placements);
+            return bounds with { X = area.X + bounds.X, Y = area.Y + bounds.Y };
+        }
+        var (left, right, top, bottom) = ReplicationGrid(options);
+        int stepX = area.Width + options.HorizontalSpacing, stepY = area.Height + options.VerticalSpacing;
+        return new(area.X + left * stepX, area.Y + top * stepY,
+            area.Width + (right - left) * stepX, area.Height + (bottom - top) * stepY);
+    }
+
+    private static Area PlacementBounds(SKRect source, IEnumerable<SKMatrix> placements)
+    {
+        var bounds = source;
+        foreach (var matrix in placements) bounds = SKRect.Union(bounds, matrix.MapRect(source));
+        return EnclosingPixels(bounds);
+    }
+
     private static IEnumerable<SKMatrix> Radial(SKRect sourceRect, Replication options)
     {
         double angle = options.RadialAngle() * Math.PI / 180;
@@ -95,11 +126,8 @@ public sealed partial class SkiaRenderer
     private static Frame ReplicateTransformed(Frame frame, IEnumerable<SKMatrix> placements)
     {
         var sourceRect = SKRect.Create(frame.Pixels.Width, frame.Pixels.Height);
-        var bounds = sourceRect;
         var matrices = placements.ToArray();
-        foreach (var matrix in matrices)
-            bounds = SKRect.Union(bounds, matrix.MapRect(sourceRect));
-        var area = EnclosingPixels(bounds);
+        var area = PlacementBounds(sourceRect, matrices);
         Format.Dimensions(area.Width, area.Height);
         var precision = WorkingPrecision(frame.Pixels);
         using var source = RasterBitmap(frame.Pixels, precision);

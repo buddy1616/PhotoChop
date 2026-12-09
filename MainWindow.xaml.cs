@@ -95,6 +95,7 @@ public partial class MainWindow : Window
     {
         public bool StarterLayers { get; set; } = true;
         public bool StarterWhiteFill { get; set; }
+        public string StarterFillColor { get; set; } = "#FFFFFFFF";
         public WindowPosition? WindowPosition { get; set; }
         public int Width { get; set; } = 1920;
         public int Height { get; set; } = 1080;
@@ -716,7 +717,7 @@ public partial class MainWindow : Window
     private void NewDocument()
     {
         var (width, height) = ClipboardDimensions() ?? (preferences.Width, preferences.Height);
-        var settings = NewDocumentDialog.Show(this, width, height, background, preferences.StarterLayers, preferences.StarterWhiteFill);
+        var settings = NewDocumentDialog.Show(this, width, height, background, preferences.StarterLayers, preferences.StarterWhiteFill, preferences.StarterFillColor);
         if (settings is null) return;
         Guard(() =>
         {
@@ -724,7 +725,8 @@ public partial class MainWindow : Window
             session.Engine.Execute(Command.Of("document.create", settings));
             session.ActiveId = settings.StarterLayers ? settings.Id + "-layer" : session.Engine.Current?.Layers.LastOrDefault()?.Id;
             preferences.StarterLayers = settings.StarterLayers;
-            preferences.StarterWhiteFill = settings.StarterWhiteFill;
+            preferences.StarterWhiteFill = settings.StarterFillColor is not null;
+            preferences.StarterFillColor = settings.StarterFillColor ?? preferences.StarterFillColor;
             AddSession(session);
             SavePreferences();
         });

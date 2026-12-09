@@ -1650,7 +1650,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         };
     }
 
-    public RasterEdit? TransformPixels(Document doc, Layer layer, Area selection, Projective transform)
+    public RasterEdit? TransformPixels(Document doc, Layer layer, Area selection, Projective transform, bool antialias = false)
     {
         if (ResolveRaster(layer) is not { } raster) return null;
         var source = raster.Pixels;
@@ -1659,13 +1659,15 @@ public sealed partial class SkiaRenderer : IRasterBackend
         var before = SKRect.Create(selection.X, selection.Y, selection.Width, selection.Height);
         var after = ToSkia(transform).MapRect(before);
         var reverse = transform.Inverse();
+        var localReverse = FromSkia(world).Then(reverse).Then(FromSkia(inverse));
+        bool filter = antialias && !IntegerTranslation(ToSkia(localReverse));
         var localBefore = inverse.MapRect(before);
         localBefore.Intersect(SKRect.Create(raster.X, raster.Y, source.Width, source.Height));
         var localAfter = inverse.MapRect(after);
         if (localBefore.IsEmpty) return null;
         var area = EnclosingPixels(new SKRect(Math.Min(localBefore.Left, localAfter.Left), Math.Min(localBefore.Top, localAfter.Top),
             Math.Max(localBefore.Right, localAfter.Right), Math.Max(localBefore.Bottom, localAfter.Bottom)));
-        if (doc.Color == PixelBuffer.Rgba8 && source.Native is null && doc.SelectionMask is null &&
+        if (!filter && doc.Color == PixelBuffer.Rgba8 && source.Native is null && doc.SelectionMask is null &&
             doc.Selection == selection && IntegerTranslation(world) &&
             before.Contains(world.MapRect(SKRect.Create(raster.X, raster.Y, source.Width, source.Height))))
             return TransformWholeRgbaRaster(raster, area, reverse, world.TransX, world.TransY);
@@ -1674,6 +1676,39 @@ public sealed partial class SkiaRenderer : IRasterBackend
         int SourceIndex(int x, int y) => x >= raster.X && y >= raster.Y &&
             x - raster.X < source.Width && y - raster.Y < source.Height
             ? (y - raster.Y) * source.Width + x - raster.X : -1;
+        PixelValue FilterTransformedPixel(int x, int y)
+        {
+            var origin = localReverse.Map(x + .5, y + .5);
+            var horizontal = localReverse.Map(x + 1.5, y + .5);
+            var vertical = localReverse.Map(x + .5, y + 1.5);
+            static int Samples(PointD a, PointD b)
+            {
+                double extent = Math.Max(Math.Abs(a.X - b.X), Math.Abs(a.Y - b.Y));
+                return double.IsFinite(extent) ? (int)Math.Ceiling(Math.Clamp(extent * 2, 4, 12)) : 4;
+            }
+
+            int columns = Samples(origin, horizontal), rows = Samples(origin, vertical);
+            double red = 0, green = 0, blue = 0, alpha = 0;
+            for (int sy = 0; sy < rows; sy++)
+            for (int sx = 0; sx < columns; sx++)
+            {
+                var from = localReverse.Map(x + (sx + .5) / columns, y + (sy + .5) / rows);
+                if (!double.IsFinite(from.X) || !double.IsFinite(from.Y)) continue;
+                int index = SourceIndex((int)Math.Floor(from.X), (int)Math.Floor(from.Y));
+                if (index < 0) continue;
+                var canvas = world.MapPoint((float)from.X, (float)from.Y);
+                byte coverage = doc.SelectionAmount((int)Math.Floor(canvas.X), (int)Math.Floor(canvas.Y));
+                if (coverage == 0) continue;
+                var pixel = PixelBuffer.Get(source, index);
+                double weight = pixel.A * coverage / 255d;
+                red += pixel.R * weight;
+                green += pixel.G * weight;
+                blue += pixel.B * weight;
+                alpha += weight;
+            }
+            return alpha > 0 ? new(red / alpha, green / alpha, blue / alpha, alpha / (columns * rows)) : default;
+        }
+
         bool changed = false;
         for (int y = 0; y < area.Height; y++)
         for (int x = 0; x < area.Width; x++)
@@ -1692,6 +1727,17 @@ public sealed partial class SkiaRenderer : IRasterBackend
                     if (cut < 255) buffer.CopyWithAlpha(source, original, index, alpha * (255 - cut) / 255d);
                     if (alpha != 0) changed = true;
                 }
+            }
+
+            if (filter)
+            {
+                if (lx + 1 <= localAfter.Left || lx >= localAfter.Right || ly + 1 <= localAfter.Top || ly >= localAfter.Bottom)
+                    continue;
+                var filtered = FilterTransformedPixel(lx, ly);
+                if (filtered.A <= 0) continue;
+                changed = true;
+                buffer.Set(index, filtered.Over(buffer.Get(index)));
+                continue;
             }
 
             var from = reverse.Map(point.X, point.Y);

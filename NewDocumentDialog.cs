@@ -1,13 +1,14 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using Chop.Core;
 
 namespace PhotoChop;
 
 internal static class NewDocumentDialog
 {
-    public static NewArgs? Show(Window owner, int defaultWidth, int defaultHeight, string background, bool starterLayers, bool starterWhiteFill)
+    public static NewArgs? Show(Window owner, int defaultWidth, int defaultHeight, string background, bool starterLayers, bool addFill, string fillColor)
     {
         var dialog = new Window { Owner = owner, Title = "New document", Width = 410, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false };
@@ -87,9 +88,25 @@ internal static class NewDocumentDialog
         var starter = new CheckBox { Content = "Create starter layer and group", IsChecked = starterLayers,
             Margin = new Thickness(0, 6, 0, 4) };
         panel.Children.Add(starter);
-        var white = new CheckBox { Content = "Add a white Fill layer at the bottom", IsChecked = starterWhiteFill,
-            Margin = new Thickness(0, 0, 0, 4) };
-        panel.Children.Add(white);
+        var fillRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+        var addFillLayer = new CheckBox { Content = "Add Fill Layer", IsChecked = addFill, VerticalAlignment = VerticalAlignment.Center };
+        var swatch = new Button { Width = 52, Height = 22, Margin = new Thickness(8, 0, 0, 0) };
+        void UpdateSwatch()
+        {
+            swatch.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(fillColor)!);
+            swatch.ToolTip = $"Fill layer color ({fillColor})";
+            swatch.IsEnabled = addFillLayer.IsChecked == true;
+        }
+        addFillLayer.Click += (_, _) => UpdateSwatch();
+        swatch.Click += (_, _) =>
+        {
+            if (ColorPickerDialog.Show(dialog, "Fill layer color", fillColor) is { } chosen) fillColor = chosen;
+            UpdateSwatch();
+        };
+        UpdateSwatch();
+        fillRow.Children.Add(addFillLayer);
+        fillRow.Children.Add(swatch);
+        panel.Children.Add(fillRow);
         panel.Children.Add(estimate);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var create = new Button { Content = "Create", IsDefault = true, Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(4) };
@@ -106,7 +123,7 @@ internal static class NewDocumentDialog
                 if (fill is not null) Format.Color(fill);
                 var mode = modes.SelectedIndex switch { 1 => ChannelColorMode.Grayscale, 2 => ChannelColorMode.Cmyk, _ => ChannelColorMode.Rgb };
                 var depth = depths.SelectedIndex switch { 1 => ChannelDepth.Bit16, 2 => ChannelDepth.Bit32, _ => ChannelDepth.Bit8 };
-                settings = new NewArgs(Format.Id(), w, h, fill, ppi, StarterLayers: starter.IsChecked == true, Color: new(mode, depth), StarterWhiteFill: white.IsChecked == true);
+                settings = new NewArgs(Format.Id(), w, h, fill, ppi, StarterLayers: starter.IsChecked == true, Color: new(mode, depth), StarterFillColor: addFillLayer.IsChecked == true ? fillColor : null);
                 dialog.DialogResult = true;
             }
             catch (Exception error) when (error is FormatException or InvalidDataException or OverflowException)

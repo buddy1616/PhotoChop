@@ -39,8 +39,9 @@ public partial class MainWindow
         public Command Command => Chop.Core.Command.Of(PreserveGroup ? "layer.warp" : "layer.warpPixels", Args, Id);
         public EditorCanvas.TransformImage? Image { get; set; }
         public Point Center => new(Corners.Average(p => p.X), Corners.Average(p => p.Y));
+        public bool Antialias { get; set; } = true;
         public WarpArgs Args => new(Kind, Source, Corners.Select(p => new PointD(p.X, p.Y)).ToArray(),
-            SavePivot: PivotChanged || HasPivot, CanvasPivot: HasPivot ? new(Origin.X, Origin.Y) : null);
+            SavePivot: PivotChanged || HasPivot, CanvasPivot: HasPivot ? new(Origin.X, Origin.Y) : null, Antialias: Kind == SpatialKind.FreeTransform && Antialias);
     }
 
     private TransformInteraction? interactiveTransform;
@@ -114,6 +115,18 @@ public partial class MainWindow
             }
         };
         ToolOptions.Children.Add(live);
+        if (state.Kind == SpatialKind.FreeTransform && state.Command.Name == "layer.warpPixels" &&
+            ActiveLayer() is { IsGeneratedArtwork: false, Kind: not LayerKind.Text })
+        {
+            var antialias = new CheckBox { Content = "Antialias", IsChecked = state.Antialias,
+                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            antialias.Click += (_, _) =>
+            {
+                state.Antialias = antialias.IsChecked == true;
+                if (state.Live) PreviewTransform();
+            };
+            ToolOptions.Children.Add(antialias);
+        }
         ToolOptions.Children.Add(Button("Apply", ApplyTransform, "Apply transform (Enter)"));
         ToolOptions.Children.Add(Button("Cancel", CancelTransform, "Cancel transform (Esc)"));
     }
@@ -269,7 +282,11 @@ public partial class MainWindow
         }
         if (button != MouseButton.Left) return false;
         int hit = TransformHit(state, point);
-        if (hit < 0) return true;
+        if (hit < 0)
+        {
+            if (state.Kind == SpatialKind.FreeTransform) ApplyTransform();
+            return true;
+        }
         state.Press = point;
         state.StartOrigin = state.Origin;
         state.Start = state.Corners.ToArray();

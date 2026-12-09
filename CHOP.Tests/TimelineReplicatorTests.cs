@@ -7,6 +7,26 @@ namespace Chop.Tests;
 public sealed class TimelineReplicatorTests
 {
     [Fact]
+    public void DestructiveTransformAntialiasResamplesPixelCoverage()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        engine.Execute(Command.Of("document.create", new NewArgs("test", 8, 8, StarterFillColor: "#FF334455")));
+        Assert.Equal("#FF334455", engine.Current!.Layers.Single().Color);
+
+        var layer = new Layer("ink", "Ink", LayerKind.Raster) { Pixels = new(1, 1, [255, 0, 0, 255]) };
+        var area = new Area(0, 0, 1, 1);
+        var document = new Document("test", 8, 8) { Layers = [layer], Selection = area };
+        var move = new Projective(1, 0, .5, 0, 1, 0);
+        var hard = renderer.TransformPixels(document, layer, area, move)!.Pixels.Rgba;
+        var smooth = renderer.TransformPixels(document, layer, area, move, antialias: true)!.Pixels.Rgba;
+        Assert.Equal(new byte[] { 255, 0 }, new[] { hard[3], hard[7] });
+        Assert.All(new[] { smooth[3], smooth[7] }, alpha => Assert.InRange(alpha, 127, 128));
+        Assert.Equal(255, smooth[0]);
+        Assert.Equal(255, smooth[4]);
+    }
+
+    [Fact]
     public void InsertAndDeleteKeyframesWithoutMovingOtherKeysOrChangingDuration()
     {
         var engine = new CommandEngine(new SkiaRenderer());
