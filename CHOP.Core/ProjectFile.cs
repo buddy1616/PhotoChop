@@ -156,6 +156,7 @@ public static class ProjectFile
         Format.Dimensions(doc.Width, doc.Height);
         doc.ImageOrientation?.Inverse();
         doc.ImageFlip?.Inverse();
+        AutoMatrix.Validate(doc.AutoMatrixLinks ?? throw new InvalidDataException("Invalid AutoMatrix links."));
         ChannelSamples.Validate(doc.Color);
         if (doc.Guides is null || doc.Guides.Any(guide => guide is null || !Format.ValidId(guide.Id) ||
             !Enum.IsDefined(guide.Axis) || guide.Position < 0 || guide.Position > (guide.Axis == GuideAxis.Vertical ? doc.Width : doc.Height)) ||

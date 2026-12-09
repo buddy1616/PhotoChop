@@ -17,8 +17,8 @@ public sealed partial class SkiaRenderer
             return result;
         }
         if (TextMoveMatrix(doc.Layers, layer.Id) is not { } world) return null;
-        var (width, height) = layer is { Kind: LayerKind.Audio, Visualizer: { Style: AudioVisualizerStyle.Spectrum } spectrum }
-            ? spectrum.GraphSize() : (layer.Pixels?.Width ?? layer.Width, layer.Pixels?.Height ?? layer.Height);
+        var (width, height) = layer is { Kind: LayerKind.Audio, Visualizer: { IsVisual: true } spectrum }
+            ? spectrum.SizeOn(layer) : (layer.Pixels?.Width ?? layer.Width, layer.Pixels?.Height ?? layer.Height);
         var boundsLocal = SKRect.Create(layer.RasterX, layer.RasterY, width, height);
         if (layer.Kind == LayerKind.Path)
         {

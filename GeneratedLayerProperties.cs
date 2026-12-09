@@ -121,6 +121,28 @@ public partial class MainWindow
         sides.Children.Add(lower);
 
         panel.Children.Add(sides);
+        var line = new ComboBox { ItemsSource = Enum.GetValues<AudioLineStyle>(), SelectedItem = settings.LineStyle };
+        var linePanel = new StackPanel();
+        linePanel.Children.Add(new Label { Content = "Line interpolation", Target = line });
+        linePanel.Children.Add(line);
+        panel.Children.Add(linePanel);
+        var vignette = new StackPanel();
+        var direction = new ComboBox { ItemsSource = Enum.GetValues<VignetteDirection>(), SelectedItem = settings.Direction };
+        var coverage = StyleFields.Range(settings.Coverage * 100, 0, 100);
+        vignette.Children.Add(new Label { Content = "Vignette direction", Target = direction });
+        vignette.Children.Add(direction);
+        vignette.Children.Add(new Label { Content = "Edge coverage (%)", Target = coverage.Input });
+        vignette.Children.Add(coverage.Row);
+        panel.Children.Add(vignette);
+        void Options()
+        {
+            var selected = (AudioVisualizerStyle)style.SelectedItem;
+            linePanel.Visibility = selected is AudioVisualizerStyle.Line or AudioVisualizerStyle.Waveform ? Visibility.Visible : Visibility.Collapsed;
+            vignette.Visibility = selected == AudioVisualizerStyle.RadialVignette ? Visibility.Visible : Visibility.Collapsed;
+            sides.Visibility = selected == AudioVisualizerStyle.RadialVignette ? Visibility.Collapsed : Visibility.Visible;
+        }
+        style.SelectionChanged += (_, _) => Options();
+        Options();
         var colors = settings.FrequencyColors ?? DefaultRamp("#FF37DBEF", "#FFFF5C91");
         var session = active;
         AudioSpectrum? analysis = null;
@@ -132,20 +154,21 @@ public partial class MainWindow
             var visualizer = new AudioVisualizer((AudioVisualizerStyle)style.SelectedItem,
                 int.Parse(bands.Text, CultureInfo.CurrentCulture), int.Parse(values.Text, CultureInfo.CurrentCulture),
                 upper.IsChecked == true, lower.IsChecked == true, colors,
-                Int(highPass.Text), Int(lowPass.Text));
+                Int(highPass.Text), Int(lowPass.Text), (AudioLineStyle)line.SelectedItem,
+                (VignetteDirection)direction.SelectedItem, coverage.Slider.Value / 100);
             visualizer.Validate();
             if (Run("audio.visualizer", new AudioVisualizerEdit(visualizer,
                 ready && timeChanged ? time.Slider.Value : null), layer.Id))
                 timeChanged = false;
         });
-        panel.Children.Add(Button("Frequency Colors…", () =>
+        panel.Children.Add(Button("Visualizer Colors…", () =>
         {
             if (EditGradientStops(dialog, colors) is not { } next) return;
             colors = next;
             autosave.Queue();
         }));
         panel.Children.Add(validation);
-        autosave.Watch(style, bands, values, upper, lower, highPass, lowPass);
+        autosave.Watch(style, bands, values, upper, lower, highPass, lowPass, line, direction, coverage.Slider);
         dialog.Closed += (_, _) => closed = true;
         dialog.Loaded += async (_, _) =>
         {

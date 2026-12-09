@@ -92,14 +92,15 @@ public partial class MainWindow
                 .IsEnabled = TransformClipboard.Supports(layer);
             bool canPasteTransform = TransformClipboard.Supports(layer) && Clipboard.ContainsData(TransformClipboardFormat) &&
                 Editable(active!.Engine.Current!, layer.Id);
-            void PasteTransform(bool mirror) => Guard(() =>
+            void PasteTransform(string command) => Guard(() =>
             {
                 if (Clipboard.GetData(TransformClipboardFormat) is not string json) return;
                 if (JsonSerializer.Deserialize<TransformClipboard>(json, Format.Json) is { } transform)
-                    Run(mirror ? "layer.pasteMirroredTransform" : "layer.pasteTransform", transform, layer.Id);
+                    Run(command, transform, layer.Id);
             });
-            Item(menu, "Paste Transform", () => PasteTransform(false)).IsEnabled = canPasteTransform;
-            Item(menu, "Paste Mirrored Transform", () => PasteTransform(true)).IsEnabled = canPasteTransform;
+            Item(menu, "Paste Transform", () => PasteTransform("layer.pasteTransform")).IsEnabled = canPasteTransform;
+            Item(menu, "Paste Transform to All Keyframes", () => PasteTransform("layer.pasteTransformAll")).IsEnabled = canPasteTransform;
+            Item(menu, "Paste Mirrored Transform", () => PasteTransform("layer.pasteMirroredTransform")).IsEnabled = canPasteTransform;
             Item(menu, "Duplicate", () => Duplicate(layer.Id));
             Item(menu, $"Bake {kind}…", () =>
             {

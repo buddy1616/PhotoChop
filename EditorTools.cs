@@ -953,7 +953,7 @@ public partial class MainWindow
         "Bucket" => ("bucket", "G"), "Eyedropper" => ("eyedropper", "I"),
         "Selection" => ("⬚", "M"), "Lasso" => ("⤺", "L"), "Magic Wand" => ("wand", "W"),
         "Pen" => ("✒", "P"), "Path Select" => ("➚", "A"), "Shape" => ("△", null),
-        "Text" => ("Ⅰ", "T"), "Move" => ("✥", "V"), "Transform" => ("⤢", null), "Rotate" => ("↻", null), "Scale" => ("↔", null), "Chop" => ("⌗", null),
+        "Text" => ("Ⅰ", "T"), "Move" => ("✥", "V"), "Transform" => ("⤢", null), "Rotate" => ("↻", null), "Scale" => ("↔", null), "Chop" => ("⌗", "C"),
         _ => throw new ArgumentOutOfRangeException(nameof(name))
     };
 
@@ -1249,7 +1249,7 @@ public partial class MainWindow
         }
         string? shortcut = e.Key switch
         {
-            Key.V => "Move", Key.B => "Brush", Key.E => "Eraser", Key.M => "Selection", Key.L => "Lasso",
+            Key.C => "Chop", Key.V => "Move", Key.B => "Brush", Key.E => "Eraser", Key.M => "Selection", Key.L => "Lasso",
             Key.P => "Pen", Key.A => "Path Select", Key.G => "Bucket", Key.W => "Magic Wand", Key.I => "Eyedropper", Key.T => "Text", _ => null
         };
         if (shortcut is null) return;

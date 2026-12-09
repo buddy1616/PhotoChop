@@ -75,7 +75,7 @@ public sealed partial class SkiaRenderer
                 byte[]? rgba = null;
                 for (int index = 0; index < count; index++)
                 {
-                    var frame = still ? document : AnimationTimeline.AtFrame(document, index);
+                    var frame = still ? document : ApplyAutoMatrix(AnimationTimeline.AtFrame(document, index));
                     if (rgba is null || previousFrame is null || !SameComposite(frame, previousFrame))
                     {
                         rgba = Composite(frame).Rgba;

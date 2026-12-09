@@ -63,12 +63,12 @@ public sealed partial class SkiaRenderer
 
     private static Pixels? AudioRaster(Layer layer)
     {
-        if (layer.AudioTime < 0 || layer is not { AudioData: { } audio, Visualizer: { Style: AudioVisualizerStyle.Spectrum } settings })
+        if (layer.AudioTime < 0 || layer is not { AudioData: { } audio, Visualizer: { IsVisual: true } settings })
             return null;
         AudioSpectrum spectrum;
         try { spectrum = AudioSpectrum.Read(audio); }
         catch (Exception error) when (error is IOException or InvalidDataException) { return null; }
-        var (width, height) = settings.GraphSize();
+        var (width, height) = settings.SizeOn(layer);
         using var bitmap = Surface(width, height);
         using var canvas = new SKCanvas(bitmap);
         canvas.Clear(SKColors.Transparent);
@@ -76,6 +76,18 @@ public sealed partial class SkiaRenderer
         using var paint = new SKPaint();
         float axis = settings.Upper && settings.Lower ? height / 2f : settings.Upper ? height : 0;
         const int cell = AudioVisualizer.PixelsPerStep;
+        if (settings.Style == AudioVisualizerStyle.RadialVignette)
+        {
+            DrawAudioVignette(canvas, width, height, spectrum, layer.AudioTime, settings, ramp);
+            canvas.Flush();
+            return Unpremultiply(bitmap);
+        }
+        if (settings.Style is AudioVisualizerStyle.Line or AudioVisualizerStyle.Waveform)
+        {
+            DrawAudioLine(canvas, width, height, spectrum, layer.AudioTime, settings, ramp);
+            canvas.Flush();
+            return Unpremultiply(bitmap);
+        }
         for (int band = 0; band < settings.Bands; band++)
         {
             int level = (int)Math.Round(spectrum.Value(layer.AudioTime, band, settings.Bands, settings.HighPassHz, settings.LowPassHz) * settings.ValueSteps);
