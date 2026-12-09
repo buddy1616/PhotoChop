@@ -481,25 +481,12 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     private Frame? PrepareLayer(Layer layer, Effect[] effects, ColorSettings? precision = null, Area? fillArea = null, double? layoutRotation = null)
     {
-        // These effects produce repeated rows. Keep compact variants when animated fill alpha revisits a value.
-        AnimatedFillCache.Key? variant = null;
-        if (layer.Kind == LayerKind.Fill && precision is null && (!layer.MaskEnabled || layer.Mask is null) &&
-            !ActiveVectorMask(layer.VectorMask) && effects is
-                [{ Kind: EffectKind.Noise, Enabled: true, Size: >= 2 } noise,
-                 { Kind: EffectKind.MotionBlur, Enabled: true, A: >= .01, B: 0 } blur])
+        var variant = precision is null ? AnimatedFillKey(layer, effects, fillArea) : null;
+        if (variant is { } cachedKey && animatedFills.Find(cachedKey,
+            fillArea?.X ?? layer.RasterX, fillArea?.Y ?? layer.RasterY) is { } cached)
         {
-            int width = fillArea?.Width ?? layer.Width, height = fillArea?.Height ?? layer.Height;
-            if ((long)width * height >= 250_000)
-            {
-                var key = new AnimatedFillCache.Key(layer.Color, width, height, noise, blur);
-                int x = fillArea?.X ?? layer.RasterX, y = fillArea?.Y ?? layer.RasterY;
-                if (animatedFills.Find(key, x, y) is { } cached)
-                {
-                    Diagnostics?.Count("Animated fill compact cache hit");
-                    return ApplyFillOpacity(cached);
-                }
-                variant = key;
-            }
+            Diagnostics?.Count("Animated fill compact cache hit");
+            return ApplyFillOpacity(cached);
         }
 
         Frame frame;

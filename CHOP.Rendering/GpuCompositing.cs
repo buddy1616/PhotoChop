@@ -108,18 +108,20 @@ public sealed partial class SkiaRenderer
             context.SetResourceCacheLimit(budget.ResourceBytes);
         }
 
-        public Pixels? Composite(Document document, Action<SKSurface, RenderDiagnostics>? measureExecution = null, object? cacheOwner = null)
+        public Pixels? Composite(Document document, Action<SKSurface, RenderDiagnostics>? measureExecution = null, object? cacheOwner = null,
+            bool premultiplied = false)
         {
             Pixels? pixels = null;
             Present(document, surface =>
             {
-                pixels = ReadSurface(surface, document.Width, document.Height, measureExecution);
+                pixels = ReadSurface(surface, document.Width, document.Height, measureExecution, premultiplied);
                 return true;
             }, cacheOwner);
             return pixels;
         }
 
-        public Pixels ReadSurface(SKSurface surface, int width, int height, Action<SKSurface, RenderDiagnostics>? measureExecution = null)
+        public Pixels ReadSurface(SKSurface surface, int width, int height,
+            Action<SKSurface, RenderDiagnostics>? measureExecution = null, bool premultiplied = false)
         {
             var diagnostics = renderer.Diagnostics;
             if (diagnostics is not null) measureExecution?.Invoke(surface, diagnostics);
@@ -132,7 +134,7 @@ public sealed partial class SkiaRenderer
                 if (diagnostics is not null && System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 20)
                     diagnostics.RecordElapsed($"GPU slow readback · {readbackWork}", start, bytes);
                 return read;
-            });
+            }, premultiplied ? SKAlphaType.Premul : SKAlphaType.Unpremul);
         }
 
         /// <summary>Present the composited GPU surface on the context thread. The callback borrows the surface.</summary>
@@ -150,6 +152,8 @@ public sealed partial class SkiaRenderer
                     ReleaseDeleted(knownLayers, item => item.Owner, currentLayers);
                 if (maskOwners.TryGetValue(cacheOwner, out var knownMasks))
                     ReleaseDeleted(knownMasks, item => item.Owner, currentLayers);
+                if (latestGroups.TryGetValue(cacheOwner, out var groups))
+                    foreach (string id in groups.Keys.Where(id => !currentLayers.Contains(id)).ToArray()) groups.Remove(id);
             }
             var region = new Area(0, 0, document.Width, document.Height);
             var info = new SKImageInfo(region.Width, region.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
@@ -283,9 +287,10 @@ public sealed partial class SkiaRenderer
                     renderer.Draw(destination, layer, region, parent, (c, frame, paint) => DrawGpuFrame(c, frame, paint, owner),
                         drawEffects: document.Color.Mode == ChannelColorMode.Rgb && document.IccProfile is null
                             ? (c, item, chain, bounds, paint, glow) =>
-                                (document.Color == PixelBuffer.Rgba8 || item.Kind == LayerKind.Fill && glow is null &&
+                                TryDrawPackedFill(c, item, chain, bounds, paint, owner) ||
+                                ((document.Color == PixelBuffer.Rgba8 || item.Kind == LayerKind.Fill && glow is null &&
                                     chain.Count(ProcessesPixels) == 1 && chain.Any(effect => effect.Enabled && effect.Kind == EffectKind.GradientOverlay)) &&
-                                DrawGpuEffects(c, item, chain, bounds, paint, owner, glow)
+                                DrawGpuEffects(c, item, chain, bounds, paint, owner, glow))
                             : null);
                     return;
                 }
@@ -525,6 +530,7 @@ public sealed partial class SkiaRenderer
 
         public void ReleaseDocument(object owner)
         {
+            latestGroups.Remove(owner);
             textures.ReleaseOwner(owner, renderer.Diagnostics);
             if (revisionOwners.Remove(owner, out var layers))
                 foreach (var revision in layers.Values) textures.ReleaseOwner(revision.Owner, renderer.Diagnostics);
@@ -571,9 +577,9 @@ public sealed partial class SkiaRenderer
 
     private sealed class PointwiseUnavailableException : Exception;
 
-    private static Pixels ReadIntoArray(int width, int height, Func<SKImageInfo, IntPtr, bool> read)
+    private static Pixels ReadIntoArray(int width, int height, Func<SKImageInfo, IntPtr, bool> read, SKAlphaType alpha = SKAlphaType.Unpremul)
     {
-        var info = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+        var info = new SKImageInfo(width, height, SKColorType.Rgba8888, alpha);
         var bytes = GC.AllocateUninitializedArray<byte>(checked(info.RowBytes * height));
         var pinned = GCHandle.Alloc(bytes, GCHandleType.Pinned);
         try

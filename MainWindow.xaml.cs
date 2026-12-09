@@ -1096,7 +1096,7 @@ public partial class MainWindow : Window
             try
             {
                 await session.Engine.ExportMediaAsync(path, ImageExportFormat.Mp4, progress, cancellation.Token,
-                    accelerator is null ? null : frame => accelerator.TryComposite(renderer, frame, session.GpuResources));
+                    accelerator is null ? null : frame => accelerator.TryCompositeVideo(renderer, frame, session.GpuResources));
             }
             catch (Exception error) { failure = error; }
             finally
