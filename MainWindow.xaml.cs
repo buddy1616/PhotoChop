@@ -1042,7 +1042,7 @@ public partial class MainWindow : Window
         Run("layer.importAudio", new AudioImport(id, Path.GetFileNameWithoutExtension(open.FileName), open.FileName), selectId: id);
     }
 
-    private void ExportMp4WithProgress(CommandEngine engine, string path)
+    private void ExportMp4WithProgress(Session session, string path)
     {
         var dialog = new Window { Owner = EditorOwner, Title = "Exporting MP4", Width = 390,
             SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
@@ -1053,6 +1053,8 @@ public partial class MainWindow : Window
         var status = new TextBlock { Text = "Preparing video…" };
         panel.Children.Add(bar);
         panel.Children.Add(status);
+        var backend = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        panel.Children.Add(backend);
         using var cancellation = new CancellationTokenSource();
         var cancel = Button("Cancel Export", () => cancellation.Cancel());
         cancel.HorizontalAlignment = HorizontalAlignment.Right;
@@ -1072,6 +1074,10 @@ public partial class MainWindow : Window
         dialog.Loaded += async (_, _) =>
         {
             var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            var estimate = new ExportTimeEstimate();
+            var accelerator = preferences.ExperimentalGpu && !session.CpuPreview
+                ? gpu ??= new WindowsGpuCompositor(preferences.GpuTextureCacheMiB, preferences.GpuResourceCacheMiB,
+                    new GpuEffectOptions(preferences.CpuOnlyGpuEffects, preferences.CpuOnlyOuterGlow, preferences.ApproximateGpuEffects)) : null;
             var progress = new Progress<ExportFrameProgress>(update =>
             {
                 if (!running || cancellation.IsCancellationRequested) return;
@@ -1079,13 +1085,18 @@ public partial class MainWindow : Window
                 bar.Maximum = update.Total;
                 bar.Value = update.Completed;
                 bar.IsIndeterminate = finalizing;
-                double seconds = elapsed.Elapsed.TotalSeconds;
-                string estimate = seconds >= 3 && !finalizing
-                    ? $" · about {Math.Ceiling((update.Total - update.Completed) * seconds / update.Completed / 60):N0} min remaining"
-                    : "";
-                status.Text = finalizing ? "Finalizing video…" : $"Frame {update.Completed:N0} of {update.Total:N0}{estimate}";
+                var remaining = estimate.Remaining(update, elapsed.Elapsed);
+                string time = remaining is { TotalMinutes: >= 1 } duration
+                    ? $" · about {Math.Ceiling(duration.TotalMinutes):N0} min remaining"
+                    : remaining is { } shortDuration ? $" · about {Math.Ceiling(shortDuration.TotalSeconds):N0} sec remaining" : "";
+                status.Text = finalizing ? "Finalizing video…" : $"Frame {update.Completed:N0} of {update.Total:N0}{time}";
+                backend.Text = update.Backend ?? "CPU rendering";
             });
-            try { await engine.ExportMediaAsync(path, ImageExportFormat.Mp4, progress, cancellation.Token); }
+            try
+            {
+                await session.Engine.ExportMediaAsync(path, ImageExportFormat.Mp4, progress, cancellation.Token,
+                    accelerator is null ? null : frame => accelerator.TryComposite(renderer, frame, session.GpuResources));
+            }
             catch (Exception error) { failure = error; }
             finally
             {
@@ -1108,7 +1119,7 @@ public partial class MainWindow : Window
         try
         {
             Say($"Exporting {label}…");
-            if (format == ImageExportFormat.Mp4) ExportMp4WithProgress(session.Engine, picker.FileName);
+            if (format == ImageExportFormat.Mp4) ExportMp4WithProgress(session, picker.FileName);
             else await session.Engine.ExportMediaAsync(picker.FileName, format);
             Say($"{label} exported.");
         }
