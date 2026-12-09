@@ -8,6 +8,15 @@ namespace Chop.Tests;
 public sealed class Mp4ExportProgressTests
 {
     [Fact]
+    public void EstimateWaitsForEnoughFramesAndExcludesStartup()
+    {
+        var estimate = new ExportTimeEstimate();
+        Assert.Null(estimate.Remaining(new(1, 4487), TimeSpan.FromSeconds(18)));
+        Assert.Null(estimate.Remaining(new(5, 4487), TimeSpan.FromSeconds(20)));
+        Assert.Equal(TimeSpan.FromSeconds(892.4), estimate.Remaining(new(25, 4487), TimeSpan.FromSeconds(22.8)));
+    }
+
+    [Fact]
     public async Task Mp4ExportReportsFramesAndWritesTheFinishedFile()
     {
         if (!HasMp4Encoder()) return;
@@ -19,11 +28,17 @@ public sealed class Mp4ExportProgressTests
         string path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.mp4");
         try
         {
-            await engine.ExportMediaAsync(path, ImageExportFormat.Mp4, progress);
+            int renders = 0;
+            await engine.ExportMediaAsync(path, ImageExportFormat.Mp4, progress, renderVideoFrame: _ =>
+            {
+                renders++;
+                return (null, "CPU fallback");
+            });
+            Assert.Equal(1, renders);
             var bytes = File.ReadAllBytes(path);
             Assert.True(bytes.AsSpan(4, 4).SequenceEqual("ftyp"u8));
-            Assert.Equal(new ExportFrameProgress(1, 4), progress.Frames.First());
-            Assert.Equal(new ExportFrameProgress(4, 4), progress.Frames.Last());
+            Assert.Equal(new ExportFrameProgress(1, 4, "CPU fallback"), progress.Frames.First());
+            Assert.Equal(new ExportFrameProgress(4, 4, "CPU fallback"), progress.Frames.Last());
         }
         finally { File.Delete(path); }
     }

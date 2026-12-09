@@ -6,7 +6,8 @@ namespace Chop.Rendering;
 
 public sealed partial class SkiaRenderer
 {
-    public void ExportTimelineMedia(Document document, Stream output, ImageExportFormat format, bool loop, IProgress<ExportFrameProgress>? progress = null, CancellationToken cancellation = default)
+    public void ExportTimelineMedia(Document document, Stream output, ImageExportFormat format, bool loop, IProgress<ExportFrameProgress>? progress = null, CancellationToken cancellation = default,
+        Func<Document, (Pixels? Pixels, string Backend)>? renderVideoFrame = null)
     {
         document = ResolveFloating(document);
         var settings = document.Timeline?.Settings ?? new();
@@ -18,12 +19,13 @@ public sealed partial class SkiaRenderer
         var audio = video ? AnimationTimeline.AtKeyFrame(document, 0).AllLayers()
             .Where(layer => layer.Kind == LayerKind.Audio && layer.Visible && layer.AudioData is not null).ToArray() : [];
         var temporary = audio.Length == 0 ? null : Directory.CreateTempSubdirectory("chop-audio-");
-        try { EncodeTimeline(document, output, loop, video, still, count, fps, audio, temporary?.FullName, progress, cancellation); }
+        try { EncodeTimeline(document, output, loop, video, still, count, fps, audio, temporary?.FullName, progress, cancellation, renderVideoFrame); }
         finally { temporary?.Delete(recursive: true); }
     }
 
     private void EncodeTimeline(Document document, Stream output, bool loop, bool video, bool still, int count,
-        double fps, Layer[] audio, string? audioDirectory, IProgress<ExportFrameProgress>? progress, CancellationToken cancellation)
+        double fps, Layer[] audio, string? audioDirectory, IProgress<ExportFrameProgress>? progress, CancellationToken cancellation,
+        Func<Document, (Pixels? Pixels, string Backend)>? renderVideoFrame)
     {
         var start = new ProcessStartInfo("ffmpeg")
         {
@@ -78,6 +80,7 @@ public sealed partial class SkiaRenderer
             {
                 Document? previousFrame = null;
                 byte[]? rgba = null;
+                string? frameBackend = null;
                 long lastUpdate = Stopwatch.GetTimestamp();
                 for (int index = 0; index < count; index++)
                 {
@@ -85,7 +88,13 @@ public sealed partial class SkiaRenderer
                     var frame = still ? document : ApplyAutoMatrix(AnimationTimeline.AtFrame(document, index));
                     if (rgba is null || previousFrame is null || !SameComposite(frame, previousFrame, ignoreNonVisualAudioTime: true))
                     {
-                        rgba = video ? CompositeMp4Frame(frame) : Composite(frame).Rgba;
+                        if (video && renderVideoFrame is not null)
+                        {
+                            var rendered = renderVideoFrame(frame);
+                            frameBackend = rendered.Backend;
+                            rgba = rendered.Pixels is { } pixels ? FlattenVideoAlpha(pixels.Rgba, copy: true) : CompositeMp4Frame(frame);
+                        }
+                        else rgba = video ? CompositeMp4Frame(frame) : Composite(frame).Rgba;
                         previousFrame = frame;
                     }
                     cancellation.ThrowIfCancellationRequested();
@@ -93,7 +102,7 @@ public sealed partial class SkiaRenderer
                     if (progress is not null && (index == 0 || index + 1 == count ||
                         Stopwatch.GetElapsedTime(lastUpdate) >= TimeSpan.FromMilliseconds(100)))
                     {
-                        progress.Report(new(index + 1, count));
+                        progress.Report(new(index + 1, count, frameBackend));
                         lastUpdate = Stopwatch.GetTimestamp();
                     }
                 }
@@ -129,7 +138,12 @@ public sealed partial class SkiaRenderer
             // H.264 has no alpha. The premultiplied RGB channels are already composited against black.
             return CompositeRegion(ProfiledLayers(resolved), new(0, 0, resolved.Width, resolved.Height), premultiplied: true).Rgba;
         }
-        var rgba = Composite(frame).Rgba;
+        return FlattenVideoAlpha(Composite(frame).Rgba, copy: false);
+    }
+
+    private static byte[] FlattenVideoAlpha(byte[] pixels, bool copy)
+    {
+        var rgba = copy ? (byte[])pixels.Clone() : pixels;
         for (int i = 0; i < rgba.Length; i += 4)
         {
             int alpha = rgba[i + 3];
