@@ -151,7 +151,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return document.Color.Mode == ChannelColorMode.Grayscale ? ViewComponent(composite, ColorComponent.Gray, opaque: false) : composite;
     }
 
-    private Pixels CompositeRegion(Layer[] layers, Area region, ColorSettings? precision = null)
+    private Pixels CompositeRegion(Layer[] layers, Area region, ColorSettings? precision = null, bool premultiplied = false)
     {
         using var bitmap = Surface(region.Width, region.Height, precision);
         using var canvas = new SKCanvas(bitmap);
@@ -159,7 +159,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         canvas.Translate(-region.X, -region.Y);
         DrawTier(bitmap, canvas, layers, region, SKMatrix.Identity, precision);
         canvas.Flush();
-        return Unpremultiply(bitmap, precision);
+        return premultiplied ? Read(bitmap) : Unpremultiply(bitmap, precision);
     }
 
     private void DrawTier(SKBitmap surface, SKCanvas canvas, Layer[] layers, Area region, SKMatrix parent, ColorSettings? precision = null)

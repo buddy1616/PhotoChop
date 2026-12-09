@@ -470,12 +470,12 @@ public sealed class CommandEngine(IRasterBackend backend)
         _ => command.Name
     };
 
-    public async Task ExportMediaAsync(string path, ImageExportFormat format, IProgress<ExportFrameProgress>? progress = null)
+    public async Task ExportMediaAsync(string path, ImageExportFormat format, IProgress<ExportFrameProgress>? progress = null, CancellationToken cancellation = default)
     {
         var snapshot = Current ?? throw new InvalidOperationException("Open a document first.");
         var output = new ExportArgs(path, format);
         var command = Command.Of("document.export", output);
-        try { await Task.Run(() => Export(snapshot, output, progress)); }
+        try { await Task.Run(() => Export(snapshot, output, progress, cancellation), cancellation); }
         catch (Exception error)
         {
             Executed?.Invoke(new(DateTimeOffset.Now, snapshot.Id, command, false, error.Message));
@@ -484,28 +484,30 @@ public sealed class CommandEngine(IRasterBackend backend)
         Executed?.Invoke(new(DateTimeOffset.Now, snapshot.Id, command, true, null));
     }
 
-    private void Export(Document document, ExportArgs output, IProgress<ExportFrameProgress>? progress = null)
+    private void Export(Document document, ExportArgs output, IProgress<ExportFrameProgress>? progress = null, CancellationToken cancellation = default)
     {
         if (!Enum.IsDefined(output.Format)) throw new InvalidDataException("Unknown export format.");
         WriteExport(output.Path, stream =>
         {
+            cancellation.ThrowIfCancellationRequested();
             if (output.Format == ImageExportFormat.Psd)
                 backend.ExportPsd(document, stream, output.FlattenLayers, output.KeepLayersSeparate);
             else if (output.Format == ImageExportFormat.AnimatedWebP)
                 backend.ExportAnimatedWebP(document, stream, output.Loop ?? document.Timeline?.Settings.Loop ?? false);
             else if (output.Format is ImageExportFormat.Gif or ImageExportFormat.AnimatedGif or ImageExportFormat.Mp4)
-                backend.ExportTimelineMedia(document, stream, output.Format, output.Loop ?? document.Timeline?.Settings.Loop ?? false, progress);
+                backend.ExportTimelineMedia(document, stream, output.Format, output.Loop ?? document.Timeline?.Settings.Loop ?? false, progress, cancellation);
             else stream.Write(backend.ExportImage(document, output.Format));
-        });
+        }, cancellation);
     }
 
-    private static void WriteExport(string path, Action<Stream> write)
+    private static void WriteExport(string path, Action<Stream> write, CancellationToken cancellation = default)
     {
         string target = System.IO.Path.GetFullPath(path);
         string temporary = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(target)!, $".{Guid.NewGuid():N}.tmp");
         try
         {
             using (var stream = File.Create(temporary)) write(stream);
+            cancellation.ThrowIfCancellationRequested();
             File.Move(temporary, target, overwrite: true);
         }
         finally

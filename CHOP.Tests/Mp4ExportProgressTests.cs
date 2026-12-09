@@ -10,14 +10,7 @@ public sealed class Mp4ExportProgressTests
     [Fact]
     public async Task Mp4ExportReportsFramesAndWritesTheFinishedFile()
     {
-        try
-        {
-            using var encoder = Process.Start(new ProcessStartInfo("ffmpeg", "-hide_banner -encoders")
-                { RedirectStandardOutput = true, UseShellExecute = false });
-            if (encoder is null || !encoder.StandardOutput.ReadToEnd().Contains("libx264", StringComparison.Ordinal)) return;
-            encoder.WaitForExit();
-        }
-        catch (System.ComponentModel.Win32Exception) { return; }
+        if (!HasMp4Encoder()) return;
 
         var engine = new CommandEngine(new SkiaRenderer());
         engine.Execute(Command.Of("document.create", new NewArgs("test", 16, 16)));
@@ -35,9 +28,50 @@ public sealed class Mp4ExportProgressTests
         finally { File.Delete(path); }
     }
 
-    private sealed class RecordedProgress : IProgress<ExportFrameProgress>
+    [Fact]
+    public async Task CancelingMp4ExportPreservesExistingDestination()
+    {
+        if (!HasMp4Encoder()) return;
+        var engine = new CommandEngine(new SkiaRenderer());
+        engine.Execute(Command.Of("document.create", new NewArgs("test", 16, 16)));
+        engine.Execute(Command.Of("timeline.configure", new TimelineSettings(2, 20, 24)));
+        using var cancellation = new CancellationTokenSource();
+        var directory = Directory.CreateTempSubdirectory();
+        string path = Path.Combine(directory.FullName, "existing.mp4");
+        try
+        {
+            File.WriteAllText(path, "original");
+            var progress = new RecordedProgress(() => cancellation.Cancel());
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                engine.ExportMediaAsync(path, ImageExportFormat.Mp4, progress, cancellation.Token));
+            Assert.NotEmpty(progress.Frames);
+            Assert.Equal("original", File.ReadAllText(path));
+            Assert.Equal(path, Assert.Single(Directory.GetFiles(directory.FullName)));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    private static bool HasMp4Encoder()
+    {
+        try
+        {
+            using var encoder = Process.Start(new ProcessStartInfo("ffmpeg", "-hide_banner -encoders")
+                { RedirectStandardOutput = true, UseShellExecute = false });
+            if (encoder is null || !encoder.StandardOutput.ReadToEnd().Contains("libx264", StringComparison.Ordinal)) return false;
+            encoder.WaitForExit();
+        }
+        catch (System.ComponentModel.Win32Exception) { return false; }
+
+        return true;
+    }
+
+    private sealed class RecordedProgress(Action? onReport = null) : IProgress<ExportFrameProgress>
     {
         public List<ExportFrameProgress> Frames { get; } = [];
-        public void Report(ExportFrameProgress value) => Frames.Add(value);
+        public void Report(ExportFrameProgress value)
+        {
+            Frames.Add(value);
+            onReport?.Invoke();
+        }
     }
 }

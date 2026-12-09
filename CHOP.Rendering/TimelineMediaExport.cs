@@ -6,7 +6,7 @@ namespace Chop.Rendering;
 
 public sealed partial class SkiaRenderer
 {
-    public void ExportTimelineMedia(Document document, Stream output, ImageExportFormat format, bool loop, IProgress<ExportFrameProgress>? progress = null)
+    public void ExportTimelineMedia(Document document, Stream output, ImageExportFormat format, bool loop, IProgress<ExportFrameProgress>? progress = null, CancellationToken cancellation = default)
     {
         document = ResolveFloating(document);
         var settings = document.Timeline?.Settings ?? new();
@@ -18,12 +18,12 @@ public sealed partial class SkiaRenderer
         var audio = video ? AnimationTimeline.AtKeyFrame(document, 0).AllLayers()
             .Where(layer => layer.Kind == LayerKind.Audio && layer.Visible && layer.AudioData is not null).ToArray() : [];
         var temporary = audio.Length == 0 ? null : Directory.CreateTempSubdirectory("chop-audio-");
-        try { EncodeTimeline(document, output, loop, video, still, count, fps, audio, temporary?.FullName, progress); }
+        try { EncodeTimeline(document, output, loop, video, still, count, fps, audio, temporary?.FullName, progress, cancellation); }
         finally { temporary?.Delete(recursive: true); }
     }
 
     private void EncodeTimeline(Document document, Stream output, bool loop, bool video, bool still, int count,
-        double fps, Layer[] audio, string? audioDirectory, IProgress<ExportFrameProgress>? progress)
+        double fps, Layer[] audio, string? audioDirectory, IProgress<ExportFrameProgress>? progress, CancellationToken cancellation)
     {
         var start = new ProcessStartInfo("ffmpeg")
         {
@@ -38,6 +38,7 @@ public sealed partial class SkiaRenderer
         {
             for (int i = 0; i < audio.Length; i++)
             {
+                cancellation.ThrowIfCancellationRequested();
                 string name = Path.Combine(audioDirectory!, $"{i}.{(audio[i].AudioFormat == AudioFormat.Wave ? "wav" : "mp3")}");
                 File.WriteAllBytes(name, audio[i].AudioData!);
                 Args("-i", name);
@@ -50,7 +51,7 @@ public sealed partial class SkiaRenderer
                 Args("-filter_complex", mix, "-map", "0:v", "-map", "[audio]", "-c:a", "aac",
                     "-t", (count / fps).ToString("G", CultureInfo.InvariantCulture));
             }
-            Args("-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            Args("-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
                 "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1");
         }
         else
@@ -60,13 +61,17 @@ public sealed partial class SkiaRenderer
                 "-gifflags", "0", "-loop", !still && loop ? "0" : "-1", "-f", "gif", "pipe:1");
         }
 
+        cancellation.ThrowIfCancellationRequested();
         using var encoder = new Process { StartInfo = start };
         try { encoder.Start(); }
         catch (System.ComponentModel.Win32Exception error)
         { throw new InvalidDataException("GIF and MP4 export require FFmpeg on your PATH.", error); }
 
+        using var cancelEncoder = cancellation.Register(() => StopTimelineEncoder(encoder));
         var diagnostics = encoder.StandardError.ReadToEndAsync();
         var copy = encoder.StandardOutput.BaseStream.CopyToAsync(output);
+        _ = copy.ContinueWith(_ => StopTimelineEncoder(encoder), CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         try
         {
             using (var input = encoder.StandardInput.BaseStream)
@@ -76,19 +81,14 @@ public sealed partial class SkiaRenderer
                 long lastUpdate = Stopwatch.GetTimestamp();
                 for (int index = 0; index < count; index++)
                 {
+                    cancellation.ThrowIfCancellationRequested();
                     var frame = still ? document : ApplyAutoMatrix(AnimationTimeline.AtFrame(document, index));
-                    if (rgba is null || previousFrame is null || !SameComposite(frame, previousFrame))
+                    if (rgba is null || previousFrame is null || !SameComposite(frame, previousFrame, ignoreNonVisualAudioTime: true))
                     {
-                        rgba = Composite(frame).Rgba;
+                        rgba = video ? CompositeMp4Frame(frame) : Composite(frame).Rgba;
                         previousFrame = frame;
-                        if (video)
-                            for (int i = 0; i < rgba.Length; i += 4)
-                            {
-                                int alpha = rgba[i + 3];
-                                for (int channel = 0; channel < 3; channel++)
-                                    rgba[i + channel] = (byte)((rgba[i + channel] * alpha + 127) / 255);
-                            }
                     }
+                    cancellation.ThrowIfCancellationRequested();
                     input.Write(rgba);
                     if (progress is not null && (index == 0 || index + 1 == count ||
                         Stopwatch.GetElapsedTime(lastUpdate) >= TimeSpan.FromMilliseconds(100)))
@@ -100,16 +100,42 @@ public sealed partial class SkiaRenderer
             }
             copy.GetAwaiter().GetResult();
             encoder.WaitForExit();
+            cancellation.ThrowIfCancellationRequested();
             if (encoder.ExitCode != 0) throw new InvalidDataException($"FFmpeg export failed: {diagnostics.GetAwaiter().GetResult().Trim()}");
         }
         catch (IOException error)
         {
+            cancellation.ThrowIfCancellationRequested();
             throw new InvalidDataException("FFmpeg could not write the animation.", error);
         }
         finally
         {
-            if (!encoder.HasExited) encoder.Kill();
+            StopTimelineEncoder(encoder);
+            encoder.WaitForExit();
             try { copy.GetAwaiter().GetResult(); } catch (IOException) { }
         }
+    }
+    private static void StopTimelineEncoder(Process encoder)
+    {
+        try { if (!encoder.HasExited) encoder.Kill(); }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+    }
+
+    private byte[] CompositeMp4Frame(Document frame)
+    {
+        if (frame.Color.Mode == ChannelColorMode.Rgb && frame.IccProfile is null)
+        {
+            var resolved = ResolveDocumentLighting(ResolveFloating(frame));
+            // H.264 has no alpha. The premultiplied RGB channels are already composited against black.
+            return CompositeRegion(ProfiledLayers(resolved), new(0, 0, resolved.Width, resolved.Height), premultiplied: true).Rgba;
+        }
+        var rgba = Composite(frame).Rgba;
+        for (int i = 0; i < rgba.Length; i += 4)
+        {
+            int alpha = rgba[i + 3];
+            for (int channel = 0; channel < 3; channel++)
+                rgba[i + channel] = (byte)((rgba[i + channel] * alpha + 127) / 255);
+        }
+        return rgba;
     }
 }
