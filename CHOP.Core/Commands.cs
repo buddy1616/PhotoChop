@@ -21,6 +21,7 @@ public sealed record LayerArgs(string Id, string Name, LayerKind Kind, string? P
     string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null, bool CanvasAlignedText = false, double CornerRadius = 0);
 public sealed record ImportArgs(string Id, string Name, byte[]? Png = null, string? Parent = null, string? Path = null);
 public sealed record PathArgs(string Path);
+public readonly record struct ExportFrameProgress(int Completed, int Total);
 public enum ImageExportFormat { Png, Jpeg, WebP, Svg, Ico, Psd, AnimatedWebP, Gif, AnimatedGif, Mp4 }
 public sealed record ExportArgs(string Path, ImageExportFormat Format = ImageExportFormat.Png, bool FlattenLayers = true, bool KeepLayersSeparate = true, bool? Loop = null);
 public sealed record ImageImportArgs(string Id, string Name, byte[]? Data = null, string? Path = null,
@@ -469,12 +470,12 @@ public sealed class CommandEngine(IRasterBackend backend)
         _ => command.Name
     };
 
-    public async Task ExportMediaAsync(string path, ImageExportFormat format)
+    public async Task ExportMediaAsync(string path, ImageExportFormat format, IProgress<ExportFrameProgress>? progress = null)
     {
         var snapshot = Current ?? throw new InvalidOperationException("Open a document first.");
         var output = new ExportArgs(path, format);
         var command = Command.Of("document.export", output);
-        try { await Task.Run(() => Export(snapshot, output)); }
+        try { await Task.Run(() => Export(snapshot, output, progress)); }
         catch (Exception error)
         {
             Executed?.Invoke(new(DateTimeOffset.Now, snapshot.Id, command, false, error.Message));
@@ -483,7 +484,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         Executed?.Invoke(new(DateTimeOffset.Now, snapshot.Id, command, true, null));
     }
 
-    private void Export(Document document, ExportArgs output)
+    private void Export(Document document, ExportArgs output, IProgress<ExportFrameProgress>? progress = null)
     {
         if (!Enum.IsDefined(output.Format)) throw new InvalidDataException("Unknown export format.");
         WriteExport(output.Path, stream =>
@@ -493,7 +494,7 @@ public sealed class CommandEngine(IRasterBackend backend)
             else if (output.Format == ImageExportFormat.AnimatedWebP)
                 backend.ExportAnimatedWebP(document, stream, output.Loop ?? document.Timeline?.Settings.Loop ?? false);
             else if (output.Format is ImageExportFormat.Gif or ImageExportFormat.AnimatedGif or ImageExportFormat.Mp4)
-                backend.ExportTimelineMedia(document, stream, output.Format, output.Loop ?? document.Timeline?.Settings.Loop ?? false);
+                backend.ExportTimelineMedia(document, stream, output.Format, output.Loop ?? document.Timeline?.Settings.Loop ?? false, progress);
             else stream.Write(backend.ExportImage(document, output.Format));
         });
     }

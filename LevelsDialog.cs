@@ -1,7 +1,7 @@
-using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using Chop.Core;
 
 namespace PhotoChop;
@@ -32,11 +32,12 @@ public partial class MainWindow
         }
         TextBox Field(string label, double value, double min, double max)
         {
-            var input = new TextBox { Text = value.ToString(CultureInfo.CurrentCulture) };
-            NumericWheel.Enable(input, min, max);
-            panel.Children.Add(new Label { Content = label, Target = input });
-            panel.Children.Add(input);
-            return input;
+            var control = StyleFields.Range(value, min, max);
+            control.Slider.SmallChange = min == .01 ? .01 : 1;
+            control.Slider.LargeChange = min == .01 ? .1 : 10;
+            panel.Children.Add(new Label { Content = label, Target = control.Input });
+            panel.Children.Add(control.Row);
+            return control.Input;
         }
         var inputBlack = Field("Input black", 0, 0, 255);
         var gamma = Field("Midtone gamma", 1, .01, 10);
@@ -67,10 +68,17 @@ public partial class MainWindow
             UpdateCanvas();
         }
 
+        var previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(75) };
+        previewTimer.Tick += (_, _) => { previewTimer.Stop(); Preview(); };
+        void QueuePreview()
+        {
+            if (!previewTimer.IsEnabled) previewTimer.Start();
+        }
         foreach (var input in new[] { inputBlack, gamma, inputWhite, outputBlack, outputWhite })
-            input.TextChanged += (_, _) => Preview();
-        channels.SelectionChanged += (_, _) => Preview();
-        live.Click += (_, _) => Preview();
+            input.TextChanged += (_, _) => QueuePreview();
+        channels.SelectionChanged += (_, _) => QueuePreview();
+        live.Click += (_, _) => { previewTimer.Stop(); Preview(); };
+        dialog.Closed += (_, _) => previewTimer.Stop();
         LevelsArgs? result = null;
         var buttons = new WrapPanel();
         var apply = Button("Apply", () =>

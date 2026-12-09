@@ -6,7 +6,7 @@ namespace Chop.Rendering;
 
 public sealed partial class SkiaRenderer
 {
-    public void ExportTimelineMedia(Document document, Stream output, ImageExportFormat format, bool loop)
+    public void ExportTimelineMedia(Document document, Stream output, ImageExportFormat format, bool loop, IProgress<ExportFrameProgress>? progress = null)
     {
         document = ResolveFloating(document);
         var settings = document.Timeline?.Settings ?? new();
@@ -18,12 +18,12 @@ public sealed partial class SkiaRenderer
         var audio = video ? AnimationTimeline.AtKeyFrame(document, 0).AllLayers()
             .Where(layer => layer.Kind == LayerKind.Audio && layer.Visible && layer.AudioData is not null).ToArray() : [];
         var temporary = audio.Length == 0 ? null : Directory.CreateTempSubdirectory("chop-audio-");
-        try { EncodeTimeline(document, output, loop, video, still, count, fps, audio, temporary?.FullName); }
+        try { EncodeTimeline(document, output, loop, video, still, count, fps, audio, temporary?.FullName, progress); }
         finally { temporary?.Delete(recursive: true); }
     }
 
     private void EncodeTimeline(Document document, Stream output, bool loop, bool video, bool still, int count,
-        double fps, Layer[] audio, string? audioDirectory)
+        double fps, Layer[] audio, string? audioDirectory, IProgress<ExportFrameProgress>? progress)
     {
         var start = new ProcessStartInfo("ffmpeg")
         {
@@ -73,6 +73,7 @@ public sealed partial class SkiaRenderer
             {
                 Document? previousFrame = null;
                 byte[]? rgba = null;
+                long lastUpdate = Stopwatch.GetTimestamp();
                 for (int index = 0; index < count; index++)
                 {
                     var frame = still ? document : ApplyAutoMatrix(AnimationTimeline.AtFrame(document, index));
@@ -89,6 +90,12 @@ public sealed partial class SkiaRenderer
                             }
                     }
                     input.Write(rgba);
+                    if (progress is not null && (index == 0 || index + 1 == count ||
+                        Stopwatch.GetElapsedTime(lastUpdate) >= TimeSpan.FromMilliseconds(100)))
+                    {
+                        progress.Report(new(index + 1, count));
+                        lastUpdate = Stopwatch.GetTimestamp();
+                    }
                 }
             }
             copy.GetAwaiter().GetResult();
