@@ -1053,23 +1053,39 @@ public partial class MainWindow : Window
         var status = new TextBlock { Text = "Preparing video…" };
         panel.Children.Add(bar);
         panel.Children.Add(status);
+        using var cancellation = new CancellationTokenSource();
+        var cancel = Button("Cancel Export", () => cancellation.Cancel());
+        cancel.HorizontalAlignment = HorizontalAlignment.Right;
+        cancel.Margin = new Thickness(0, 12, 0, 0);
+        panel.Children.Add(cancel);
         dialog.Content = panel;
 
         bool running = true;
         Exception? failure = null;
         dialog.Closing += (_, e) => e.Cancel = running;
+        cancellation.Token.Register(() =>
+        {
+            cancel.IsEnabled = false;
+            bar.IsIndeterminate = true;
+            status.Text = "Canceling export…";
+        });
         dialog.Loaded += async (_, _) =>
         {
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
             var progress = new Progress<ExportFrameProgress>(update =>
             {
-                if (!running) return;
+                if (!running || cancellation.IsCancellationRequested) return;
                 bool finalizing = update.Completed == update.Total;
                 bar.Maximum = update.Total;
                 bar.Value = update.Completed;
                 bar.IsIndeterminate = finalizing;
-                status.Text = finalizing ? "Finalizing video…" : $"Rendering frame {update.Completed:N0} of {update.Total:N0}";
+                double seconds = elapsed.Elapsed.TotalSeconds;
+                string estimate = seconds >= 3 && !finalizing
+                    ? $" · about {Math.Ceiling((update.Total - update.Completed) * seconds / update.Completed / 60):N0} min remaining"
+                    : "";
+                status.Text = finalizing ? "Finalizing video…" : $"Frame {update.Completed:N0} of {update.Total:N0}{estimate}";
             });
-            try { await engine.ExportMediaAsync(path, ImageExportFormat.Mp4, progress); }
+            try { await engine.ExportMediaAsync(path, ImageExportFormat.Mp4, progress, cancellation.Token); }
             catch (Exception error) { failure = error; }
             finally
             {
@@ -1096,6 +1112,7 @@ public partial class MainWindow : Window
             else await session.Engine.ExportMediaAsync(picker.FileName, format);
             Say($"{label} exported.");
         }
+        catch (OperationCanceledException) { Say($"{label} export canceled."); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or OverflowException)
         {
             Guard(() => throw error);
