@@ -27,21 +27,31 @@ public static class AudioLayer
 
 public sealed record AudioVisualizerEdit(AudioVisualizer Settings, double? Time = null);
 
-public enum AudioVisualizerStyle { None, Spectrum }
+public enum AudioVisualizerStyle { None, Spectrum, Line, RadialVignette, Waveform }
+public enum AudioLineStyle { HardLine, Bezier }
+public enum VignetteDirection { BassAtEdge, TrebleAtEdge }
 
 public sealed record AudioVisualizer(AudioVisualizerStyle Style = AudioVisualizerStyle.None,
     int Bands = 48, int ValueSteps = 20, bool Upper = true, bool Lower = false,
-    GradientStop[]? FrequencyColors = null, int HighPassHz = 0, int LowPassHz = 12000)
+    GradientStop[]? FrequencyColors = null, int HighPassHz = 0, int LowPassHz = 12000, AudioLineStyle LineStyle = AudioLineStyle.Bezier,
+    VignetteDirection Direction = VignetteDirection.BassAtEdge, double Coverage = .65)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsVisual => Style != AudioVisualizerStyle.None;
     public const int PixelsPerBand = 4;
     public const int PixelsPerStep = 3;
     public (int Width, int Height) GraphSize() =>
         (Bands * PixelsPerBand, ValueSteps * PixelsPerStep * (Upper && Lower ? 2 : 1));
 
+    public (int Width, int Height) SizeOn(Layer layer) =>
+        Style == AudioVisualizerStyle.RadialVignette ? (layer.Width, layer.Height) : GraphSize();
+
     public void Validate()
     {
+        if (!Enum.IsDefined(LineStyle) || !Enum.IsDefined(Direction) || !double.IsFinite(Coverage) || Coverage is < 0 or > 1)
+            throw new InvalidDataException("Set vignette coverage between 0% and 100% and choose a valid visualizer style.");
         if (!Enum.IsDefined(Style) || Bands is < 4 or > 128 || ValueSteps is < 1 or > 128 ||
-            Style != AudioVisualizerStyle.None && !Upper && !Lower)
+            Style is not (AudioVisualizerStyle.None or AudioVisualizerStyle.RadialVignette) && !Upper && !Lower)
             throw new InvalidDataException("Use 4–128 frequency bands, 1–128 value steps, and at least one side.");
         if (HighPassHz < 0 || LowPassHz > 12000 || HighPassHz >= LowPassHz)
             throw new InvalidDataException("Set the high-pass cutoff below the low-pass cutoff, within 0–12,000 Hz.");

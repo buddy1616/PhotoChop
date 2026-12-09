@@ -164,6 +164,25 @@ public sealed class GeneratedLayerTests
             { Bands = 24, ValueSteps = 15, HighPassHz = 350, LowPassHz = 550, Lower = true } };
         var changed = renderer.RasterizeLayer(active, narrower);
         Assert.Equal((199, 183), (changed.Pixels.Width, changed.Pixels.Height));
+        var plot = active.Layers[0] with { Visualizer = layer.Visualizer! with { Style = AudioVisualizerStyle.Line } };
+        var curve = renderer.RasterizeLayer(active, plot);
+        var angular = renderer.RasterizeLayer(active, plot with { Visualizer = plot.Visualizer! with { LineStyle = AudioLineStyle.HardLine } });
+        Assert.Contains(curve.Pixels.Rgba, sample => sample > 0);
+        Assert.False(curve.Pixels.Rgba.SequenceEqual(angular.Pixels.Rgba));
+        var waveform = renderer.RasterizeLayer(active, plot with { Visualizer = plot.Visualizer! with { Style = AudioVisualizerStyle.Waveform } });
+        Assert.Contains(waveform.Pixels.Rgba, sample => sample > 0);
+        var edge = renderer.RasterizeLayer(active, plot with { Visualizer = plot.Visualizer! with
+            { Style = AudioVisualizerStyle.RadialVignette, Coverage = .5 } });
+        Assert.Equal(0, edge.Pixels.Rgba[((edge.Pixels.Height / 2) * edge.Pixels.Width + edge.Pixels.Width / 2) * 4 + 3]);
+        Assert.Contains(edge.Pixels.Rgba, sample => sample > 0);
+        var signalSource = active.Layers[0];
+        var shape = new Layer("monitor", "Monitor", LayerKind.Rectangle);
+        var mapped = renderer.ApplyAutoMatrix(active with
+        {
+            Layers = [signalSource, shape],
+            AutoMatrixLinks = [new("drive", new(shape.Id, "Opacity"), new(signalSource.Id, "Mids"))]
+        });
+        Assert.InRange(mapped.Layers[1].Opacity, .8, 1);
         Assert.Throws<InvalidDataException>(() => new AudioVisualizer(HighPassHz: 1800, LowPassHz: 900).Validate());
     }
 }

@@ -309,6 +309,9 @@ public partial class MainWindow : Window
             if (!Dock.Layout.Descendents().OfType<LayoutAnchorable>().Any(panel => panel.ContentId == "Channels") &&
                 Dock.Layout.Descendents().OfType<LayoutAnchorable>().FirstOrDefault(panel => panel.ContentId == "Layers")?.Parent is LayoutAnchorablePane rightPane)
                 rightPane.Children.Insert(rightPane.Children.IndexOf(rightPane.Children.First(panel => panel.ContentId == "Layers")) + 1, NewPanel("Channels"));
+            if (!Dock.Layout.Descendents().OfType<LayoutAnchorable>().Any(panel => panel.ContentId == AutoMatrixPaneName) &&
+                Dock.Layout.Descendents().OfType<LayoutAnchorable>().FirstOrDefault(panel => panel.ContentId == "Layers")?.Parent is LayoutAnchorablePane matrixPane)
+                matrixPane.Children.Add(NewPanel(AutoMatrixPaneName));
         }
         catch (Exception error) { ResetLayout(); Say($"Workspace reset. {error.Message}"); }
     }
@@ -361,7 +364,7 @@ public partial class MainWindow : Window
             center.Children.Add(session.Tab);
         }
         var right = new LayoutAnchorablePane { DockHeight = new GridLength(3, GridUnitType.Star) };
-        foreach (string title in new[] { "Layers", "Channels", "History", "Command Log" }) right.Children.Add(NewPanel(title));
+        foreach (string title in new[] { "Layers", "Channels", "History", "Command Log", AutoMatrixPaneName }) right.Children.Add(NewPanel(title));
         var upper = new LayoutAnchorablePane { DockHeight = new GridLength(1, GridUnitType.Star) };
         upper.Children.Add(NewPanel("Navigation"));
         upper.Children.Add(NewPanel("Info"));
@@ -530,8 +533,11 @@ public partial class MainWindow : Window
                 if (action == OrientationAction.Bake && !Confirm("Bake the image orientation into raster pixels?")) return;
                 if (Run("document.orient", action)) Fit();
             });
-        Item(image, "Chop tool", () => SetTool("Chop"));
-        Item(image, "Chop to selection", () => { if (active?.Engine.Current?.Selection is { } area) Run("document.chop", area); });
+        var chop = Item(image, "Chop", () =>
+        {
+            if (active?.Engine.Current?.Selection is { } area && Run("document.chop", area)) Fit();
+        });
+        image.SubmenuOpened += (_, _) => chop.IsEnabled = active?.Engine.Current?.Selection is not null;
         Item(image, "Flatten image…", Flatten);
         Item(image, "Default document size…", SetDefaults);
 
@@ -621,7 +627,7 @@ public partial class MainWindow : Window
         Item(view, "Fit canvas", Fit, "Ctrl+0");
         Item(view, "Actual pixels", ActualPixels, "Ctrl+1");
         var window = Menu("Window");
-        foreach (string title in new[] { "Tools", PalettePane, "Navigation", "Info", LightingPaneName, "Layers", "Channels", "History", "Command Log" })
+        foreach (string title in new[] { "Tools", PalettePane, "Navigation", "Info", LightingPaneName, "Layers", "Channels", "History", "Command Log", AutoMatrixPaneName })
             Item(window, title, () => TogglePanel(title));
         var timelineItem = new MenuItem { Header = TimelinePaneName, IsCheckable = true };
         timelineItem.Click += (_, _) => ShowTimeline(timelineItem.IsChecked);
@@ -1156,6 +1162,7 @@ public partial class MainWindow : Window
             history.SelectedIndex = active?.Engine.Cursor ?? -1;
             if (history.SelectedItem is { } step) history.ScrollIntoView(step);
             if (updateProperties) RefreshProperties();
+            RefreshAutoMatrix();
             RefreshLog();
         }
         finally { syncing = false; }
@@ -1243,7 +1250,7 @@ public partial class MainWindow : Window
                     ? target.AllLayers().FirstOrDefault(layer => layer.Id == maskId && layer.Mask is not null) : null;
                 var vectorLayer = session.VectorMaskOnly && session.VectorMaskTarget is { } vectorId
                     ? target.AllLayers().FirstOrDefault(layer => layer.Id == vectorId && layer.VectorMask is not null) : null;
-                bool cached = !isPreview && maskLayer is null && vectorLayer is null && channel is null && renderedVisual is { } prior &&
+                bool cached = !target.AutoMatrixLinks.Any(link => link.Enabled) && !isPreview && maskLayer is null && vectorLayer is null && channel is null && renderedVisual is { } prior &&
                     SkiaRenderer.SameComposite(target, prior) && (session.Frame is not null ||
                         ReferenceEquals(session.SharedFrameDocument, prior) && StrokeTone(tool) == TonalStroke.None);
                 if (!cached && modalRender && !waiting)
@@ -1284,6 +1291,7 @@ public partial class MainWindow : Window
                     }
                     if (shift is not null || paintCommand is not null)
                         target = AnimationTimeline.WithAudioTime(target, keyedTime);
+                    target = renderer.ApplyAutoMatrix(target);
                     var gpuFrame = accelerator?.TryRender(renderer, target, session.GpuResources, shareViewport);
                     if (gpuFrame?.Shared is { } shared)
                     {

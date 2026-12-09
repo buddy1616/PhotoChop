@@ -344,12 +344,14 @@ public sealed class CommandEngine(IRasterBackend backend)
     private static Document StoreFrame(Document document, int key, string command)
     {
         if (document.Timeline is null) return document;
-        if (command is not ("timeline.configure" or "timeline.duration" or "timeline.insertKey" or "timeline.deleteKey")) document = AnimationTimeline.Record(document, key);
+        if (command is not ("timeline.configure" or "timeline.duration" or "timeline.insertKey" or "timeline.deleteKey" or "layer.pasteTransformAll")) document = AnimationTimeline.Record(document, key);
         return AnimationTimeline.AtKeyFrame(document, 0);
     }
 
     private static string HistoryLabel(Command command) => command.Name switch
     {
+        "layer.pasteTransformAll" => "Paste Transform to All Keyframes",
+        "automatrix.set" => "Edit AutoMatrix",
         "timeline.configure" => "Configure Timeline",
         "layout.createGroup" => "Create Layout Group",
         "layout.createObject" => "Create Layout Object",
@@ -893,9 +895,15 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var visualizer = command.Read<AudioVisualizerEdit>();
                 visualizer.Settings.Validate();
                 if (visualizer.Time is { } time) Range(time, 0, double.MaxValue);
-                return Edit(layer => layer.Kind == LayerKind.Audio
-                    ? layer with { Visualizer = visualizer.Settings, AudioTime = visualizer.Time ?? layer.AudioTime }
-                    : throw new InvalidDataException("Select an audio layer."));
+                return Edit(layer =>
+                {
+                    if (layer.Kind != LayerKind.Audio) throw new InvalidDataException("Select an audio layer.");
+                    var next = layer with { Visualizer = visualizer.Settings, AudioTime = visualizer.Time ?? layer.AudioTime };
+                    return visualizer.Settings.Style == AudioVisualizerStyle.RadialVignette &&
+                        layer.Visualizer?.Style != AudioVisualizerStyle.RadialVignette
+                        ? next with { Width = doc.Width, Height = doc.Height, Transform = new(), Placement = new() }
+                        : next;
+                });
             case "audio.samples":
                 var samples = command.Read<AudioSample[]>();
                 AudioSample.Validate(samples);
@@ -1604,6 +1612,26 @@ public sealed class CommandEngine(IRasterBackend backend)
                             layer.Transform with { X = layer.Transform.X + movement.X, Y = layer.Transform.Y + movement.Y });
                     return layer.TranslatePlacement(movement);
                 });
+            case "layer.pasteTransformAll":
+            {
+                var pasteKeyTransform = command with { Name = "layer.pasteTransform", KeyFrame = null };
+                if (doc.Timeline is not { } timeline) return Apply(doc, pasteKeyTransform);
+                var frames = Enumerable.Range(0, timeline.KeyFrames.Length).Select(i =>
+                    AnimationTimeline.Capture(Apply(AnimationTimeline.AtKeyFrame(doc, i), pasteKeyTransform))).ToArray();
+                return doc with { Timeline = timeline with { KeyFrames = frames } };
+            }
+            case "automatrix.set":
+                var links = command.Read<AutoMatrixLink[]>();
+                AutoMatrix.Validate(links);
+                var priorLinks = doc.AutoMatrixLinks.ToHashSet();
+                foreach (var link in links.Where(link => !priorLinks.Contains(link)))
+                {
+                    bool Exists(AutoProperty endpoint, bool source) => doc.AllLayers().FirstOrDefault(layer => layer.Id == endpoint.LayerId)
+                        is { } layer && AutoMatrix.Options(layer, source).Any(option => option.Property == endpoint);
+                    if (!Exists(link.Target, false) || !Exists(link.Source, true))
+                        throw new InvalidDataException("Choose an existing source and target property.");
+                }
+                return doc with { AutoMatrixLinks = links };
             case "layer.pasteTransform":
             case "layer.pasteMirroredTransform":
             {
@@ -1705,7 +1733,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                     throw new InvalidDataException("This layer cannot be transformed as pixels.");
                 var args = command.Read<WarpArgs>();
                 var matrix = Projective.FromQuad(args.Source, args.Corners);
-                if (target.IsGeneratedArtwork) return ApplySpatial(matrix);
+                if (target.IsGeneratedArtwork || target.Kind == LayerKind.Text) return ApplySpatial(matrix);
                 if (matrix == Projective.Identity) return doc;
                 var working = doc;
                 if (target.Kind != LayerKind.Raster)

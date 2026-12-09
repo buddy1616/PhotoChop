@@ -240,6 +240,7 @@ public partial class MainWindow
         panelContent.Add("History", history);
         panelContent.Add("Command Log", logPanel);
         panelContent.Add(TimelinePaneName, BuildTimelinePane());
+        panelContent.Add(AutoMatrixPaneName, BuildAutoMatrixPane());
     }
 
     private static bool IsButton(object original)

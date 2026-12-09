@@ -26,7 +26,7 @@ public sealed partial class SkiaRenderer
             {
                 if (layer.Clipped && (document.Color != PixelBuffer.Rgba8 || document.IccProfile is not null))
                     return "clipping stack requires 8-bit RGB without an ICC profile";
-                if (!layer.Visible || layer.Opacity == 0 || layer.Kind == LayerKind.Audio && layer.Visualizer is not { Style: AudioVisualizerStyle.Spectrum }) continue;
+                if (!layer.Visible || layer.Opacity == 0 || layer.Kind == LayerKind.Audio && layer.Visualizer is not { IsVisual: true }) continue;
                 if (layer.PuppetPart?.Mesh is not null) return "puppet mesh deformation";
                 if (layer.Kind == LayerKind.Effect) return "adjustment layer";
                 if (layer.Kind != LayerKind.Group || !CanDrawGroupDirectly(layer)) leaves++;

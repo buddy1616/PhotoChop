@@ -150,6 +150,7 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
 
 public sealed record Document(string Id, int Width, int Height)
 {
+    public AutoMatrixLink[] AutoMatrixLinks { get; init; } = [];
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public AnimationTimeline? Timeline { get; init; }
     public GlobalLighting Lighting { get; init; } = new();
     public double GlobalLightAngle { get; init; } = 225;

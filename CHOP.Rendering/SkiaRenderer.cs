@@ -495,7 +495,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
             {
                 LayerKind.Raster or LayerKind.Chop => raster?.Pixels,
                 LayerKind.Text => raster?.Pixels ?? TextRaster(layer),
-                LayerKind.Audio => layer.Visualizer is { Style: AudioVisualizerStyle.Spectrum } ? vectors.GetValue(layer, input =>
+                LayerKind.Audio => layer.Visualizer is { IsVisual: true } ? vectors.GetValue(layer, input =>
                     AudioRaster(input) ?? EmptyGeneratedRaster) : null,
                 LayerKind.QrCode => vectors.GetValue(layer, input => RenderQrCode(input.QrCode ?? new(), input.Width)),
                 LayerKind.Fill => FillSource(layer, fillArea?.Width ?? layer.Width, fillArea?.Height ?? layer.Height),
@@ -542,8 +542,8 @@ public sealed partial class SkiaRenderer : IRasterBackend
         Effect[] effects = layer.TransformsEnabled ? layer.Effects : [];
         if (PrepareLayer(layer, effects, NativePrecision(document)) is not { } frame)
         {
-            var (width, height) = layer is { Kind: LayerKind.Audio, Visualizer: { Style: AudioVisualizerStyle.Spectrum } spectrum }
-                ? spectrum.GraphSize() : (layer.Width, layer.Height);
+            var (width, height) = layer is { Kind: LayerKind.Audio, Visualizer: { IsVisual: true } spectrum }
+                ? spectrum.SizeOn(layer) : (layer.Width, layer.Height);
             return new(new Pixels(width, height, new byte[width * height * 4]), layer.RasterX, layer.RasterY);
         }
         if (layer.ActiveTransform == new Transform() && layer.Placement == new Placement() && layer.RasterGrid is null)

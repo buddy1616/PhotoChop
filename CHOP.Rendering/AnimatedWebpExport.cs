@@ -39,7 +39,7 @@ public sealed partial class SkiaRenderer
         byte[]? frameChunk = null;
         for (int index = 0; index < frameCount; index++)
         {
-            var frame = AnimationTimeline.AtFrame(document, index);
+            var frame = ApplyAutoMatrix(AnimationTimeline.AtFrame(document, index));
             if (frameChunk is null || previousFrame is null || !SameComposite(frame, previousFrame))
             {
                 frameChunk = EncodeWebPFrame(Composite(frame), index + 1);

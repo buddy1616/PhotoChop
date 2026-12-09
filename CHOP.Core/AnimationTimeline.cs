@@ -200,6 +200,7 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
 
     public static Document WithAudioTime(Document doc, double seconds)
     {
+        var sources = doc.AutoMatrixLinks.Where(link => link.Enabled).Select(link => link.Source.LayerId).ToHashSet();
         Layer[] Update(Layer[] layers)
         {
             Layer Transform(Layer layer)
@@ -209,7 +210,7 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
                     var children = Update(layer.Children);
                     return ReferenceEquals(children, layer.Children) ? layer : layer with { Children = children };
                 }
-                if (layer.AudioClip is not { OnTimeline: true } clip || layer.Visualizer is not { Style: AudioVisualizerStyle.Spectrum })
+                if (layer.AudioClip is not { OnTimeline: true } clip || layer.Visualizer is not { IsVisual: true } && !sources.Contains(layer.Id))
                     return layer;
                 double sourceTime = -1;
                 if (layer.AudioSamples is { } samples)

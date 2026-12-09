@@ -216,3 +216,7 @@ The shared two-pass blur now reproduces the raster renderer's quantized, three-b
 The Move tool aligns rendered layer bounds, including effects, to the selection bounds or the canvas. The six alignment options are available to scripts as `layer.align`.
 
 **Replicator** repeats layer content along one axis (Linear), across both axes (Grid), or in a circle (Radial). Radial uses a spoke count, a distance from the center in pixels, and a rotary angle that points toward the center. The original stays at the first spoke. Random scatters copies within a set spread using a repeatable seed. Fractal places three smaller copies around each copy at each level, with configurable branch distance and scale.
+
+**AutoMatrix** is docked on the right and available from the Window menu. Select **Add Property Control** to map a source property or an audio signal to a target range. AutoMatrix supports layer geometry, opacity, transforms, puppet joints, visualizer settings, and numeric parameters on supported effects. Audio sources expose bass, mids, treble, and volume. Links are evaluated on rendered timeline frames and animated exports, and can feed other links. Script links with `automatrix.set`.
+
+Audio visualizers also include a frequency line and a waveform with hard or Bézier interpolation, plus a resizable radial vignette. The vignette starts at canvas size and maps bass to the edge and treble inward, with a reverse direction option, gradient stops, and adjustable coverage.
