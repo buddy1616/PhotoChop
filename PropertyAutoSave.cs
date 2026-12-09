@@ -11,12 +11,14 @@ internal sealed class PropertyAutoSave
     private readonly TextBlock status;
     private readonly Action save;
     private bool updatingControls;
+    private readonly bool whileChanging;
     public event Action? Saved;
 
-    public PropertyAutoSave(Window window, TextBlock status, Action save)
+    public PropertyAutoSave(Window window, TextBlock status, Action save, bool whileChanging = false)
     {
         this.status = status;
         this.save = save;
+        this.whileChanging = whileChanging;
         timer.Tick += (_, _) => Flush();
         window.Closing += (_, _) => Flush();
     }
@@ -35,7 +37,7 @@ internal sealed class PropertyAutoSave
 
     public void Queue()
     {
-        if (updatingControls) return;
+        if (updatingControls || whileChanging && timer.IsEnabled) return;
         timer.Stop();
         timer.Start();
     }

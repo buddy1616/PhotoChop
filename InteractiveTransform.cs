@@ -253,7 +253,7 @@ public partial class MainWindow
         if (button == MouseButton.Right)
         {
             if ((point - state.Origin).Length * state.Session.Zoom <= 9) state.Origin = state.Center;
-            else if (InsideBox(state.Corners, point)) state.Origin = point;
+            else state.Origin = point;
             ShowTransformBox();
             return true;
         }

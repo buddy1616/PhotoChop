@@ -1644,7 +1644,8 @@ public sealed class CommandEngine(IRasterBackend backend)
                 foreach (var link in links.Where(link => !priorLinks.Contains(link)))
                 {
                     bool Exists(AutoProperty endpoint, bool source) => doc.AllLayers().FirstOrDefault(layer => layer.Id == endpoint.LayerId)
-                        is { } layer && AutoMatrix.Options(layer, source).Any(option => option.Property == endpoint);
+                        is { } layer && (AutoMatrix.Options(layer, source).Any(option => option.Property == endpoint) ||
+                            !source && endpoint.EffectId is null && endpoint.Path is "Transform.ScaleX" or "Transform.ScaleY");
                     if (!Exists(link.Target, false) || !Exists(link.Source, true))
                         throw new InvalidDataException("Choose an existing source and target property.");
                 }
@@ -2140,6 +2141,17 @@ public sealed class CommandEngine(IRasterBackend backend)
     {
         var framing = new Projective(sx, 0, x, 0, sy, y);
         var inverse = framing.Inverse();
+        Projective? ReframeMatrix(Projective? matrix) => matrix is { } value ? inverse.Then(value).Then(framing) : null;
+        Transform ReframeTransform(Transform transform) => transform with { Warp = ReframeMatrix(transform.Warp) };
+        Placement ReframePlacement(Placement placement) => new(placement.X * sx + x, placement.Y * sy + y,
+            placement.ScaleX * sx, placement.ScaleY * sy);
+        var roots = doc.Layers.Select(layer => layer.Id).ToHashSet();
+        var timeline = doc.Timeline is { } animation ? animation with
+        {
+            KeyFrames = animation.KeyFrames.Select(frame => new TimelineKeyFrame(frame.Layers.Select(state => roots.Contains(state.Id)
+                ? state with { Transform = ReframeTransform(state.Transform), Placement = ReframePlacement(state.Placement),
+                    ImagePlacement = ReframeMatrix(state.ImagePlacement) } : state).ToArray())).ToArray()
+        } : null;
         var result = doc with
         {
             Width = width, Height = height,
@@ -2147,12 +2159,10 @@ public sealed class CommandEngine(IRasterBackend backend)
             Guides = doc.Guides.Select(guide => guide with { Position = (int)Math.Round(
                 guide.Axis == GuideAxis.Vertical ? guide.Position * sx + x : guide.Position * sy + y) })
                 .Where(guide => guide.Position >= 0 && guide.Position <= (guide.Axis == GuideAxis.Vertical ? width : height)).ToArray(),
+            Timeline = timeline,
             Layers = doc.Layers.Select(layer => layer with
-            { ImagePlacement = layer.ImagePlacement is { } image ? inverse.Then(image).Then(framing) : null,
-              Transform = layer.Transform.Warp is { } warp ? layer.Transform with { Warp = inverse.Then(warp).Then(framing) } : layer.Transform,
-                Placement = new(
-                layer.Placement.X * sx + x, layer.Placement.Y * sy + y,
-                layer.Placement.ScaleX * sx, layer.Placement.ScaleY * sy) }).ToArray()
+            { ImagePlacement = ReframeMatrix(layer.ImagePlacement), Transform = ReframeTransform(layer.Transform),
+                Placement = ReframePlacement(layer.Placement) }).ToArray()
         };
         if (doc.Selection is null) return result;
         return SelectCoverage(result, (px, py) => doc.SelectionAmount((int)Math.Floor((px - x + .5) / sx),

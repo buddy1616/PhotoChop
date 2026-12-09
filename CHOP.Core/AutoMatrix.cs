@@ -26,6 +26,20 @@ public static class AutoMatrix
             "RandomCopies", "RandomSpread", "Seed", "FractalDepth", "FractalDistance", "FractalScalePercent"]
     };
 
+    private static readonly (string Path, string Label, bool Horizontal, double Anchor)[] scaleAnchors =
+    [
+        ("Transform.ScaleX.Left", "Transform Scale X - Left Align", true, 0),
+        ("Transform.ScaleX.Center", "Transform Scale X - Center", true, .5),
+        ("Transform.ScaleX.Right", "Transform Scale X - Right Align", true, 1),
+        ("Transform.ScaleY.Top", "Transform Scale Y - Align Top", false, 0),
+        ("Transform.ScaleY.Middle", "Transform Scale Y - Middle", false, .5),
+        ("Transform.ScaleY.Bottom", "Transform Scale Y - Align Bottom", false, 1)
+    ];
+
+    private static AutoProperty Canonical(AutoProperty property) =>
+        property.EffectId is null && scaleAnchors.Any(item => item.Path == property.Path)
+            ? property with { Path = property.Path[..property.Path.LastIndexOf('.')] } : property;
+
     public static IEnumerable<AutoPropertyOption> Options(Layer layer, bool source)
     {
         IEnumerable<AutoPropertyOption> List(object value, string? effect, string prefix, string label)
@@ -50,8 +64,13 @@ public static class AutoMatrix
                 yield return new(new(layer.Id, "Color." + channel), "Fill · " + channel, ((color >> shift) & 255) / 255d);
         }
         foreach (var option in List(layer, null, "", "")) yield return option;
-        foreach (var option in List(layer.Transform, null, "Transform.", "Transform · ")) yield return option;
-        foreach (var option in List(layer.Placement, null, "Placement.", "Placement · ")) yield return option;
+        foreach (var option in List(layer.Transform, null, "Transform.", "Transform · "))
+            if (source || option.Property.Path is not ("Transform.ScaleX" or "Transform.ScaleY")) yield return option;
+        if (!source)
+            foreach (var anchor in scaleAnchors)
+                yield return new(new(layer.Id, anchor.Path), anchor.Label,
+                    anchor.Horizontal ? layer.Transform.ScaleX : layer.Transform.ScaleY);
+        foreach (var option in List(layer.Placement, null, "Placement.", "Canvas Placement · ")) yield return option;
         if (layer.PuppetPart is { } part)
             foreach (var option in List(part.Joint, null, "Joint.", "Joint · ")) yield return option;
         if (layer.Visualizer is { } visualizer)
@@ -104,13 +123,13 @@ public static class AutoMatrix
             Math.Abs(link.TargetMin) > 1_000_000 || Math.Abs(link.TargetMax) > 1_000_000))
             throw new InvalidDataException("Choose valid endpoints and a finite input and output range.");
         if (links.Select(link => link.Id).Distinct().Count() != links.Length ||
-            links.Where(link => link.Enabled).Select(link => link.Target).Distinct().Count() != links.Count(link => link.Enabled))
+            links.Where(link => link.Enabled).Select(link => Canonical(link.Target)).Distinct().Count() != links.Count(link => link.Enabled))
             throw new InvalidDataException("Each enabled AutoMatrix target can have one source.");
-        var targets = links.Where(link => link.Enabled).ToDictionary(link => link.Target);
+        var targets = links.Where(link => link.Enabled).ToDictionary(link => Canonical(link.Target));
         foreach (var target in targets.Keys)
         {
             var visited = new HashSet<AutoProperty>();
-            for (var current = target; targets.TryGetValue(current, out var link); current = link.Source)
+            for (var current = target; targets.TryGetValue(current, out var link); current = Canonical(link.Source))
                 if (!visited.Add(current)) throw new InvalidDataException("AutoMatrix links cannot form a cycle.");
         }
 
@@ -118,18 +137,18 @@ public static class AutoMatrix
             (property.EffectId is null || Format.ValidId(property.EffectId)) && property.Path is { Length: > 0 and <= 100 };
     }
 
-    public static Document Evaluate(Document doc, Func<Layer, string, double?> audioSignal)
+    public static Document Evaluate(Document doc, Func<Layer, string, double?> audioSignal, Func<Layer, Area?>? contentBounds = null)
     {
         if (doc.AutoMatrixLinks.Length == 0) return doc;
         var layers = doc.AllLayers().ToDictionary(layer => layer.Id);
-        var pending = doc.AutoMatrixLinks.Where(link => link.Enabled).ToDictionary(link => link.Target);
+        var pending = doc.AutoMatrixLinks.Where(link => link.Enabled).ToDictionary(link => Canonical(link.Target));
         var changed = new Dictionary<string, Layer>();
         var computed = new HashSet<AutoProperty>();
         var signals = new Dictionary<AutoProperty, double?>();
         void Apply(AutoProperty target)
         {
             if (!computed.Add(target) || !pending.TryGetValue(target, out var link)) return;
-            Apply(link.Source);
+            Apply(Canonical(link.Source));
             if (!layers.TryGetValue(link.Source.LayerId, out var source) || !layers.TryGetValue(target.LayerId, out var layer)) return;
             double? reading;
             if (link.Source.EffectId is null && audioSignals.Contains(link.Source.Path))
@@ -141,7 +160,7 @@ public static class AutoMatrix
             if (reading is not { } value || !double.IsFinite(value)) return;
             double amount = Math.Clamp((value - link.SourceMin) / (link.SourceMax - link.SourceMin), 0, 1);
             double next = link.TargetMin + (link.TargetMax - link.TargetMin) * amount * link.Factor;
-            if (Access(layer, target, next).Layer is { } update && update != layer)
+            if (Access(layer, link.Target, next, contentBounds).Layer is { } update && update != layer)
                 changed[layer.Id] = layers[layer.Id] = update;
         }
         foreach (var target in pending.Keys) Apply(target);
@@ -157,8 +176,23 @@ public static class AutoMatrix
         return changed.Count == 0 ? doc : doc with { Layers = doc.Layers.Select(Update).ToArray() };
     }
 
-    private static (double? Value, Layer? Layer) Access(Layer layer, AutoProperty reference, double? replacement)
+    private static (double? Value, Layer? Layer) Access(Layer layer, AutoProperty reference, double? replacement, Func<Layer, Area?>? contentBounds = null)
     {
+        if (reference.EffectId is null && scaleAnchors.FirstOrDefault(item => item.Path == reference.Path) is { Path: not null } anchor)
+        {
+            var transform = layer.Transform;
+            double previous = anchor.Horizontal ? transform.ScaleX : transform.ScaleY;
+            if (replacement is not { } scale || Math.Abs(scale) < .001 || scale == previous)
+                return (previous, layer);
+            var bounds = contentBounds?.Invoke(layer) ?? new Area(layer.RasterX, layer.RasterY, layer.Width, layer.Height);
+            double pivot = anchor.Horizontal ? bounds.X + bounds.Width * anchor.Anchor : bounds.Y + bounds.Height * anchor.Anchor;
+            double shift = (previous - scale) * pivot;
+            double angle = transform.Rotation * Math.PI / 180;
+            transform = anchor.Horizontal
+                ? transform with { ScaleX = scale, X = transform.X + shift * Math.Cos(angle), Y = transform.Y + shift * Math.Sin(angle) }
+                : transform with { ScaleY = scale, X = transform.X - shift * Math.Sin(angle), Y = transform.Y + shift * Math.Cos(angle) };
+            return (previous, layer with { Transform = transform });
+        }
         if (layer.Kind == LayerKind.Fill && reference.EffectId is null && reference.Path.StartsWith("Color.", StringComparison.Ordinal))
         {
             foreach (var (channel, shift) in fillChannels)

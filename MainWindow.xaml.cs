@@ -93,6 +93,7 @@ public partial class MainWindow : Window
 
     private sealed class Preferences
     {
+        public bool StarterLayers { get; set; } = true;
         public WindowPosition? WindowPosition { get; set; }
         public int Width { get; set; } = 1920;
         public int Height { get; set; } = 1080;
@@ -714,14 +715,16 @@ public partial class MainWindow : Window
     private void NewDocument()
     {
         var (width, height) = ClipboardDimensions() ?? (preferences.Width, preferences.Height);
-        var settings = NewDocumentDialog.Show(this, width, height, background);
+        var settings = NewDocumentDialog.Show(this, width, height, background, preferences.StarterLayers);
         if (settings is null) return;
         Guard(() =>
         {
             var session = NewSession();
             session.Engine.Execute(Command.Of("document.create", settings));
-            session.ActiveId = settings.Id + "-layer";
+            session.ActiveId = settings.StarterLayers ? settings.Id + "-layer" : session.Engine.Current?.Layers.LastOrDefault()?.Id;
+            preferences.StarterLayers = settings.StarterLayers;
             AddSession(session);
+            SavePreferences();
         });
     }
 
@@ -1110,9 +1113,13 @@ public partial class MainWindow : Window
         Action<Session>? beforeRefresh = null, bool updateProperties = true)
     {
         if (active is not { } session) return false;
-        StopTimeline();
-        SnapTimelineToKey();
-        if (interactiveTransform is not null) CancelTransform();
+        bool liveMix = action == "audio.mix";
+        if (!liveMix)
+        {
+            StopTimeline();
+            SnapTimelineToKey();
+            if (interactiveTransform is not null) CancelTransform();
+        }
         var ok = Guard(() =>
         {
             session.Engine.Execute(Command.Of(action, args, target));
@@ -1128,8 +1135,13 @@ public partial class MainWindow : Window
                 .Any(layer => layer.Id == session.VectorMaskTarget && layer.VectorMask is not null) != true)
                 session.VectorMaskTarget = null;
         });
-        if (ok) beforeRefresh?.Invoke(session);
-        Refresh(updateProperties: updateProperties);
+        if (ok)
+        {
+            beforeRefresh?.Invoke(session);
+            if (liveMix && ReferenceEquals(timelinePlaying, session) && session.Engine.Current is { } mixed)
+                UpdateTimelineMix(mixed);
+        }
+        Refresh(updateCanvas: !liveMix, updateProperties: updateProperties);
         return ok;
     }
 

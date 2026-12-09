@@ -91,5 +91,22 @@ public sealed partial class SkiaRenderer
             };
         }
         catch (Exception error) when (error is IOException or InvalidDataException) { return 0; }
+    }, layer =>
+    {
+        if (layer is { Kind: LayerKind.Audio, Visualizer.IsVisual: true })
+        {
+            var (width, height) = layer.Visualizer.SizeOn(layer);
+            return new Area(layer.RasterX, layer.RasterY, width, height);
+        }
+        if (layer.Kind == LayerKind.Group)
+        {
+            if (MoveBounds(frame, layer) is not { } extent ||
+                TextMoveMatrix(frame.Layers, layer.Id) is not { } transform || !transform.TryInvert(out var inverse))
+                return null;
+            return EnclosingPixels(inverse.MapRect(extent));
+        }
+        if (PrepareLayer(layer, []) is not { } artwork) return null;
+        var bounds = ContentBounds(artwork.Pixels, artwork.X, artwork.Y);
+        return EnclosingPixels(bounds);
     });
 }
