@@ -280,8 +280,12 @@ public sealed partial class SkiaRenderer
                         TryDrawIsolatedGroup(destination, layer, region, parent, cacheOwner, obsolete, DrawTierOnGpu)) return;
                     var owner = RevisionOwner(cacheOwner, layer, obsolete);
                     renderer.Draw(destination, layer, region, parent, (c, frame, paint) => DrawGpuFrame(c, frame, paint, owner),
-                        drawEffects: document.Color == PixelBuffer.Rgba8 && document.IccProfile is null
-                            ? (c, item, chain, bounds, paint, glow) => DrawGpuEffects(c, item, chain, bounds, paint, owner, glow) : null);
+                        drawEffects: document.Color.Mode == ChannelColorMode.Rgb && document.IccProfile is null
+                            ? (c, item, chain, bounds, paint, glow) =>
+                                (document.Color == PixelBuffer.Rgba8 || item.Kind == LayerKind.Fill && glow is null &&
+                                    chain.Count(ProcessesPixels) == 1 && chain.Any(effect => effect.Enabled && effect.Kind == EffectKind.GradientOverlay)) &&
+                                DrawGpuEffects(c, item, chain, bounds, paint, owner, glow)
+                            : null);
                     return;
                 }
                 using var timing = renderer.MeasureLayer(layer);

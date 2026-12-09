@@ -1128,6 +1128,46 @@ public sealed partial class SkiaRenderer : IRasterBackend
     private static Frame MotionBlur(Frame frame, double distance, double angle)
     {
         if (distance < .01) return frame;
+        // An exactly horizontal kernel never samples across row boundaries.
+        int paddedWidth = frame.Pixels.Width + 2 * (int)Math.Ceiling(distance / 2);
+        if (angle == 0 && frame.Pixels.Native is null && frame.Pixels.Height >= 16 &&
+            paddedWidth <= 16384 && (long)paddedWidth * frame.Pixels.Height <= 32_000_000 &&
+            CompressIdenticalRows(frame.Pixels) is { } packed)
+        {
+            var blurred = DrawMotionBlur(frame with { Pixels = packed.Pixels }, distance, angle);
+            int stride = blurred.Pixels.Width * 4;
+            var pixels = new byte[checked(stride * frame.Pixels.Height)];
+            for (int y = 0; y < frame.Pixels.Height; y++)
+                blurred.Pixels.Rgba.AsSpan(packed.Rows[y] * stride, stride).CopyTo(pixels.AsSpan(y * stride, stride));
+            return new(new(blurred.Pixels.Width, frame.Pixels.Height, pixels), blurred.X, frame.Y);
+        }
+        return DrawMotionBlur(frame, distance, angle);
+    }
+
+    private static (Pixels Pixels, int[] Rows)? CompressIdenticalRows(Pixels source)
+    {
+        int stride = source.Width * 4;
+        int[] rows = new int[source.Height];
+        int distinct = 1;
+        for (int y = 1; y < source.Height; y++)
+        {
+            if (!source.Rgba.AsSpan(y * stride, stride).SequenceEqual(source.Rgba.AsSpan((y - 1) * stride, stride)))
+            {
+                distinct++;
+                if (distinct > source.Height / 2) return null;
+            }
+            rows[y] = distinct - 1;
+        }
+        var compact = new byte[checked(stride * distinct)];
+        for (int y = 0; y < source.Height; y++)
+            if (y == 0 || rows[y] != rows[y - 1])
+                source.Rgba.AsSpan(y * stride, stride).CopyTo(compact.AsSpan(rows[y] * stride, stride));
+        return (new(source.Width, distinct, compact), rows);
+    }
+
+    private static Frame DrawMotionBlur(Frame frame, double distance, double angle)
+    {
+        if (distance < .01) return frame;
         double radians = angle * Math.PI / 180;
         double dx = Math.Cos(radians) * distance, dy = Math.Sin(radians) * distance;
         int padX = (int)Math.Ceiling(Math.Abs(dx) / 2), padY = (int)Math.Ceiling(Math.Abs(dy) / 2);
