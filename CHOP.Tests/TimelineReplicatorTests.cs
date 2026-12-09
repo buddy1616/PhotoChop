@@ -85,6 +85,28 @@ public sealed class TimelineReplicatorTests
     }
 
     [Fact]
+    public void KeyedFullTurnRotatesBothSpokesAroundTheSavedPivot()
+    {
+        var layer = new Layer("art", "Art", LayerKind.Rectangle)
+        {
+            Width = 4, Height = 2, Transform = new(30, 30), RotationPivot = new(-6, 1),
+            Effects = [new("copy", EffectKind.Replicator)
+                { Replication = new(Type: ReplicationType.Radial, Spokes: 2, Radius: 8) }]
+        };
+        var document = new Document("test", 64, 64) { Layers = [layer] };
+        var end = document.ReplaceLayer(layer.Id, layer with { Transform = layer.Transform with { Rotation = 360 } });
+        document = document with { Timeline = new(new(2, 3),
+            [AnimationTimeline.Capture(document), AnimationTimeline.Capture(end)]) };
+        var quarter = AnimationTimeline.AtFrame(document, 1);
+        Assert.Equal(90, quarter.Layers.Single().Transform.Rotation);
+        var image = new SkiaRenderer().Composite(quarter);
+        byte Alpha(int x, int y) => image.Rgba[(y * image.Width + x) * 4 + 3];
+        Assert.Equal(255, Alpha(24, 38));
+        Assert.Equal(255, Alpha(24, 23));
+        Assert.Equal(0, Alpha(31, 30));
+    }
+
+    [Fact]
     public void LinearUsesOneAxisAndProceduralModesKeepTheirOriginal()
     {
         var renderer = new SkiaRenderer();

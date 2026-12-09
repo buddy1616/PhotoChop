@@ -127,7 +127,7 @@ public sealed class AutoMatrixTests
             [new("rotate", new(layerId, "Transform.Rotation"), new(layerId, "Opacity"), TargetMax: 90)] }, (_, _) => null);
         var rotated = animated.AllLayers().Single(item => item.Id == layerId);
         Assert.Equal(90, rotated.Transform.Rotation);
-        var position = rotated.Transform.NativeMatrix().Map(pivot.X, pivot.Y);
+        var position = rotated.Transform.NativeMatrix(rotated.RotationPivot).Map(pivot.X, pivot.Y);
         Assert.Equal(-10, position.X, 6);
         Assert.Equal(20, position.Y, 6);
         string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".chop");

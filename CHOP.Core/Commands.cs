@@ -733,7 +733,12 @@ public sealed class CommandEngine(IRasterBackend backend)
                     Range(point.X, -1_000_000, 1_000_000);
                     Range(point.Y, -1_000_000, 1_000_000);
                 }
-                return layer.RotationPivot == pivot ? result : result.ReplaceLayer(layer.Id, layer with { RotationPivot = pivot });
+                if (layer.RotationPivot == pivot) return result;
+                var before = layer.Transform.NativeMatrix(layer.RotationPivot);
+                var after = layer.Transform.NativeMatrix(pivot);
+                var translated = layer.Transform with
+                    { X = layer.Transform.X + before.C - after.C, Y = layer.Transform.Y + before.F - after.F };
+                return result.ReplaceLayer(layer.Id, layer with { RotationPivot = pivot, Transform = translated });
             }
         }
 

@@ -631,6 +631,18 @@ public partial class MainWindow
     {
         if (ActiveLayer() is not { } layer || layer.Kind is LayerKind.Effect or LayerKind.Fill) return;
         if (layer.Layout is not null) { EditLayout(layer); return; }
+        if (layer.RotationPivot is not null)
+        {
+            var local = layer.Transform;
+            var fields = Form("Layer Transform", ("Local X (pixels)", local.X.ToString()), ("Local Y (pixels)", local.Y.ToString()),
+                ("Scale X", local.ScaleX.ToString()), ("Scale Y", local.ScaleY.ToString()), ("Rotation around saved pivot (degrees)", local.Rotation.ToString()));
+            if (fields is not null) Guard(() => Run("layer.transform", local with
+            {
+                X = Number(fields[0]), Y = Number(fields[1]), ScaleX = Number(fields[2]), ScaleY = Number(fields[3]),
+                Rotation = Number(fields[4])
+            }, layer.Id));
+            return;
+        }
         var p = layer.Placement;
         var placement = new Projective(p.ScaleX, 0, p.X, 0, p.ScaleY, p.Y);
         var matrix = layer.Transform.NativeMatrix().Then(placement)
