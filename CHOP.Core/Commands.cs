@@ -15,7 +15,7 @@ public sealed record Command(string Name, string? Target, JsonElement Args)
 }
 
 public sealed record VectorShapeArgs(string Id, string Name, PointD[] Points, string Color, bool Closed, string? Parent = null);
-public sealed record NewArgs(string Id, int Width, int Height, string? Background = null, double PixelsPerInch = 72, bool StarterLayers = false, ColorSettings? Color = null, bool StarterWhiteFill = false);
+public sealed record NewArgs(string Id, int Width, int Height, string? Background = null, double PixelsPerInch = 72, bool StarterLayers = false, ColorSettings? Color = null, bool StarterWhiteFill = false, string? StarterFillColor = null);
 public sealed record LayerArgs(string Id, string Name, LayerKind Kind, string? Parent = null,
     Transform? Transform = null, string Text = "Text", string Font = "Liberation Sans", double Size = 48,
     string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null, bool CanvasAlignedText = false, double CornerRadius = 0);
@@ -258,12 +258,13 @@ public sealed class CommandEngine(IRasterBackend backend)
                         }]
                     }] };
                 }
-                if (args.StarterWhiteFill)
+                if ((args.StarterFillColor ?? (args.StarterWhiteFill ? "#FFFFFFFF" : null)) is { } starterFill)
                 {
-                    string fillId = args.Id + "-white-fill";
+                    Format.Color(starterFill);
+                    string fillId = args.Id + (args.StarterFillColor is null ? "-white-fill" : "-fill");
                     CheckId(fillId);
-                    doc = doc with { Layers = [new Layer(fillId, "White Fill", LayerKind.Fill)
-                        { Width = args.Width, Height = args.Height, Color = "#FFFFFFFF" }, .. doc.Layers] };
+                    doc = doc with { Layers = [new Layer(fillId, args.StarterFillColor is null ? "White Fill" : "Fill", LayerKind.Fill)
+                        { Width = args.Width, Height = args.Height, Color = starterFill }, .. doc.Layers] };
                 }
                 Reset(doc, null);
                 return;
@@ -1800,9 +1801,9 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var editable = backend.PrepareRasterEditing(working, target);
                 working = working.ReplaceLayer(target.Id, editable);
                 if (doc.Selection is { } rasterSelection)
-                    return TransformSelected(working, editable, rasterSelection, matrix);
+                    return TransformSelected(working, editable, rasterSelection, matrix, args.Antialias);
                 working = working with { Selection = args.Source, SelectionMask = null };
-                var transformed = backend.TransformPixels(working, editable, args.Source, matrix);
+                var transformed = backend.TransformPixels(working, editable, args.Source, matrix, args.Antialias);
                 return transformed?.Shift is null ? doc : doc.ReplaceLayer(target.Id, editable with
                 {
                     Pixels = transformed.Pixels, RasterX = transformed.X, RasterY = transformed.Y, PixelShifts = []
@@ -2257,10 +2258,10 @@ public sealed class CommandEngine(IRasterBackend backend)
         }).ToArray();
     }
 
-    private Document TransformSelected(Document doc, Layer layer, Area area, Projective transform)
+    private Document TransformSelected(Document doc, Layer layer, Area area, Projective transform, bool antialias = false)
     {
         if (layer.Kind != LayerKind.Raster) throw new InvalidDataException("Select a raster layer to transform selected pixels.");
-        var edit = backend.TransformPixels(doc, layer, area, transform);
+        var edit = backend.TransformPixels(doc, layer, area, transform, antialias);
         var changed = edit?.Shift is { } patch
             ? doc with { Layers = Update(doc.Layers, layer.Id, item => item with { PixelShifts = [.. item.PixelShifts, patch] }) }
             : doc;

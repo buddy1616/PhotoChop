@@ -93,18 +93,29 @@ public sealed partial class SkiaRenderer
         catch (Exception error) when (error is IOException or InvalidDataException) { return 0; }
     }, layer =>
     {
+        var replication = layer.TransformsEnabled
+            ? layer.Effects.Where(effect => effect.Enabled && effect.Kind == EffectKind.Replicator && effect.Replication is not null).ToArray()
+            : [];
+        Area IncludeCopies(Area bounds)
+        {
+            foreach (var effect in replication) bounds = ReplicatedBounds(bounds, effect.Replication!);
+            return bounds;
+        }
+
         if (layer is { Kind: LayerKind.Audio, Visualizer.IsVisual: true })
         {
             var (width, height) = layer.Visualizer.SizeOn(layer);
-            return new Area(layer.RasterX, layer.RasterY, width, height);
+            return IncludeCopies(new(layer.RasterX, layer.RasterY, width, height));
         }
         if (layer.Kind == LayerKind.Group)
         {
             if (MoveBounds(frame, layer) is not { } extent ||
                 TextMoveMatrix(frame.Layers, layer.Id) is not { } transform || !transform.TryInvert(out var inverse))
                 return null;
-            return EnclosingPixels(inverse.MapRect(extent));
+            return IncludeCopies(EnclosingPixels(inverse.MapRect(extent)));
         }
+        if (replication.Length > 0 && PrepareLayer(layer, layer.Effects) is { } replicated)
+            return new Area(replicated.X, replicated.Y, replicated.Pixels.Width, replicated.Pixels.Height);
         if (PrepareLayer(layer, []) is not { } artwork) return null;
         var bounds = ContentBounds(artwork.Pixels, artwork.X, artwork.Y);
         return EnclosingPixels(bounds);
