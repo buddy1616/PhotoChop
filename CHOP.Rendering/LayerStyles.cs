@@ -4,6 +4,8 @@ namespace Chop.Rendering;
 
 public sealed partial class SkiaRenderer
 {
+    private static double GradientRadius(int width, int height) => Math.Max(1, (Math.Max(width, height) - 1) / 2d);
+
     // Increased attenuation approximates how the converted CMYK shadow inks darken the artwork.
     private static double DarkenInkCoverage(double alpha) => 1 - Math.Pow(1 - Math.Clamp(alpha, 0, 1), 1.25);
 
@@ -103,6 +105,8 @@ public sealed partial class SkiaRenderer
         var output = new PixelBuffer(width, height, precision);
         double angle = effect.A * Math.PI / 180, dx = Math.Cos(angle), dy = Math.Sin(angle);
         double extent = Math.Max(1, Math.Abs(dx) * (source.Width - 1) + Math.Abs(dy) * (source.Height - 1));
+        double centerX = (source.Width - 1) / 2d, centerY = (source.Height - 1) / 2d;
+        double radius = GradientRadius(source.Width, source.Height);
         double altitude = effect.B * Math.PI / 180;
         var lighting = effect.Lighting;
         double highlightContrast = Math.Pow(4, lighting?.ContrastFor(false) ?? 1);
@@ -125,7 +129,12 @@ public sealed partial class SkiaRenderer
             double weight = 1;
             double outside = 0;
             if (effect.Kind == EffectKind.GradientOverlay)
-                color = gradient!(.5 + ((x - (source.Width - 1) / 2d) * dx + (y - (source.Height - 1) / 2d) * dy) / extent);
+            {
+                double gx = x - centerX, gy = y - centerY;
+                color = gradient!(effect.GradientShape == GradientOverlayShape.Radial
+                    ? Math.Sqrt(gx * gx + gy * gy) / radius
+                    : .5 + (gx * dx + gy * dy) / extent);
+            }
             else if (effect.Kind == EffectKind.PatternOverlay) color = Texel(x, y);
             else if (shadow) weight = ContourCurve.Sample(effect.Contour, 1 - AlphaAt(x + (int)Math.Round(dx * effect.B), y + (int)Math.Round(dy * effect.B)));
             else if (glow)

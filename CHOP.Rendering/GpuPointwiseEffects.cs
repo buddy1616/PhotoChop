@@ -99,7 +99,9 @@ public sealed partial class SkiaRenderer
             """, StringComparison.Ordinal)
         .Replace("if (operation == 0) {", """
             if (operation == 5) {
-                float position = clamp(dot(p - paramsB.yz, paramsA.xy) + .5, 0, 1);
+                float2 centered = p - paramsB.yz;
+                float position = clamp(paramsB.w > 0 ? length(centered) / paramsB.w :
+                    dot(centered, paramsA.xy) + .5, 0, 1);
                 float4 ink = colors[0];
                 for (int i = 1; i < 8; ++i) {
                     float t = (position - positions[i-1]) / (positions[i] - positions[i-1]);
@@ -280,6 +282,8 @@ public sealed partial class SkiaRenderer
                         a[2] = (float)effect.Opacity;
                         b[1] = source.Width / 2f;
                         b[2] = source.Height / 2f;
+                        if (effect.GradientShape == GradientOverlayShape.Radial)
+                            b[3] = (float)GradientRadius(source.Width, source.Height);
                         float[] colors = new float[32], positions = new float[8];
                         var stops = effect.Stops!;
                         for (int i = 0; i < 8; i++)

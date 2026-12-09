@@ -24,15 +24,16 @@ public sealed class GpuPointwiseEffectTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(43)]
-    [InlineData(192)]
-    public void GradientOverlayPreservesStopAlphaAndDirection(double angle)
+    [InlineData(0, GradientOverlayShape.Linear)]
+    [InlineData(43, GradientOverlayShape.Linear)]
+    [InlineData(192, GradientOverlayShape.Linear)]
+    [InlineData(0, GradientOverlayShape.Radial)]
+    public void GradientOverlayPreservesStopAlphaAndDirection(double angle, GradientOverlayShape shape)
     {
         var pixels = new Pixels(8, 6, Enumerable.Range(0, 8 * 6 * 4).Select(index =>
             (byte)(80 + index * 17 % 176)).ToArray());
         var gradient = new Effect("gradient", EffectKind.GradientOverlay, A: angle, Mode: Blend.Overlay, Opacity: .8,
-            Stops: [new(0, "#FF4050C0"), new(.33, "#40FFAA55"), new(1, "#FF6010E0")]);
+            Stops: [new(0, "#FF4050C0"), new(.33, "#40FFAA55"), new(1, "#FF6010E0")], GradientShape: shape);
         AssertShaderParity(pixels, [gradient, new("gray", EffectKind.Grayscale)]);
     }
 

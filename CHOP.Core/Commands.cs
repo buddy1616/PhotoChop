@@ -1615,7 +1615,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                     }
                     if (layer.Layout is not null || !LayerContentMove.Supports(layer))
                         throw new InvalidDataException("Select a layer with movable content.");
-                    if (layer.IsGeneratedArtwork)
+                    if (layer.IsGeneratedArtwork || layer.Kind == LayerKind.Text)
                     {
                         var local = backend.ToParentSpace(doc, layer, PuppetRig.Translation(contentDelta.X, contentDelta.Y));
                         return layer.TranslatePlacement(new(local.C / layer.Placement.ScaleX, local.F / layer.Placement.ScaleY));
@@ -2616,6 +2616,7 @@ public sealed class CommandEngine(IRasterBackend backend)
             case EffectKind.FilmGrain:
                 Range(effect.A, 0, 1);
                 Range(effect.B, 0, int.MaxValue);
+                Range(effect.Size, 0, 512);
                 break;
             case EffectKind.Replicator:
                 (effect.Replication ?? new()).Validate();
@@ -2626,6 +2627,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 Format.Color(effect.Ink);
                 break;
             case EffectKind.GradientOverlay:
+                if (!Enum.IsDefined(effect.GradientShape)) throw new InvalidDataException("Unknown gradient shape.");
                 GradientRamp.Validate(effect.Stops ?? []);
                 Range(effect.A, -360, 360);
                 goto case EffectKind.ColorOverlay;

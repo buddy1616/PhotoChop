@@ -7,6 +7,27 @@ namespace Chop.Tests;
 public sealed class InteractiveMoveTests
 {
     [Fact]
+    public void MovingAndTransformingTextPreservesEditingAndEffects()
+    {
+        var engine = new CommandEngine(new SkiaRenderer());
+        engine.Execute(Command.Of("document.create", new NewArgs("test", 64, 64)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("art", "Text", LayerKind.Text)));
+        engine.Execute(Command.Of("layer.text", new TextArgs("Editable", "Arial", 12, "#FFFFFFFF"), "art"));
+        engine.Execute(Command.Of("effect.add", new Effect("ink", EffectKind.ColorOverlay, Ink: "#FFFF0000"), "art"));
+        engine.Execute(Command.Of("layer.moveContent", new PointD(5, 7), "art"));
+        var moved = engine.Current!.Layers.Single();
+        Assert.Equal(new Placement(5, 7), moved.Placement);
+        engine.Execute(Command.Of("layer.warpPixels", new WarpArgs(SpatialKind.Rotate, new(0, 0, 32, 16),
+            [new(16, 0), new(16, 32), new(0, 32), new(0, 0)]), "art"));
+        var transformed = engine.Current!.Layers.Single();
+        Assert.Equal(LayerKind.Text, transformed.Kind);
+        Assert.NotNull(transformed.Transform.Warp);
+        Assert.Null(transformed.Pixels);
+        Assert.Equal("Editable", transformed.Text);
+        Assert.Equal(moved.Effects, transformed.Effects);
+    }
+
+    [Fact]
     public void DraggingIrregularFloatingPixelsKeepsSourceAndMatchesTraditionalMoveOnCommit()
     {
         var renderer = new SkiaRenderer();

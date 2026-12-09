@@ -121,6 +121,24 @@ public sealed class AnimationProductionTests
     }
 
     [Fact]
+    public void NoiseSizeGroupsPixelsAndPreservesLegacyPixelGrain()
+    {
+        var renderer = new SkiaRenderer();
+        var source = new Pixels(4, 4, Enumerable.Repeat(new byte[] { 128, 128, 128, 255 }, 16).SelectMany(pixel => pixel).ToArray());
+        byte[] Render(double size) => renderer.Composite(new Document("test", 4, 4)
+        {
+            Layers = [new("ink", "Ink", LayerKind.Raster)
+                { Pixels = source, Effects = [new("noise", EffectKind.Noise, A: .4, B: 42, Size: size)] }]
+        }).Rgba;
+        var coarse = Render(2);
+        Assert.Equal(coarse[0], coarse[4]);
+        Assert.Equal(coarse[0], coarse[16]);
+        Assert.Equal(coarse[0], coarse[20]);
+        Assert.NotEqual(coarse[0], coarse[8]);
+        Assert.Equal(Render(0), Render(1));
+    }
+
+    [Fact]
     public void SparseExtrudeMatchesCompactArtworkWithTheSameOrigin()
     {
         var renderer = new SkiaRenderer();

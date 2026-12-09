@@ -11,7 +11,7 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
-    private sealed class TransformInteraction(Session session, string id, SpatialKind kind, Area source, bool layoutGroup, bool puppetTransform)
+    private sealed class TransformInteraction(Session session, string id, SpatialKind kind, Area source, bool layoutGroup, bool puppetTransform, bool textTransform)
     {
         public Session Session { get; } = session;
         public string Id { get; } = id;
@@ -36,7 +36,7 @@ public partial class MainWindow
         public bool PreserveGroup { get; } = layoutGroup || puppetTransform;
         public bool PreparingImage { get; set; }
         public bool RenderingPreview { get; set; }
-        public Command Command => Chop.Core.Command.Of(PreserveGroup ? "layer.warp" : "layer.warpPixels", Args, Id);
+        public Command Command => Chop.Core.Command.Of(PreserveGroup || textTransform ? "layer.warp" : "layer.warpPixels", Args, Id);
         public EditorCanvas.TransformImage? Image { get; set; }
         public Point Center => new(Corners.Average(p => p.X), Corners.Average(p => p.Y));
         public bool Antialias { get; set; } = true;
@@ -68,7 +68,8 @@ public partial class MainWindow
                 ? new Area((int)Math.Floor(fast.Left), (int)Math.Floor(fast.Top), (int)Math.Ceiling(fast.Width), (int)Math.Ceiling(fast.Height))
                 : renderer.VisibleLayerBounds(doc, layer.Id)) ??
             (layer.Kind == LayerKind.Path ? PathControlBounds(doc, layer) : null) ?? source)) return;
-        var state = interactiveTransform = new(active, layer.Id, kind, source, layer.IsLayoutGroup, layer.Puppet is not null || layer.PuppetPart is not null);
+        var state = interactiveTransform = new(active, layer.Id, kind, source, layer.IsLayoutGroup,
+            layer.Puppet is not null || layer.PuppetPart is not null, layer.Kind == LayerKind.Text);
         if (layer.PuppetPart is { } joint && SkiaRenderer.WorldMatrix(doc.Layers, layer.Id, SkiaSharp.SKMatrix.Identity) is { } world)
         {
             var pivot = (joint.Binding ?? Projective.Identity).Inverse().Map(joint.Pivot.X, joint.Pivot.Y);

@@ -108,7 +108,7 @@ public static class AutoMatrix
         (EffectKind.DropShadow or EffectKind.InnerShadow or EffectKind.Extrude or EffectKind.BevelEmboss or EffectKind.GradientOverlay, "A") => "Angle",
         (EffectKind.DropShadow or EffectKind.InnerShadow or EffectKind.Extrude, "B") => "Distance",
         (EffectKind.BevelEmboss, "B") => "Altitude",
-        (EffectKind.DropShadow or EffectKind.InnerShadow or EffectKind.BevelEmboss or EffectKind.Glow, "Size") => "Size",
+        (EffectKind.DropShadow or EffectKind.InnerShadow or EffectKind.BevelEmboss or EffectKind.Glow or EffectKind.Noise, "Size") => "Size",
         (EffectKind.DropShadow or EffectKind.Glow, "Spread") => "Spread",
         (EffectKind.Glow, "GlowRange") => "Range",
         (EffectKind.ColorOverlay or EffectKind.GradientOverlay or EffectKind.PatternOverlay or EffectKind.Stroke or
