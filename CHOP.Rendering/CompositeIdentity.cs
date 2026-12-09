@@ -18,21 +18,18 @@ public sealed partial class SkiaRenderer
         if (ReferenceEquals(target, prior)) return true;
         if (target.Length != prior.Length) return false;
         for (int i = 0; i < target.Length; i++)
-        {
-            var current = target[i];
-            var previous = prior[i];
-            if (ReferenceEquals(current, previous)) continue;
-            if ((current with
-                {
-                    AudioTime = ignoreNonVisualAudioTime && current.Kind == LayerKind.Audio && current.Visualizer is not { IsVisual: true }
-                        ? previous.AudioTime : current.AudioTime,
-                    Name = previous.Name,
-                    Locked = previous.Locked,
-                    InitiallyCollapsed = previous.InitiallyCollapsed,
-                    Children = previous.Children
-                }) != previous || !SameLayers(current.Children, previous.Children, ignoreNonVisualAudioTime))
-                return false;
-        }
+            if (!SameLayer(target[i], prior[i], ignoreNonVisualAudioTime)) return false;
         return true;
     }
+
+    private static bool SameLayer(Layer current, Layer previous, bool ignoreNonVisualAudioTime) =>
+        ReferenceEquals(current, previous) || (current with
+        {
+            AudioTime = ignoreNonVisualAudioTime && current.Kind == LayerKind.Audio && current.Visualizer is not { IsVisual: true }
+                ? previous.AudioTime : current.AudioTime,
+            Name = previous.Name,
+            Locked = previous.Locked,
+            InitiallyCollapsed = previous.InitiallyCollapsed,
+            Children = previous.Children
+        }) == previous && SameLayers(current.Children, previous.Children, ignoreNonVisualAudioTime);
 }

@@ -1090,7 +1090,8 @@ public partial class MainWindow : Window
                     ? $" · about {Math.Ceiling(duration.TotalMinutes):N0} min remaining"
                     : remaining is { } shortDuration ? $" · about {Math.Ceiling(shortDuration.TotalSeconds):N0} sec remaining" : "";
                 status.Text = finalizing ? "Finalizing video…" : $"Frame {update.Completed:N0} of {update.Total:N0}{time}";
-                backend.Text = update.Backend ?? "CPU rendering";
+                backend.Text = $"{update.Backend ?? "CPU rendering"}\n" +
+                    $"Per frame · render {update.RenderMillisecondsPerFrame:N0} ms · send to encoder {update.EncoderMillisecondsPerFrame:N0} ms";
             });
             try
             {

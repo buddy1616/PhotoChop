@@ -78,13 +78,16 @@ public sealed partial class SkiaRenderer
         {
             using (var input = encoder.StandardInput.BaseStream)
             {
+                using var cache = video ? new VideoFrameCache(this) : null;
                 Document? previousFrame = null;
                 byte[]? rgba = null;
                 string? frameBackend = null;
                 long lastUpdate = Stopwatch.GetTimestamp();
+                double renderMs = 0, encodeMs = 0;
                 for (int index = 0; index < count; index++)
                 {
                     cancellation.ThrowIfCancellationRequested();
+                    long frameStart = Stopwatch.GetTimestamp();
                     var frame = still ? document : ApplyAutoMatrix(AnimationTimeline.AtFrame(document, index));
                     if (rgba is null || previousFrame is null || !SameComposite(frame, previousFrame, ignoreNonVisualAudioTime: true))
                     {
@@ -92,17 +95,20 @@ public sealed partial class SkiaRenderer
                         {
                             var rendered = renderVideoFrame(frame);
                             frameBackend = rendered.Backend;
-                            rgba = rendered.Pixels is { } pixels ? FlattenVideoAlpha(pixels.Rgba, copy: true) : CompositeMp4Frame(frame);
+                            rgba = rendered.Pixels is { } pixels ? FlattenVideoAlpha(pixels.Rgba, copy: true) : CompositeMp4Frame(frame, cache!);
                         }
-                        else rgba = video ? CompositeMp4Frame(frame) : Composite(frame).Rgba;
+                        else rgba = video ? CompositeMp4Frame(frame, cache!) : Composite(frame).Rgba;
                         previousFrame = frame;
                     }
                     cancellation.ThrowIfCancellationRequested();
+                    long writeStart = Stopwatch.GetTimestamp();
                     input.Write(rgba);
+                    renderMs += Stopwatch.GetElapsedTime(frameStart, writeStart).TotalMilliseconds;
+                    encodeMs += Stopwatch.GetElapsedTime(writeStart).TotalMilliseconds;
                     if (progress is not null && (index == 0 || index + 1 == count ||
                         Stopwatch.GetElapsedTime(lastUpdate) >= TimeSpan.FromMilliseconds(100)))
                     {
-                        progress.Report(new(index + 1, count, frameBackend));
+                        progress.Report(new(index + 1, count, frameBackend, renderMs / (index + 1), encodeMs / (index + 1)));
                         lastUpdate = Stopwatch.GetTimestamp();
                     }
                 }
@@ -130,14 +136,10 @@ public sealed partial class SkiaRenderer
         catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
     }
 
-    private byte[] CompositeMp4Frame(Document frame)
+    private byte[] CompositeMp4Frame(Document frame, VideoFrameCache cache)
     {
         if (frame.Color.Mode == ChannelColorMode.Rgb && frame.IccProfile is null)
-        {
-            var resolved = ResolveDocumentLighting(ResolveFloating(frame));
-            // H.264 has no alpha. The premultiplied RGB channels are already composited against black.
-            return CompositeRegion(ProfiledLayers(resolved), new(0, 0, resolved.Width, resolved.Height), premultiplied: true).Rgba;
-        }
+            return cache.Render(frame);
         return FlattenVideoAlpha(Composite(frame).Rgba, copy: false);
     }
 
