@@ -10,9 +10,10 @@ public partial class MainWindow
     private void ScaleLayer()
     {
         if (ActiveLayer() is not { } layer || active?.Engine.Current is not { } doc) return;
-        if (layer.Layout is not null) { EditLayout(layer); return; }
+        bool mask = ActiveRasterMask() is not null;
+        if (!mask && layer.Layout is not null) { EditLayout(layer); return; }
         bool scaleSelection = doc.Selection is not null && layer.Kind is not (LayerKind.Chop or LayerKind.Path);
-        if (scaleSelection && layer.Kind != LayerKind.Raster)
+        if (!mask && scaleSelection && layer.Kind != LayerKind.Raster)
         {
             Say("Select a raster layer to scale selected pixels.");
             return;
@@ -67,11 +68,11 @@ public partial class MainWindow
         dialog.Content = panel;
         dialog.Loaded += (_, _) => { horizontal.Focus(); horizontal.SelectAll(); };
         if (dialog.ShowDialog() != true || result is null) return;
-        var bounds = layer.Kind == LayerKind.Text ? renderer.TextTransformBounds(doc, layer) : doc.Selection ?? renderer.VisibleLayerBounds(doc, layer.Id);
+        var bounds = mask ? doc.Selection ?? renderer.MaskTransformBounds(doc, layer) : layer.Kind == LayerKind.Text ? renderer.TextTransformBounds(doc, layer) : doc.Selection ?? renderer.VisibleLayerBounds(doc, layer.Id);
         if (bounds is not { } box) return;
         var matrix = Projective.Anchored(result.X, result.Y, box.X + box.Width * result.AnchorX / 2d,
             box.Y + box.Height * result.AnchorY / 2d);
-        Run("layer.warpPixels", new WarpArgs(SpatialKind.Scale, box,
+        Run(mask ? "mask.warp" : "layer.warpPixels", new WarpArgs(SpatialKind.Scale, box,
             [matrix.Map(box.X, box.Y), matrix.Map(box.X + box.Width, box.Y),
              matrix.Map(box.X + box.Width, box.Y + box.Height), matrix.Map(box.X, box.Y + box.Height)]), layer.Id);
     }
@@ -79,7 +80,7 @@ public partial class MainWindow
     private void BitCrush()
     {
         if (ActiveLayer() is null) return;
-        if (active?.Engine.Current?.Selection is null) { AddEffect(EffectKind.BitCrush); return; }
+        if (ActiveRasterMask() is not null || active?.Engine.Current?.Selection is null) { AddEffect(EffectKind.BitCrush, rasterAdjustment: true); return; }
         var values = Form("Bit Crush Selection", ("Pixel size", "8"));
         if (values is not null) Guard(() => RunLayer("layer.crushSelection", Int(values[0])));
     }

@@ -18,14 +18,15 @@ public partial class MainWindow
         FinishTextEdit();
         CancelTransform();
         CancelGesture();
+        bool mask = ActiveRasterMask() is not null;
         if (active is not { } session || session.Engine.Current is not { } source ||
-            ActiveLayer() is not { Kind: LayerKind.Raster } layer || !Editable(source, layer.Id))
+            ActiveLayer() is not { } layer || (!mask && layer.Kind != LayerKind.Raster) || !Editable(source, layer.Id))
         {
             Say("Select an unlocked raster layer to Knead.");
             return;
         }
 
-        var dialog = new Window { Owner = EditorOwner, Title = "Knead", Width = 940, Height = 720, MinWidth = 420, MinHeight = 340,
+        var dialog = new Window { Owner = EditorOwner, Title = mask ? "Knead Mask" : "Knead", Width = 940, Height = 720, MinWidth = 420, MinHeight = 340,
             ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         var shell = new DockPanel { Margin = new Thickness(10) };
         dialog.Content = shell;
@@ -48,7 +49,7 @@ public partial class MainWindow
         var live = new CheckBox { Content = "Live preview", IsChecked = true, Margin = new Thickness(8, 0, 4, 0),
             VerticalAlignment = VerticalAlignment.Center };
         tools.Children.Add(live);
-        tools.Children.Add(new TextBlock { Text = "Raw layer preview", Margin = new Thickness(8, 0, 2, 0),
+        tools.Children.Add(new TextBlock { Text = mask ? "Raster mask preview" : "Raw layer preview", Margin = new Thickness(8, 0, 2, 0),
             VerticalAlignment = VerticalAlignment.Center });
 
         var footer = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
@@ -92,7 +93,7 @@ public partial class MainWindow
             {
                 var update = await Task.Run(() =>
                 {
-                    rendererPreview ??= renderer.CreateKneadPreview(source, layer.Id);
+                    rendererPreview ??= renderer.CreateKneadPreview(source, layer.Id, mask);
                     return rendererPreview.Render(completed, draft, livePreview);
                 });
                 if (closed || applying) return;
@@ -226,7 +227,7 @@ public partial class MainWindow
             StartWaiting();
             try
             {
-                await session.Engine.ExecuteKneadAsync(new(strokes.ToArray()), layer.Id);
+                await session.Engine.ExecuteKneadAsync(new(strokes.ToArray()), layer.Id, mask);
                 applying = false;
                 dialog.DialogResult = true;
             }

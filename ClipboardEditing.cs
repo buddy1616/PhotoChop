@@ -15,7 +15,8 @@ public partial class MainWindow
         if (active?.Engine.Current is not { } doc || ActiveLayer() is not { } layer) return;
         Guard(() =>
         {
-            if (renderer.CopyPixels(doc, layer.Id) is not { } copy) return;
+            var pixels = ActiveRasterMask() is { } mask ? renderer.CopyMaskPixels(doc, mask) : renderer.CopyPixels(doc, layer.Id);
+            if (pixels is not { } copy) return;
             var data = new DataObject();
             data.SetImage(EditorCanvas.Bitmap(copy.Pixels));
             data.SetData("PNG", new MemoryStream(renderer.EncodePng(copy.Pixels), writable: false));

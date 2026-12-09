@@ -76,12 +76,13 @@ public partial class MainWindow
     private void SyncLayoutTool()
     {
         var priorTool = tool;
-        if (ActiveLayer()?.IsLayoutObject == true && tool != "Layout")
+        bool layoutObject = ActiveLayer()?.IsLayoutObject == true && ActiveRasterMask() is null;
+        if (layoutObject && tool != "Layout")
         {
             previousLayoutTool = tool;
             tool = "Layout";
         }
-        else if (ActiveLayer()?.IsLayoutObject != true && tool == "Layout")
+        else if (!layoutObject && tool == "Layout")
         {
             tool = previousLayoutTool ?? "Move";
             previousLayoutTool = null;

@@ -11,7 +11,7 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
-    private sealed class TransformInteraction(Session session, string id, SpatialKind kind, Area source, bool layoutGroup, bool puppetTransform, bool textTransform)
+    private sealed class TransformInteraction(Session session, string id, SpatialKind kind, Area source, bool layoutGroup, bool puppetTransform, bool textTransform, bool maskTransform)
     {
         public Session Session { get; } = session;
         public string Id { get; } = id;
@@ -36,12 +36,13 @@ public partial class MainWindow
         public bool PreserveGroup { get; } = layoutGroup || puppetTransform;
         public bool PreparingImage { get; set; }
         public bool RenderingPreview { get; set; }
-        public Command Command => Chop.Core.Command.Of(PreserveGroup || textTransform ? "layer.warp" : "layer.warpPixels", Args, Id);
+        public bool Mask { get; } = maskTransform;
+        public Command Command => Chop.Core.Command.Of(Mask ? "mask.warp" : PreserveGroup || textTransform ? "layer.warp" : "layer.warpPixels", Args, Id);
         public EditorCanvas.TransformImage? Image { get; set; }
         public Point Center => new(Corners.Average(p => p.X), Corners.Average(p => p.Y));
         public bool Antialias { get; set; } = true;
         public WarpArgs Args => new(Kind, Source, Corners.Select(p => new PointD(p.X, p.Y)).ToArray(),
-            SavePivot: PivotChanged || HasPivot, CanvasPivot: HasPivot ? new(Origin.X, Origin.Y) : null, Antialias: Kind == SpatialKind.FreeTransform && Antialias);
+            SavePivot: !Mask && (PivotChanged || HasPivot), CanvasPivot: HasPivot ? new(Origin.X, Origin.Y) : null, Antialias: Kind == SpatialKind.FreeTransform && Antialias);
     }
 
     private TransformInteraction? interactiveTransform;
@@ -52,10 +53,11 @@ public partial class MainWindow
         StopTimeline();
         SnapTimelineToKey();
         if (active?.Engine.Current is not { } doc || ActiveLayer() is not { } layer) return;
-        if (layer.PuppetPart is not null && kind == SpatialKind.Skew) { Say("Puppet joints support affine transforms."); return; }
-        if (layer.IsLayoutObject || layer.IsLayoutGroup && kind == SpatialKind.Skew) { EditLayout(layer); return; }
+        bool mask = ActiveRasterMask() is not null;
+        if (!mask && layer.PuppetPart is not null && kind == SpatialKind.Skew) { Say("Puppet joints support affine transforms."); return; }
+        if (!mask && (layer.IsLayoutObject || layer.IsLayoutGroup && kind == SpatialKind.Skew)) { EditLayout(layer); return; }
         var selection = layer.IsGeneratedArtwork || layer.Kind is LayerKind.Chop or LayerKind.Path or LayerKind.Text || layer.IsLayoutGroup || layer.Puppet is not null || layer.PuppetPart is not null ? null : doc.Selection;
-        if (!TransformClipboard.Supports(layer) || !Editable(doc, layer.Id) || (selection is not null && layer.Kind != LayerKind.Raster))
+        if (!Editable(doc, layer.Id) || !mask && (!TransformClipboard.Supports(layer) || selection is not null && layer.Kind != LayerKind.Raster))
         {
             Say("Select an unlocked raster layer to transform selected pixels.");
             return;
@@ -63,24 +65,25 @@ public partial class MainWindow
         CancelTransform();
         CancelGesture();
         Area? source = null;
-        if (!Guard(() => source = layer.Kind == LayerKind.Text ? renderer.TextTransformBounds(doc, layer)
+        if (!Guard(() => source = mask ? doc.Selection ?? renderer.MaskTransformBounds(doc, layer)
+            : layer.Kind == LayerKind.Text ? renderer.TextTransformBounds(doc, layer)
             : selection ?? (layer.Kind == LayerKind.Raster ? renderer.RasterTransformBounds(doc, layer) : null) ??
             ((layer.IsLayoutGroup || layer.IsGeneratedArtwork) && SkiaRenderer.MoveBounds(doc, layer) is { } fast && fast.Width >= 1 && fast.Height >= 1
                 ? new Area((int)Math.Floor(fast.Left), (int)Math.Floor(fast.Top), (int)Math.Ceiling(fast.Width), (int)Math.Ceiling(fast.Height))
                 : renderer.VisibleLayerBounds(doc, layer.Id)) ??
             (layer.Kind == LayerKind.Path ? PathControlBounds(doc, layer) : null) ?? new Area(0, 0, doc.Width, doc.Height))) return;
         if (source is not { Width: > 0, Height: > 0 } box) { Say("Add text before transforming this layer."); return; }
-        var state = interactiveTransform = new(active, layer.Id, kind, box, layer.IsLayoutGroup,
-            layer.Puppet is not null || layer.PuppetPart is not null, layer.Kind == LayerKind.Text);
-        if (layer.PuppetPart is { } joint && SkiaRenderer.WorldMatrix(doc.Layers, layer.Id, SkiaSharp.SKMatrix.Identity) is { } world)
+        var state = interactiveTransform = new(active, layer.Id, kind, box, !mask && layer.IsLayoutGroup,
+            !mask && (layer.Puppet is not null || layer.PuppetPart is not null), layer.Kind == LayerKind.Text, mask);
+        if (!mask && layer.PuppetPart is { } joint && SkiaRenderer.WorldMatrix(doc.Layers, layer.Id, SkiaSharp.SKMatrix.Identity) is { } world)
         {
             var pivot = (joint.Binding ?? Projective.Identity).Inverse().Map(joint.Pivot.X, joint.Pivot.Y);
             var position = world.MapPoint((float)pivot.X, (float)pivot.Y);
             state.Origin = new(position.X, position.Y);
         }
-        if (kind != SpatialKind.Skew && !state.PreserveGroup && doc.Floating is null)
+        if (!mask && kind != SpatialKind.Skew && !state.PreserveGroup && doc.Floating is null)
             _ = PrepareTransformImage(state, doc, layer);
-        if (layer.RotationPivot is { } savedPivot && SkiaRenderer.WorldMatrix(doc.Layers, layer.Id, SkiaSharp.SKMatrix.Identity) is { } pivotWorld)
+        if (!mask && layer.RotationPivot is { } savedPivot && SkiaRenderer.WorldMatrix(doc.Layers, layer.Id, SkiaSharp.SKMatrix.Identity) is { } pivotWorld)
         {
             var position = pivotWorld.MapPoint((float)savedPivot.X, (float)savedPivot.Y);
             state.Origin = new(position.X, position.Y);
@@ -118,8 +121,8 @@ public partial class MainWindow
             }
         };
         ToolOptions.Children.Add(live);
-        if (state.Kind == SpatialKind.FreeTransform && state.Command.Name == "layer.warpPixels" &&
-            ActiveLayer() is { IsGeneratedArtwork: false, Kind: not LayerKind.Text })
+        if (state.Kind == SpatialKind.FreeTransform && (state.Mask || state.Command.Name == "layer.warpPixels" &&
+            ActiveLayer() is { IsGeneratedArtwork: false, Kind: not LayerKind.Text }))
         {
             var antialias = new CheckBox { Content = "Antialias", IsChecked = state.Antialias,
                 VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };

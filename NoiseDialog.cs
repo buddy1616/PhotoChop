@@ -7,7 +7,7 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
-    private Effect? EditNoiseEffect(Effect effect)
+    private Effect? EditNoiseEffect(Effect effect, bool mask)
     {
         if (active?.Engine is not { } engine || ActiveLayer() is not { } layer) return null;
         var dialog = new Window { Owner = effectDialog ?? EditorOwner, Title = "Noise", Width = 380,
@@ -33,7 +33,7 @@ public partial class MainWindow
         Effect? result = null;
         Effect Read() => effect with { NoiseType = (NoiseType)type.SelectedIndex, A = amount.Slider.Value / 100,
             B = int.Parse(seed.Text, CultureInfo.CurrentCulture), Size = int.Parse(size.Text, CultureInfo.CurrentCulture) };
-        Command PreviewCommand(Effect change) => Command.Of(layer.Effects.Any(existing => existing.Id == effect.Id)
+        Command PreviewCommand(Effect change) => Command.Of(mask ? "mask.filter" : layer.Effects.Any(existing => existing.Id == effect.Id)
             ? "effect.update" : "effect.add", change, layer.Id);
         void Preview()
         {

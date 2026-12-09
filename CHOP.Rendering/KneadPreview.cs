@@ -8,10 +8,13 @@ public sealed record KneadPreviewUpdate(Area Area, byte[] Bgra);
 
 public sealed partial class SkiaRenderer
 {
-    public KneadPreview CreateKneadPreview(Document document, string id)
+    public KneadPreview CreateKneadPreview(Document document, string id, bool mask = false)
     {
         document = ResolveFloating(document);
         var layer = document.AllLayers().Single(item => item.Id == id);
+        if (mask)
+            return new KneadPreview(document with { Color = PixelBuffer.Rgba8 }, SKMatrix.Identity,
+                CopyMaskPixels(document with { Selection = null, SelectionMask = null }, layer));
         if (layer.Kind != LayerKind.Raster) throw new InvalidDataException("Select a raster layer to Knead.");
         layer = PrepareRasterEditing(document, layer);
         var working = document.ReplaceLayer(id, layer);

@@ -14,6 +14,7 @@ public partial class MainWindow
     {
         if (active is not { } session || session.Engine.Current is not { Selection: { } selected } document ||
             session.ActiveId is not { } layerId) return;
+        var mask = ActiveRasterMask();
         if ((long)selected.Width * selected.Height > ContentAwareFill.MaxTargetPixels)
         {
             MessageBox.Show(EditorOwner, $"Select an area with bounds of at most {ContentAwareFill.MaxTargetPixels:N0} pixels to fill.",
@@ -28,12 +29,13 @@ public partial class MainWindow
             try
             {
                 var source = session.Rendered is { } rendered && SkiaRenderer.SameComposite(document, rendered) ? session.Composite : null;
-                var thumbnail = await Task.Run(() => FillSamplingCanvas.Thumbnail(source ?? renderer.Composite(document)));
+                var thumbnail = await Task.Run(() => FillSamplingCanvas.Thumbnail(mask is not null
+                    ? renderer.MaskView(document, mask) : source ?? renderer.Composite(document)));
                 if (!ReferenceEquals(active, session) || !ReferenceEquals(document, session.Engine.Current)) return;
                 surface = new FillSamplingCanvas(document, thumbnail);
             }
             finally { StopWaiting(); }
-            ShowContentAwareFill(session, document, layerId, surface);
+            ShowContentAwareFill(session, document, layerId, surface, mask is not null);
         }
         catch (Exception error)
         {
@@ -41,7 +43,7 @@ public partial class MainWindow
         }
     }
 
-    private void ShowContentAwareFill(Session session, Document document, string layerId, FillSamplingCanvas surface)
+    private void ShowContentAwareFill(Session session, Document document, string layerId, FillSamplingCanvas surface, bool mask)
     {
         var dialog = new Window { Owner = EditorOwner, Title = "Content-Aware Fill", Width = 900, Height = 680,
             MinWidth = 460, MinHeight = 380, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner };
@@ -135,8 +137,8 @@ public partial class MainWindow
             StartWaiting();
             try
             {
-                await session.Engine.ExecuteContentAwareFillAsync(surface.Settings(id), layerId);
-                session.ActiveId = id;
+                await session.Engine.ExecuteContentAwareFillAsync(surface.Settings(id), layerId, mask);
+                if (!mask) session.ActiveId = id;
                 generating = false;
                 dialog.DialogResult = true;
             }

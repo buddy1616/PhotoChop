@@ -274,6 +274,8 @@ public partial class MainWindow
     private void ToggleRowMask(object sender, RoutedEventArgs e)
     {
         if (active is null || sender is not FrameworkElement { DataContext: LayerRow row }) return;
+        CancelTransform();
+        CancelGesture();
         active.ActiveId = row.Layer.Id;
         if (active.VectorMaskTarget is not null) CancelPathEditing();
         active.VectorMaskTarget = null;
@@ -736,7 +738,7 @@ public partial class MainWindow
         if (v is not null) Guard(() => RunLayer("layer.shape", new ShapeArgs(Int(v[0]), Int(v[1]), v[2], v.Length > 3 ? double.Parse(v[3]) : null)));
     }
 
-    private void AddEffect(EffectKind kind)
+    private void AddEffect(EffectKind kind, bool rasterAdjustment = false)
     {
         if (ActiveLayer() is null) return;
         var effect = new Effect(Format.Id(), kind,
@@ -750,14 +752,15 @@ public partial class MainWindow
             effect = effect with { UseGlobalLight = true, A = Chop.Core.Effect.LightAngle(kind, active?.Engine.Current?.GlobalLightAngle ?? 225) };
         if (kind == EffectKind.Glow) effect = effect with { Ink = "#FFFFFFFF", Mode = Blend.Screen };
         if (kind == EffectKind.BevelEmboss) effect = effect with { Alignment = StrokeAlignment.Inside, Lighting = new(HighlightMode: Blend.Screen, ShadowMode: Blend.Multiply) };
-        if (EffectForm(effect) is { } configured) RunLayer("effect.add", configured);
+        bool mask = rasterAdjustment && ActiveRasterMask() is not null;
+        if (EffectForm(effect, mask) is { } configured) RunLayer(mask ? "mask.filter" : "effect.add", configured);
     }
 
-    private Effect? EffectForm(Effect effect)
+    private Effect? EffectForm(Effect effect, bool mask = false)
     {
         effect = effect.NormalizeNoise();
         if (effect.Kind == EffectKind.Replicator) return EditReplicator(effect);
-        if (effect.Kind == EffectKind.Noise) return EditNoiseEffect(effect);
+        if (effect.Kind == EffectKind.Noise) return EditNoiseEffect(effect, mask);
         if (effect.Kind == EffectKind.Grayscale) return effect;
         if (effect.Kind is EffectKind.Glow or EffectKind.InnerShadow or EffectKind.BevelEmboss or
             EffectKind.GradientOverlay or EffectKind.PatternOverlay) return EditAdvancedStyle(effect);
@@ -822,7 +825,7 @@ public partial class MainWindow
                 {
                     var edited = effect with { A = Number(values[0]), B = values.Length == 2 ? Number(values[1]) : 0 };
                     bool exists = target.Effects.Any(item => item.Id == effect.Id);
-                    preview = documentEngine.Preview(Command.Of(exists ? "effect.update" : "effect.add", edited, target.Id));
+                    preview = documentEngine.Preview(Command.Of(mask ? "mask.filter" : exists ? "effect.update" : "effect.add", edited, target.Id));
                 }
             }
             catch (InvalidDataException) { }

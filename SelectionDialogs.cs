@@ -45,7 +45,8 @@ public partial class MainWindow
         if (active is not { } session || session.Engine.Current is not { } document) return;
         Guard(() =>
         {
-            var pixels = session.Rendered is { } rendered && SkiaRenderer.SameComposite(document, rendered) && session.Composite is { } cached ? cached : renderer.Composite(document);
+            var pixels = ActiveRasterMask() is { } mask ? renderer.MaskView(document, mask) :
+                session.Rendered is { } rendered && SkiaRenderer.SameComposite(document, rendered) && session.Composite is { } cached ? cached : renderer.Composite(document);
             ShowColorRange(session, document, pixels);
         });
     }
