@@ -21,7 +21,8 @@ public sealed record LayerArgs(string Id, string Name, LayerKind Kind, string? P
     string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null, bool CanvasAlignedText = false, double CornerRadius = 0);
 public sealed record ImportArgs(string Id, string Name, byte[]? Png = null, string? Parent = null, string? Path = null);
 public sealed record PathArgs(string Path);
-public readonly record struct ExportFrameProgress(int Completed, int Total, string? Backend = null);
+public readonly record struct ExportFrameProgress(int Completed, int Total, string? Backend = null,
+    double RenderMillisecondsPerFrame = 0, double EncoderMillisecondsPerFrame = 0);
 public enum ImageExportFormat { Png, Jpeg, WebP, Svg, Ico, Psd, AnimatedWebP, Gif, AnimatedGif, Mp4 }
 public sealed record ExportArgs(string Path, ImageExportFormat Format = ImageExportFormat.Png, bool FlattenLayers = true, bool KeepLayersSeparate = true, bool? Loop = null);
 public sealed record ImageImportArgs(string Id, string Name, byte[]? Data = null, string? Path = null,

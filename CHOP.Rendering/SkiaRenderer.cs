@@ -151,7 +151,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return document.Color.Mode == ChannelColorMode.Grayscale ? ViewComponent(composite, ColorComponent.Gray, opaque: false) : composite;
     }
 
-    private Pixels CompositeRegion(Layer[] layers, Area region, ColorSettings? precision = null, bool premultiplied = false)
+    private Pixels CompositeRegion(Layer[] layers, Area region, ColorSettings? precision = null)
     {
         using var bitmap = Surface(region.Width, region.Height, precision);
         using var canvas = new SKCanvas(bitmap);
@@ -159,10 +159,10 @@ public sealed partial class SkiaRenderer : IRasterBackend
         canvas.Translate(-region.X, -region.Y);
         DrawTier(bitmap, canvas, layers, region, SKMatrix.Identity, precision);
         canvas.Flush();
-        return premultiplied ? Read(bitmap) : Unpremultiply(bitmap, precision);
+        return Unpremultiply(bitmap, precision);
     }
 
-    private void DrawTier(SKBitmap surface, SKCanvas canvas, Layer[] layers, Area region, SKMatrix parent, ColorSettings? precision = null)
+    private void DrawTier(SKBitmap surface, SKCanvas canvas, ReadOnlySpan<Layer> layers, Area region, SKMatrix parent, ColorSettings? precision = null)
     {
         int start = 0;
         while (start < layers.Length)
@@ -171,9 +171,9 @@ public sealed partial class SkiaRenderer : IRasterBackend
             while (end < layers.Length && layers[end].Clipped) end++;
             var basis = layers[start];
             if (end == start + 1 || basis.Kind == LayerKind.Effect)
-                DrawUnclippedTier(surface, canvas, layers.AsSpan(start, end - start), region, parent, precision);
+                DrawUnclippedTier(surface, canvas, layers.Slice(start, end - start), region, parent, precision);
             else
-                DrawClippingStack(canvas, layers.AsSpan(start, end - start), region, parent, precision);
+                DrawClippingStack(canvas, layers.Slice(start, end - start), region, parent, precision);
             start = end;
         }
     }
@@ -200,8 +200,10 @@ public sealed partial class SkiaRenderer : IRasterBackend
             var evaluated = Evaluate(original, layer.Effects, region.X, region.Y);
             bool toneOnly = mode == Blend.Normal &&
                 layer.Effects.Where(ProcessesPixels).All(effect => effect.Kind is EffectKind.Burn or EffectKind.Dodge);
-            if (toneOnly && layer.Opacity == 1 && layer.FillOpacity == 1 &&
-                (!layer.MaskEnabled || layer.Mask is null) && !ActiveVectorMask(layer.VectorMask))
+            if (mode == Blend.Normal && layer.Opacity == 1 && layer.FillOpacity == 1 &&
+                (!layer.MaskEnabled || layer.Mask is null) && !ActiveVectorMask(layer.VectorMask) &&
+                evaluated.X == region.X && evaluated.Y == region.Y &&
+                evaluated.Pixels.Width == region.Width && evaluated.Pixels.Height == region.Height)
             {
                 using var adjusted = RasterBitmap(evaluated.Pixels, precision);
                 using var replace = new SKPaint { BlendMode = SKBlendMode.Src };

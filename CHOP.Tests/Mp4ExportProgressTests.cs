@@ -37,8 +37,15 @@ public sealed class Mp4ExportProgressTests
             Assert.Equal(1, renders);
             var bytes = File.ReadAllBytes(path);
             Assert.True(bytes.AsSpan(4, 4).SequenceEqual("ftyp"u8));
-            Assert.Equal(new ExportFrameProgress(1, 4, "CPU fallback"), progress.Frames.First());
-            Assert.Equal(new ExportFrameProgress(4, 4, "CPU fallback"), progress.Frames.Last());
+            Assert.Equal(1, progress.Frames.First().Completed);
+            Assert.Equal(4, progress.Frames.Last().Completed);
+            Assert.All(progress.Frames, frame =>
+            {
+                Assert.Equal(4, frame.Total);
+                Assert.Equal("CPU fallback", frame.Backend);
+                Assert.True(frame.RenderMillisecondsPerFrame > 0);
+                Assert.True(frame.EncoderMillisecondsPerFrame > 0);
+            });
         }
         finally { File.Delete(path); }
     }
