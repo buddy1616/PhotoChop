@@ -70,6 +70,13 @@ public partial class MainWindow
                     () => Run("vectorMask.enabled", !vector.Enabled, layer.Id, layer.Id));
                 Item(menu, "Delete Vector Mask", () => Run("vectorMask.remove", 0, layer.Id, layer.Id));
             }
+            if (layer.Kind == LayerKind.Audio && layer.AudioClip?.OnTimeline != true)
+                Item(menu, "Add to Timeline", () =>
+                {
+                    if (active is not { } session || !Run("audio.clip", (layer.AudioClip ?? new()) with { OnTimeline = true }, layer.Id)) return;
+                    ShowTimeline(true);
+                    _ = InitializeAudioTimeline(session, layer);
+                }).IsEnabled = Editable(active!.Engine.Current!, layer.Id);
             if (layer.Kind == LayerKind.Text) Item(menu, "Edit Text…", () => EditText(layer));
             Item(menu, "Copy Effects", () => Guard(() =>
                 Clipboard.SetData(EffectsClipboardFormat, JsonSerializer.Serialize(layer.Effects, Format.Json))))

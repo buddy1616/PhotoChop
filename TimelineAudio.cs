@@ -11,6 +11,7 @@ public partial class MainWindow
 {
     private readonly StackPanel timelineAudioTracks = new();
     private readonly List<AudioClipPlayer> timelinePlayers = [];
+    private readonly Dictionary<(string LayerId, int Track), AudioClipPlayer> timelineMixPlayers = [];
     private Layer[] displayedAudioTracks = [];
     private TimelineSettings? displayedAudioSettings;
     private Session? audioSelectionSession;
@@ -117,29 +118,39 @@ public partial class MainWindow
         var opens = new List<Task>();
         var tracks = AudioPlaybackTracks(doc).ToArray();
         bool anySolo = tracks.Any(track => track.Mix.Solo && !track.Mix.Mute);
-        foreach (var (layer, schedule, mix) in tracks)
+        foreach (var (layer, track, schedule, mix) in tracks)
         {
-            if (mix.Mute || anySolo && !mix.Solo) continue;
             var player = new AudioClipPlayer(layer.AudioClip!, error => Say($"Audio playback: {error}"), schedule, mix);
+            player.SetMix(mix, !mix.Mute && (!anySolo || mix.Solo));
             timelinePlayers.Add(player);
+            timelineMixPlayers[(layer.Id, track)] = player;
             opens.Add(OpenAudio(player, layer, error => Say($"Audio playback: {error}")));
         }
         return Task.WhenAll(opens);
     }
 
-    private static IEnumerable<(Layer Layer, AudioSample[]? Schedule, AudioMix Mix)> AudioPlaybackTracks(Document document)
+    private static IEnumerable<(Layer Layer, int Track, AudioSample[]? Schedule, AudioMix Mix)> AudioPlaybackTracks(Document document)
     {
         foreach (var layer in TimelineAudioLayers(document))
         {
             var layerMix = layer.AudioMix ?? new();
             if (layer.AudioSamples is not { } samples)
             {
-                yield return (layer, null, layerMix.WithTrack(layer.AudioTrackMixes?.GetValueOrDefault(0) ?? new()));
+                yield return (layer, 0, null, layerMix.WithTrack(layer.AudioTrackMixes?.GetValueOrDefault(0) ?? new()));
                 continue;
             }
             foreach (var track in samples.GroupBy(sample => sample.Track))
-                yield return (layer, track.ToArray(), layerMix.WithTrack(layer.AudioTrackMixes?.GetValueOrDefault(track.Key) ?? new()));
+                yield return (layer, track.Key, track.ToArray(), layerMix.WithTrack(layer.AudioTrackMixes?.GetValueOrDefault(track.Key) ?? new()));
         }
+    }
+
+    private void UpdateTimelineMix(Document document)
+    {
+        var tracks = AudioPlaybackTracks(document).ToArray();
+        bool solo = tracks.Any(track => track.Mix.Solo && !track.Mix.Mute);
+        foreach (var (layer, track, _, mix) in tracks)
+            if (timelineMixPlayers.TryGetValue((layer.Id, track), out var player))
+                player.SetMix(mix, !mix.Mute && (!solo || mix.Solo));
     }
 
     private static async Task OpenAudio(AudioClipPlayer player, Layer layer, Action<string> report)
@@ -153,6 +164,7 @@ public partial class MainWindow
     {
         foreach (var player in timelinePlayers) player.Dispose();
         timelinePlayers.Clear();
+        timelineMixPlayers.Clear();
     }
 }
 

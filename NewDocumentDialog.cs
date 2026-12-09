@@ -7,7 +7,7 @@ namespace PhotoChop;
 
 internal static class NewDocumentDialog
 {
-    public static NewArgs? Show(Window owner, int defaultWidth, int defaultHeight, string background)
+    public static NewArgs? Show(Window owner, int defaultWidth, int defaultHeight, string background, bool starterLayers)
     {
         var dialog = new Window { Owner = owner, Title = "New document", Width = 410, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false };
@@ -84,6 +84,9 @@ internal static class NewDocumentDialog
         transparent.Click += (_, _) => color.IsEnabled = transparent.IsChecked != true;
         panel.Children.Add(transparent);
         panel.Children.Add(color);
+        var starter = new CheckBox { Content = "Create starter layer and group", IsChecked = starterLayers,
+            Margin = new Thickness(0, 6, 0, 4) };
+        panel.Children.Add(starter);
         panel.Children.Add(estimate);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var create = new Button { Content = "Create", IsDefault = true, Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(4) };
@@ -100,7 +103,7 @@ internal static class NewDocumentDialog
                 if (fill is not null) Format.Color(fill);
                 var mode = modes.SelectedIndex switch { 1 => ChannelColorMode.Grayscale, 2 => ChannelColorMode.Cmyk, _ => ChannelColorMode.Rgb };
                 var depth = depths.SelectedIndex switch { 1 => ChannelDepth.Bit16, 2 => ChannelDepth.Bit32, _ => ChannelDepth.Bit8 };
-                settings = new NewArgs(Format.Id(), w, h, fill, ppi, StarterLayers: true, Color: new(mode, depth));
+                settings = new NewArgs(Format.Id(), w, h, fill, ppi, StarterLayers: starter.IsChecked == true, Color: new(mode, depth));
                 dialog.DialogResult = true;
             }
             catch (Exception error) when (error is FormatException or InvalidDataException or OverflowException)

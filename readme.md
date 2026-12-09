@@ -224,3 +224,7 @@ Audio visualizers also include a frequency line and a waveform with hard or Béz
 **Audio Mix** is available in audio layer properties and on each timeline audio track. Adjust volume, stereo pan, and bass, mid, and treble EQ. Track volume multiplies the layer volume, and track pan and EQ add to the layer settings. Mute and Solo are available on track headers. EQ playback requires FFmpeg. Use `audio.mix` with `mix` and an optional zero-based `track` for scripting.
 
 AutoMatrix exposes the four Fill color channels separately on a normalized 0–1 scale. A link's **Factor** multiplies the mapped distance from Target min. A factor of 1 keeps the full range, and 0 holds Target min.
+
+New Document remembers whether to create the starter layer and group. In Free Transform, right-click anywhere in the viewport to set the rotation pivot, including outside the transform box. Right-click the pivot to reset it.
+
+AutoMatrix offers edge and midpoint anchors for Transform Scale X and Y. Transform edits the artwork in layer-local space. Canvas Placement positions and scales that transformed result, including document-wide canvas and image resizing. Resizing updates placement consistently across keyframes.

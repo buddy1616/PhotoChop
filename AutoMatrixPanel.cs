@@ -77,6 +77,9 @@ public partial class MainWindow
             {
                 if (layer.SelectedItem is not Layer item) return;
                 var options = AutoMatrix.Options(item, source).ToArray();
+                if (!source && preferred is { EffectId: null, Path: "Transform.ScaleX" or "Transform.ScaleY" } &&
+                    AutoMatrix.Options(item, true).FirstOrDefault(option => option.Property == preferred) is { } legacy)
+                    options = [legacy, .. options];
                 choices.ItemsSource = options;
                 choices.SelectedItem = options.FirstOrDefault(option => option.Property == preferred) ?? options.FirstOrDefault();
             }

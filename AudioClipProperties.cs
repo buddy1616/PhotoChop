@@ -53,11 +53,7 @@ public partial class MainWindow
             preview.Play(stop is { } last && source >= last ? current.TrimStart : source, stop);
         }));
         controls.Children.Add(Button("Stop", preview.Stop));
-        controls.Children.Add(Button("Audio Mix…", () =>
-        {
-            preview.Stop();
-            EditAudioMix(layer.Id, owner: dialog);
-        }));
+        controls.Children.Add(Button("Audio Mix…", () => EditAudioMix(layer.Id, owner: dialog)));
         controls.Children.Add(Button("Chop…", () =>
         {
             if (analysis() is not { } spectrum) { status.Text = "Audio analysis must finish before trimming."; return; }
@@ -196,6 +192,7 @@ public partial class MainWindow
             {
                 double elapsed = Stopwatch.GetElapsedTime(clock).TotalSeconds;
                 if (end is { } last && start + elapsed >= last || player?.Finished == true) { Stop(); return; }
+                if (mix is not null) player?.SetMix(mix());
                 player?.Sync(elapsed);
                 cursor?.Invoke(start + elapsed);
             };

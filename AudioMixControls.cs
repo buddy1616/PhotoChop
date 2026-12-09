@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Media;
 using Chop.Core;
 
 namespace PhotoChop;
@@ -22,7 +23,9 @@ public partial class MainWindow
 
     private static ToggleButton TrackToggle(string title, string tip, bool selected, Action change)
     {
-        var button = new ToggleButton { Content = title, ToolTip = tip, IsChecked = selected,
+        var button = new ToggleButton { Content = new TextBlock { Text = title,
+            Foreground = selected ? title == "S" ? Brushes.LimeGreen : Brushes.Red : Brushes.Gray },
+            ToolTip = tip, IsChecked = selected,
             Width = 23, Margin = new Thickness(1, 0, 0, 0) };
         button.Click += (_, _) => change();
         return button;
@@ -64,7 +67,7 @@ public partial class MainWindow
             if (!ReferenceEquals(active, session)) return;
             ChangeAudioMix(layerId, track, _ => new AudioMix(volume.Value / 100, pan.Value / 100,
                 bass.Value, mid.Value, treble.Value, mute.IsChecked == true, solo.IsChecked == true));
-        });
+        }, whileChanging: true);
         save.Watch(volume, pan, bass, mid, treble, mute, solo);
         panel.Children.Add(Button("Close", dialog.Close));
         dialog.ShowDialog();

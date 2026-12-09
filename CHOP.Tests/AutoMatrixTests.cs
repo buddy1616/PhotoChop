@@ -68,4 +68,45 @@ public sealed class AutoMatrixTests
         Assert.Null(layer.Pixels);
     }
 
+    [Theory]
+    [InlineData("Transform.ScaleX.Left", 10, 20)]
+    [InlineData("Transform.ScaleX.Center", 6, 20)]
+    [InlineData("Transform.ScaleX.Right", 2, 20)]
+    [InlineData("Transform.ScaleY.Top", 10, 20)]
+    [InlineData("Transform.ScaleY.Middle", 10, 17)]
+    [InlineData("Transform.ScaleY.Bottom", 10, 14)]
+    public void AlignmentAnchorsKeepTheChosenEdgeStationary(string property, double x, double y)
+    {
+        var art = new Layer("art", "Art", LayerKind.Rectangle)
+        {
+            Width = 8, Height = 6, Transform = new(10, 20)
+        };
+        var doc = new Document("test", 40, 40)
+        {
+            Layers = [art],
+            AutoMatrixLinks = [new("scale", new(art.Id, property), new(art.Id, "Opacity"), TargetMin: 1, TargetMax: 2)]
+        };
+        var actual = AutoMatrix.Evaluate(doc, (_, _) => null).Layers.Single().Transform;
+        Assert.Equal(x, actual.X, 9);
+        Assert.Equal(y, actual.Y, 9);
+    }
+
+    [Fact]
+    public void CanvasResizeDoesNotIntroduceMotionBetweenMatchingKeys()
+    {
+        var engine = new CommandEngine(new SkiaRenderer());
+        engine.Execute(Command.Of("document.create", new NewArgs("test", 100, 100)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("art", "Art", LayerKind.Rectangle)));
+        engine.Execute(Command.Of("timeline.configure", new TimelineSettings(2, 3)));
+        engine.SeekKeyFrame(1);
+        engine.Execute(Command.Of("document.resizeCanvas", new ResizeCanvasArgs(120, 130)));
+        var doc = engine.Current!;
+        for (int i = 0; i <= 4; i++)
+        {
+            var placement = AnimationTimeline.AtFrame(doc, i).Layers.Single().Placement;
+            Assert.Equal(10, placement.X);
+            Assert.Equal(15, placement.Y);
+        }
+    }
+
 }
