@@ -122,12 +122,12 @@ public partial class MainWindow
         }
         if (!Keyboard.IsKeyDown(Key.Space) && BeginLightDrag(doc, point, e.ChangedButton)) { e.Handled = true; return; }
         if (!Keyboard.IsKeyDown(Key.Space) && BeginMeshDrag(doc, point, e.ChangedButton)) { e.Handled = true; return; }
-        if (!Keyboard.IsKeyDown(Key.Space) && BeginPuppetDrag(doc, point, e.ChangedButton))
+        if (ActiveRasterMask() is null && !Keyboard.IsKeyDown(Key.Space) && BeginPuppetDrag(doc, point, e.ChangedButton))
         {
             e.Handled = true;
             return;
         }
-        if (e.ChangedButton == MouseButton.Right && !Keyboard.IsKeyDown(Key.Space) && BeginLayoutRotation(doc, point))
+        if (ActiveRasterMask() is null && e.ChangedButton == MouseButton.Right && !Keyboard.IsKeyDown(Key.Space) && BeginLayoutRotation(doc, point))
         {
             e.Handled = true;
             return;
@@ -216,6 +216,16 @@ public partial class MainWindow
                     else if (marqueeStyle != MarqueeStyle.FixedSize) gestureStart = SnapMarqueePoint(point);
                     break;
                 case "Move":
+                    if (ActiveRasterMask() is { } movingMask)
+                    {
+                        if (!Editable(doc, movingMask.Id) ||
+                            doc.Selection is not null && !doc.Selected((int)Math.Floor(point.X), (int)Math.Floor(point.Y))) return;
+                        moveId = movingMask.Id;
+                        gesture = "Move mask";
+                        canvas.CaptureMouse();
+                        e.Handled = true;
+                        return;
+                    }
                     if (ActiveLayer() is not { } target || !TryMoveTargets(doc, target, out var targets)) return;
                     if (targets.Length == 1 && UsesSelectionMove(doc, targets[0]) && doc.Selection is { } selected)
                     {
@@ -302,6 +312,7 @@ public partial class MainWindow
         if (tool is not ("Move" or "Layout") || active?.Engine.Current is not { } doc ||
             ActiveLayer() is not { } layer || interactiveTransform is not null || gesture is not null ||
             guideDrag is not null || editingText is not null) return false;
+        if (ActiveRasterMask() is { } mask) { Run("mask.move", delta, mask.Id); return true; }
         if (!TryMoveTargets(doc, layer, out var targets) || active is not { } session) return true;
         session.KeepMoveFrame = true;
         bool moved = targets.Length == 1
@@ -420,6 +431,11 @@ public partial class MainWindow
                 canvas.ShapeCornerRadius = gesture == "Shape" && shapeKind == ShapeToolKind.RoundedRectangle ? shapeCornerRadius : 0;
                 canvas.ClosedShapePreview = shapeKind != ShapeToolKind.Line;
                 canvas.InvalidateVisual();
+                break;
+            case "Move mask":
+                var maskMotion = point - gestureStart;
+                selectionDragDelta = new(Math.Round(maskMotion.X), Math.Round(maskMotion.Y));
+                UpdateCanvas();
                 break;
             case "Move selection":
                 var selectionDelta = point - gestureStart;
@@ -568,6 +584,9 @@ public partial class MainWindow
                     }
                     else paintSession.LastPaintStroke = (paintTarget, mask || completed == "Masker", points[^1]);
                 }
+                break;
+            case "Move mask":
+                if (moveSelection != default) Run("mask.move", moveSelection, id);
                 break;
             case "Move selection":
                 using (renderer.Diagnostics?.Measure("Interactive move pointer up and command"))
@@ -905,7 +924,7 @@ public partial class MainWindow
 
     private void SetTool(string name)
     {
-        if (ActiveLayer()?.IsLayoutObject == true && name != "Layout") return;
+        if (ActiveRasterMask() is null && ActiveLayer()?.IsLayoutObject == true && name != "Layout") return;
         if (name != "Text") FinishTextEdit();
         CancelTransform();
         CancelPathEditing();
@@ -1017,10 +1036,10 @@ public partial class MainWindow
         {
             foreach (var alignment in Enum.GetValues<LayerAlignment>())
             {
-                var button = Button(alignment.ToString(), () => RunLayer("layer.align", alignment),
+                var button = Button(alignment.ToString(), () => RunLayer(ActiveRasterMask() is null ? "layer.align" : "mask.align", alignment),
                     $"Align {alignment.ToString().ToLowerInvariant()} within the selection or canvas");
                 button.IsEnabled = active?.Engine.Current is { } doc && ActiveLayer() is { } layer &&
-                    LayerContentMove.Supports(layer) && Editable(doc, layer.Id);
+                    (ActiveRasterMask() is not null || LayerContentMove.Supports(layer)) && Editable(doc, layer.Id);
                 ToolOptions.Children.Add(button);
             }
         }
@@ -1380,6 +1399,7 @@ public partial class MainWindow
             Key.A when !shift => SelectAllPixels,
             Key.I when shift => InvertSelection,
             Key.I => InvertPixelsOrMask,
+            Key.L when !shift => EditLevels,
             Key.G when !shift => Group,
             Key.OemSemicolon when !shift => ToggleGuides,
             Key.R when !shift => ToggleRulers,

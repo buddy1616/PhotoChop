@@ -1,0 +1,73 @@
+using Chop.Core;
+using SkiaSharp;
+
+namespace Chop.Rendering;
+
+public sealed partial class SkiaRenderer
+{
+    public AlphaMask AdjustMask(Document doc, Layer layer, Func<double, double> curve)
+    {
+        var mask = layer.Mask!;
+        if (doc.Selection is null)
+        {
+            var lookup = Enumerable.Range(0, 256).Select(i => Byte(curve(i / 255d))).ToArray();
+            return mask with { Alpha = mask.Alpha.Select(i => lookup[i]).ToArray(), Outside = lookup[mask.Outside] };
+        }
+        if (!RasterMaskMatrix(doc, layer).TryInvert(out var inverse))
+            throw new InvalidDataException("Layer transform cannot be inverted.");
+        return PaintMaskArea(doc, layer, doc.Selection.Value, (x, y) =>
+        {
+            double value = curve(SampleMask(mask, inverse, x, y) / 255d);
+            return new(value, value, value, 1);
+        });
+    }
+
+    public AlphaMask FilterMask(Document doc, Layer layer, Effect effect)
+    {
+        if (effect.Kind == EffectKind.Opacity) return AdjustMask(doc, layer, value => value * effect.A);
+        var gray = CopyMaskPixels(doc with { Selection = null, SelectionMask = null }, layer);
+        var filtered = Evaluate(gray.Pixels, [effect]);
+        return PaintMaskArea(doc, layer, doc.Selection ?? new(0, 0, doc.Width, doc.Height), (x, y) =>
+        {
+            int sx = x - filtered.X, sy = y - filtered.Y;
+            return sx >= 0 && sy >= 0 && sx < filtered.Pixels.Width && sy < filtered.Pixels.Height
+                ? PixelBuffer.Get(filtered.Pixels, sy * filtered.Pixels.Width + sx) : default;
+        });
+    }
+
+    public Layer AdjustLevels(Document doc, Layer layer, LevelsArgs levels)
+    {
+        if (levels == new LevelsArgs(Channel: levels.Channel) || ResolveRaster(layer) is not { } raster) return layer;
+        var source = raster.Pixels;
+        var world = WorldMatrix(doc.Layers, layer.Id, SKMatrix.Identity) ?? SKMatrix.Identity;
+        var curve = levels.Curve();
+        var output = new PixelBuffer(source.Width, source.Height, PixelBuffer.Settings(source));
+        output.Copy(source, 0, 0, source.Width * source.Height);
+        bool changed = false;
+        for (int y = 0; y < source.Height; y++)
+        for (int x = 0; x < source.Width; x++)
+        {
+            double weight = 1;
+            if (doc.Selection is not null)
+            {
+                var point = world.MapPoint(raster.X + x + .5f, raster.Y + y + .5f);
+                weight = doc.SelectionAmount((int)Math.Floor(point.X), (int)Math.Floor(point.Y)) / 255d;
+                if (weight == 0) continue;
+            }
+            int index = y * source.Width + x;
+            var before = PixelBuffer.Get(source, index);
+            if (before.A == 0) continue;
+            double Map(double value) => value + (curve(value) - value) * weight;
+            var after = before with
+            {
+                R = levels.Channel is LevelsChannel.Rgb or LevelsChannel.Red ? Map(before.R) : before.R,
+                G = levels.Channel is LevelsChannel.Rgb or LevelsChannel.Green ? Map(before.G) : before.G,
+                B = levels.Channel is LevelsChannel.Rgb or LevelsChannel.Blue ? Map(before.B) : before.B
+            };
+            if (before == after) continue;
+            output.Set(index, after);
+            changed = true;
+        }
+        return changed ? layer with { Pixels = output.Finish(), RasterX = raster.X, RasterY = raster.Y, PixelShifts = [] } : layer;
+    }
+}

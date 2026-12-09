@@ -130,15 +130,15 @@ public sealed class CommandEngine(IRasterBackend backend)
 
     public Task ExecuteTransformAsync(Command command)
     {
-        if (command.Name is not ("layer.warp" or "layer.warpPixels"))
+        if (command.Name is not ("layer.warp" or "layer.warpPixels" or "mask.warp"))
             throw new ArgumentException("Expected a layer transform.", nameof(command));
         return ExecuteEditAsync(command);
     }
 
     public Task ExecuteImageImportAsync(ImageImportArgs args) => ExecuteEditAsync(Command.Of("layer.importImage", args));
 
-    public Task ExecuteContentAwareFillAsync(ContentAwareFillArgs args, string target) =>
-        ExecuteEditAsync(Command.Of("layer.contentAwareFill", args, target));
+    public Task ExecuteContentAwareFillAsync(ContentAwareFillArgs args, string target, bool mask = false) =>
+        ExecuteEditAsync(Command.Of(mask ? "mask.contentAwareFill" : "layer.contentAwareFill", args, target));
 
     public Task ExecuteInvertAsync(string command, string target)
     {
@@ -147,8 +147,8 @@ public sealed class CommandEngine(IRasterBackend backend)
         return ExecuteEditAsync(Command.Of(command, 0, target));
     }
 
-    public Task ExecuteKneadAsync(KneadArgs args, string target) =>
-        ExecuteEditAsync(Command.Of("layer.knead", args, target));
+    public Task ExecuteKneadAsync(KneadArgs args, string target, bool mask = false) =>
+        ExecuteEditAsync(Command.Of(mask ? "mask.knead" : "layer.knead", args, target));
 
     private async Task ExecuteEditAsync(Command command)
     {
@@ -384,6 +384,11 @@ public sealed class CommandEngine(IRasterBackend backend)
             { Tone: TonalStroke.Burn } => "Burn mask", { Tone: TonalStroke.Dodge } => "Dodge mask",
             { Erase: true } => "Erase mask", _ => "Paint mask"
         },
+        "layer.levels" or "mask.levels" => "Levels",
+        "mask.warp" => "Transform mask",
+        "mask.move" or "mask.align" => "Move mask",
+        "mask.flip" => "Flip mask",
+        "mask.filter" => $"Apply {EffectLabel(command.Read<Effect>().Kind)} to mask",
         "mask.gradient" => "Draw mask gradient",
         "mask.bucket" or "mask.fill" => "Fill mask",
         "mask.shape" => "Draw shape on mask",
@@ -397,7 +402,8 @@ public sealed class CommandEngine(IRasterBackend backend)
         "effect.update" => $"Edit {EffectLabel(command.Read<Effect>().Kind)}",
         "layer.scale" => "Scale",
         "layer.knead" => "Knead Pixels",
-        "layer.contentAwareFill" => "Content-Aware Fill",
+        "mask.knead" => "Knead Mask",
+        "layer.contentAwareFill" or "mask.contentAwareFill" => "Content-Aware Fill",
         "layer.warpPixels" => "Transform layer pixels",
         "layer.move" => "Move layer",
         "layer.align" => "Align Layer",
@@ -919,6 +925,31 @@ public sealed class CommandEngine(IRasterBackend backend)
             var combined = (layer.Transform.Warp ?? Projective.Identity).Then(local);
             combined.Inverse();
             return Edit(item => item with { Transform = item.Transform with { Warp = combined } });
+        }
+
+        Document WarpMask(Area area, Projective transform, bool antialias = false)
+        {
+            if (transform == Projective.Identity) return doc;
+            var edited = Edit(layer =>
+            {
+                RequireMask(layer);
+                return SetPaintedMask(layer, backend.TransformMask(doc, layer, area, transform, antialias));
+            });
+            if (doc.Selection is null) return edited;
+            var inverse = transform.Inverse();
+            return SelectCoverage(edited, (x, y) =>
+            {
+                var original = inverse.Map(x + .5, y + .5);
+                return double.IsFinite(original.X) && double.IsFinite(original.Y)
+                    ? doc.SelectionAmount((int)Math.Floor(original.X), (int)Math.Floor(original.Y)) : (byte)0;
+            });
+        }
+
+        Area MaskBounds()
+        {
+            var layer = Wanted();
+            RequireMask(layer);
+            return doc.Selection ?? backend.MaskTransformBounds(doc, layer);
         }
 
         switch (command.Name)
@@ -1455,12 +1486,24 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var png = import.Png ?? File.ReadAllBytes(import.Path!);
                 return With(Insert(layers, import.Parent, null, new(import.Id, Name(import.Name), LayerKind.Raster)
                     { Pixels = backend.DecodePng(png) }));
+            case "mask.contentAwareFill":
             case "layer.contentAwareFill":
                 var contentFill = command.Read<ContentAwareFillArgs>();
                 NewId(contentFill.Id);
                 if (doc.Selection is not { } contentBounds || (long)contentBounds.Width * contentBounds.Height > ContentAwareFill.MaxTargetPixels)
                     throw new InvalidDataException($"Select an area with bounds of at most {ContentAwareFill.MaxTargetPixels:N0} pixels to fill.");
                 var fillAnchor = Wanted();
+                if (command.Name == "mask.contentAwareFill")
+                {
+                    EnsureEditable(layers, fillAnchor.Id);
+                    RequireMask(fillAnchor);
+                    var sampleDocument = doc with { Selection = null, SelectionMask = null };
+                    var maskSource = backend.CopyMaskPixels(sampleDocument, fillAnchor);
+                    var maskFill = ContentAwareFill.Synthesize(doc, maskSource.Pixels, contentFill);
+                    return Edit(layer => PaintMask(layer, sampleDocument,
+                        new(maskFill.X, maskFill.Y, maskFill.Pixels.Width, maskFill.Pixels.Height),
+                        (x, y) => PixelBuffer.Get(maskFill.Pixels, (y - maskFill.Y) * maskFill.Pixels.Width + x - maskFill.X)));
+                }
                 var (fillParent, fillBefore) = PathDestination(fillAnchor.Id, null);
                 var filled = ContentAwareFill.Synthesize(doc, backend.Composite(doc), contentFill);
                 var generated = new Layer(contentFill.Id, "Content-Aware Fill", LayerKind.Raster)
@@ -1787,6 +1830,65 @@ public sealed class CommandEngine(IRasterBackend backend)
                     ?? new Area(0, 0, doc.Width, doc.Height);
                 return ApplySpatial(Projective.Anchored(horizontal ? -1 : 1, horizontal ? 1 : -1,
                         flipArea.X + flipArea.Width / 2d, flipArea.Y + flipArea.Height / 2d));
+            case "mask.warp":
+                var maskWarp = command.Read<WarpArgs>();
+                return WarpMask(maskWarp.Source, Projective.FromQuad(maskWarp.Source, maskWarp.Corners), maskWarp.Antialias);
+            case "mask.move":
+                var maskDelta = command.Read<PointD>();
+                Range(maskDelta.X, -1_000_000, 1_000_000);
+                Range(maskDelta.Y, -1_000_000, 1_000_000);
+                return WarpMask(MaskBounds(), PuppetRig.Translation(maskDelta.X, maskDelta.Y));
+            case "mask.flip":
+                var maskBox = MaskBounds();
+                bool flipMaskX = command.Read<FlipArgs>().Horizontal;
+                return WarpMask(maskBox, Projective.Anchored(flipMaskX ? -1 : 1, flipMaskX ? 1 : -1,
+                    maskBox.X + maskBox.Width / 2d, maskBox.Y + maskBox.Height / 2d));
+            case "mask.align":
+                var maskAlignment = command.Read<LayerAlignment>();
+                if (!Enum.IsDefined(maskAlignment)) throw new InvalidDataException("Choose a mask alignment.");
+                var alignedLayer = Wanted();
+                RequireMask(alignedLayer);
+                var alignmentMaskBounds = backend.MaskTransformBounds(doc, alignedLayer);
+                var maskViewport = doc.Selection ?? new Area(0, 0, doc.Width, doc.Height);
+                var maskOffset = maskAlignment switch
+                {
+                    LayerAlignment.Left => new PointD(maskViewport.X - alignmentMaskBounds.X, 0),
+                    LayerAlignment.Center => new PointD(maskViewport.X + (maskViewport.Width - alignmentMaskBounds.Width) / 2d - alignmentMaskBounds.X, 0),
+                    LayerAlignment.Right => new PointD(maskViewport.X + maskViewport.Width - alignmentMaskBounds.Width - alignmentMaskBounds.X, 0),
+                    LayerAlignment.Top => new PointD(0, maskViewport.Y - alignmentMaskBounds.Y),
+                    LayerAlignment.Middle => new PointD(0, maskViewport.Y + (maskViewport.Height - alignmentMaskBounds.Height) / 2d - alignmentMaskBounds.Y),
+                    _ => new PointD(0, maskViewport.Y + maskViewport.Height - alignmentMaskBounds.Height - alignmentMaskBounds.Y)
+                };
+                return Edit(layer => SetPaintedMask(layer, backend.TransformMask(doc with { Selection = null, SelectionMask = null },
+                    layer, alignmentMaskBounds, PuppetRig.Translation(maskOffset.X, maskOffset.Y), antialias: false)));
+            case "mask.levels":
+            case "layer.levels":
+                var levels = command.Read<LevelsArgs>();
+                levels.Validate();
+                if (levels == new LevelsArgs(Channel: levels.Channel)) return doc;
+                if (command.Name == "mask.levels")
+                {
+                    if (levels.Channel != LevelsChannel.Rgb) throw new InvalidDataException("Raster masks have one grayscale channel.");
+                    return Edit(layer =>
+                    {
+                        RequireMask(layer);
+                        return SetPaintedMask(layer, backend.AdjustMask(doc, layer, levels.Curve()));
+                    });
+                }
+                return Edit(layer => layer.Kind == LayerKind.Raster ? backend.AdjustLevels(doc, layer, levels)
+                    : throw new InvalidDataException("Select a raster layer to adjust Levels."));
+            case "mask.filter":
+                var maskFilter = command.Read<Effect>().NormalizeNoise();
+                if (maskFilter.Kind is not (EffectKind.BrightnessContrast or EffectKind.HueSaturation or EffectKind.Opacity or
+                    EffectKind.Grayscale or EffectKind.Burn or EffectKind.Dodge or EffectKind.BitCrush or
+                    EffectKind.GaussianBlur or EffectKind.MotionBlur or EffectKind.Noise))
+                    throw new InvalidDataException("Choose a raster mask adjustment.");
+                CheckEffect(maskFilter);
+                return Edit(layer =>
+                {
+                    RequireMask(layer);
+                    return SetPaintedMask(layer, backend.FilterMask(doc, layer, maskFilter));
+                });
             case "layer.warpPixels":
             {
                 var target = Wanted();
@@ -1850,12 +1952,18 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return Edit(layer => layer.Kind == LayerKind.Raster
                     ? ApplyPatch(layer, backend.PaintGradient(doc, layer, doc.Selection ?? new(0, 0, doc.Width, doc.Height), gradient))
                     : throw new InvalidDataException("Select a raster layer to apply a gradient."));
+            case "mask.knead":
             case "layer.knead":
             {
                 var args = command.Read<KneadArgs>();
                 args.Validate();
                 var layer = Wanted();
                 EnsureEditable(layers, layer.Id);
+                if (command.Name == "mask.knead")
+                {
+                    RequireMask(layer);
+                    return Edit(item => SetPaintedMask(item, backend.KneadMask(doc, item, args)));
+                }
                 if (layer.Kind != LayerKind.Raster) throw new InvalidDataException("Select a raster layer to Knead.");
                 var editable = backend.PrepareRasterEditing(doc, layer);
                 var working = doc.ReplaceLayer(layer.Id, editable);

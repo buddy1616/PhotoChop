@@ -493,8 +493,8 @@ public partial class MainWindow : Window
         Item(transformItem, "Rotate", () => BeginTransform(SpatialKind.Rotate));
         Item(transformItem, "Skew", () => BeginTransform(SpatialKind.Skew));
         Item(transformItem, "Scale…", ScaleLayer);
-        Item(transformItem, "Flip Horizontal", () => RunLayer("layer.flip", new FlipArgs(true)));
-        Item(transformItem, "Flip Vertical", () => RunLayer("layer.flip", new FlipArgs(false)));
+        Item(transformItem, "Flip Horizontal", () => RunLayer(ActiveRasterMask() is null ? "layer.flip" : "mask.flip", new FlipArgs(true)));
+        Item(transformItem, "Flip Vertical", () => RunLayer(ActiveRasterMask() is null ? "layer.flip" : "mask.flip", new FlipArgs(false)));
         var fill = Item(edit, "Fill…", FillPixels);
         var stroke = Item(edit, "Stroke…", StrokeSelection);
         var contentFill = Item(edit, "Content-Aware Fill…", OpenContentAwareFill);
@@ -505,7 +505,7 @@ public partial class MainWindow : Window
         edit.SubmenuOpened += (_, _) =>
         {
             var selected = ActiveLayer();
-            transformItem.IsEnabled = selected is not null && selected.Kind is not (LayerKind.Effect or LayerKind.Fill);
+            transformItem.IsEnabled = ActiveRasterMask() is not null || selected is not null && selected.Kind is not (LayerKind.Effect or LayerKind.Fill);
             bool rasterMask = ActiveRasterMask() is not null;
             fill.IsEnabled = selected?.Kind == LayerKind.Raster || rasterMask;
             stroke.IsEnabled = fill.IsEnabled && (!rasterMask || active?.Engine.Current?.Selection is not null);
@@ -517,9 +517,14 @@ public partial class MainWindow : Window
         var adjustments = new MenuItem { Header = "Adjustments" };
         image.Items.Add(adjustments);
         var invertPixels = Item(adjustments, "Invert", InvertPixelsOrMask, "Ctrl+I");
-        adjustments.SubmenuOpened += (_, _) => invertPixels.IsEnabled = InvertTarget() is not null;
+        var levelsAdjustment = Item(adjustments, "Levels…", EditLevels, "Ctrl+L");
+        adjustments.SubmenuOpened += (_, _) =>
+        {
+            invertPixels.IsEnabled = InvertTarget() is not null;
+            levelsAdjustment.IsEnabled = CanEditLevels();
+        };
         foreach (var kind in new[] { EffectKind.BrightnessContrast, EffectKind.HueSaturation, EffectKind.Opacity, EffectKind.Burn, EffectKind.Dodge })
-            Item(adjustments, EffectName(kind), () => AddEffect(kind));
+            Item(adjustments, EffectName(kind), () => AddEffect(kind, rasterAdjustment: true));
 
         AddColorModeMenu(image);
         Item(image, "Canvas Size…", () => ResizeDocument(canvasOnly: true));
@@ -602,13 +607,13 @@ public partial class MainWindow : Window
 
         var filter = Menu("Filter");
         Item(filter, "Knead…", OpenKnead);
-        Item(filter, "Noise…", () => AddEffect(EffectKind.Noise));
+        Item(filter, "Noise…", () => AddEffect(EffectKind.Noise, rasterAdjustment: true));
         Item(filter, "Bit Crush…", BitCrush);
-        Item(filter, EffectName(EffectKind.Grayscale), () => AddEffect(EffectKind.Grayscale));
+        Item(filter, EffectName(EffectKind.Grayscale), () => AddEffect(EffectKind.Grayscale, rasterAdjustment: true));
         var blur = new MenuItem { Header = "Blur" };
         filter.Items.Add(blur);
         foreach (var kind in new[] { EffectKind.GaussianBlur, EffectKind.MotionBlur })
-            Item(blur, EffectName(kind), () => AddEffect(kind));
+            Item(blur, EffectName(kind), () => AddEffect(kind, rasterAdjustment: true));
         var view = Menu("View");
         UpdateGpuPreference();
         BuildGuideMenus(view);
@@ -1257,6 +1262,7 @@ public partial class MainWindow : Window
                 var renderedVisual = session.Rendered is { } saved ? session.RenderedVisual ?? saved : null;
                 var move = gesture == "Move" ? moveOriginal : null;
                 var shift = selectionDragDelta;
+                bool movingMask = gesture == "Move mask";
                 string? targetId = moveId;
                 var selectedLayer = ActiveLayer();
                 var channel = (channelList.SelectedItem as ChannelRow) is { Key: not "composite" } component ? component : null;
@@ -1295,7 +1301,12 @@ public partial class MainWindow : Window
                 var patchDestination = isPreview ? null : session.Frame;
                 var frame = cached ? new ViewportRender(session.Composite, session.Frame, session.RenderBackend) : await Task.Run(() =>
                 {
-                    if (shift is { } offset && snapshot.Selection is { } area && targetId is not null &&
+                    if (movingMask && shift is { } maskOffset && targetId is not null)
+                    {
+                        target = session.Engine.Preview(snapshot, Command.Of("mask.move", maskOffset, targetId));
+                        if (maskLayer is not null) maskLayer = target.AllLayers().FirstOrDefault(layer => layer.Id == targetId);
+                    }
+                    else if (shift is { } offset && snapshot.Selection is { } area && targetId is not null &&
                         snapshot.AllLayers().FirstOrDefault(layer => layer.Id == targetId) is { Pixels: not null } layer)
                     {
                         target = session.Engine.Preview(snapshot, Command.Of("layer.moveSelection", offset, targetId));

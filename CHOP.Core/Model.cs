@@ -254,6 +254,13 @@ public interface IRasterBackend
     RasterEdit ClearSelection(Document document, Layer layer);
     Layer InvertPixels(Document document, Layer layer);
     AlphaMask InvertMask(Document document, Layer layer);
+    Layer AdjustLevels(Document document, Layer layer, LevelsArgs levels);
+    Area MaskTransformBounds(Document document, Layer layer);
+    AlphaMask TransformMask(Document document, Layer layer, Area area, Projective transform, bool antialias);
+    AlphaMask AdjustMask(Document document, Layer layer, Func<double, double> curve);
+    AlphaMask KneadMask(Document document, Layer layer, KneadArgs args);
+    RasterEdit CopyMaskPixels(Document document, Layer layer);
+    AlphaMask FilterMask(Document document, Layer layer, Effect effect);
     AlphaMask PaintMaskArea(Document document, Layer layer, Area bounds, Func<int, int, PixelValue> sample);
     AlphaMask PaintMaskShape(Document document, Layer layer, MaskShapeArgs shape);
     AlphaMask PaintMask(Document document, Layer layer, StrokeArgs stroke);

@@ -13,6 +13,15 @@ public sealed partial class SkiaRenderer
         return patch is null ? null : ApplyShift(raster, patch) with { Shift = patch };
     }
 
+    public AlphaMask KneadMask(Document document, Layer layer, KneadArgs args)
+    {
+        var raster = CopyMaskPixels(document with { Selection = null, SelectionMask = null }, layer);
+        if (KneadPatch(document with { Color = PixelBuffer.Rgba8 }, raster, SKMatrix.Identity, args.Strokes) is not
+            { Patch: { } pixels } patch) return layer.Mask!;
+        return PaintMaskArea(document with { Selection = null, SelectionMask = null }, layer, patch.Source,
+            (x, y) => PixelBuffer.Get(pixels, (y - patch.Source.Y) * pixels.Width + x - patch.Source.X));
+    }
+
     private static PixelShift? KneadPatch(Document document, RasterEdit raster, SKMatrix world, KneadStroke[] strokes)
     {
         if (!world.TryInvert(out var inverse)) throw new InvalidDataException("Layer transform cannot be inverted.");
