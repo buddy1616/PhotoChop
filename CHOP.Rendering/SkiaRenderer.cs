@@ -1955,7 +1955,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 layerOutput = SKMatrix.Concat(outerEffects,
                     SKMatrix.Concat(parent, SKMatrix.Concat(SpatialMatrix(layer), spatialParentInverse)));
             bool placedGroup = layer.Kind == LayerKind.Group && layer.Placement != new Placement() && parent.TryInvert(out _);
-            var native = SKMatrix.Concat(parent, placedGroup ? Matrix(skip ? new Transform() : layer.Transform) : LayerMatrix(layer, skip));
+            var native = SKMatrix.Concat(parent, placedGroup ? (skip ? SKMatrix.Identity : ToSkia(layer.Transform.NativeMatrix(layer.RotationPivot))) : LayerMatrix(layer, skip));
             var effects = SKMatrix.Identity;
             foreach (var effect in layer.Effects)
                 if (!skip && layer.Kind != LayerKind.Fill && effect.Enabled && effect.Kind == EffectKind.Transform)
@@ -1987,7 +1987,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
     private static SKMatrix LayerMatrix(Layer layer, bool bypass)
     {
         var placement = PlacementMatrix(layer.Placement);
-        return bypass || layer.Kind == LayerKind.Fill ? placement : SKMatrix.Concat(placement, Matrix(layer.Transform));
+        return bypass || layer.Kind == LayerKind.Fill ? placement : SKMatrix.Concat(placement, ToSkia(layer.Transform.NativeMatrix(layer.RotationPivot)));
     }
 
     private static SKMatrix Matrix(Transform t) => SKMatrix.Concat(SKMatrix.CreateTranslation((float)t.X, (float)t.Y),

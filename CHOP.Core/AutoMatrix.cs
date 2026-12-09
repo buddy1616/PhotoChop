@@ -187,11 +187,12 @@ public static class AutoMatrix
                 return (previous, layer);
             var bounds = contentBounds?.Invoke(layer) ?? new Area(layer.RasterX, layer.RasterY, layer.Width, layer.Height);
             double pivot = anchor.Horizontal ? bounds.X + bounds.Width * anchor.Anchor : bounds.Y + bounds.Height * anchor.Anchor;
-            double shift = (previous - scale) * pivot;
-            double angle = transform.Rotation * Math.PI / 180;
-            transform = anchor.Horizontal
-                ? transform with { ScaleX = scale, X = transform.X + shift * Math.Cos(angle), Y = transform.Y + shift * Math.Sin(angle) }
-                : transform with { ScaleY = scale, X = transform.X - shift * Math.Sin(angle), Y = transform.Y + shift * Math.Cos(angle) };
+            double x = anchor.Horizontal ? pivot : bounds.X;
+            double y = anchor.Horizontal ? bounds.Y : pivot;
+            var before = transform.NativeMatrix(layer.RotationPivot).Map(x, y);
+            transform = anchor.Horizontal ? transform with { ScaleX = scale } : transform with { ScaleY = scale };
+            var after = transform.NativeMatrix(layer.RotationPivot).Map(x, y);
+            transform = transform with { X = transform.X + before.X - after.X, Y = transform.Y + before.Y - after.Y };
             return (previous, layer with { Transform = transform });
         }
         if (layer.Kind == LayerKind.Fill && reference.EffectId is null && reference.Path.StartsWith("Color.", StringComparison.Ordinal))
@@ -261,13 +262,6 @@ public static class AutoMatrix
                     "Visualizer" when layer.Visualizer is { } visualizer => layer with { Visualizer = (AudioVisualizer)Change(visualizer, 1) },
                     _ => (Layer)Change(layer, 0)
                 };
-                if (reference.Path == "Transform.Rotation" && layer.RotationPivot is { } pivot && result.Transform != layer.Transform)
-                {
-                    var before = layer.Transform.NativeMatrix().Map(pivot.X, pivot.Y);
-                    var after = result.Transform.NativeMatrix().Map(pivot.X, pivot.Y);
-                    result = result with { Transform = result.Transform with
-                        { X = result.Transform.X + before.X - after.X, Y = result.Transform.Y + before.Y - after.Y } };
-                }
                 if (result == layer) return (original, layer);
                 if (result.Opacity is < 0 or > 1 || result.FillOpacity is < 0 or > 1 || Math.Abs(result.Transform.ScaleX) < .001 ||
                     Math.Abs(result.Transform.ScaleY) < .001 || Math.Abs(result.Placement.ScaleX) < .001 || Math.Abs(result.Placement.ScaleY) < .001 ||

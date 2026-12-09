@@ -18,11 +18,13 @@ public readonly record struct PointD(double X, double Y);
 public readonly record struct Area(int X, int Y, int Width, int Height);
 public sealed record Transform(double X = 0, double Y = 0, double ScaleX = 1, double ScaleY = 1, double Rotation = 0, Projective? Warp = null)
 {
-    public Projective NativeMatrix()
+    public Projective NativeMatrix(PointD? rotationPivot = null)
     {
         double radians = Rotation * Math.PI / 180;
-        return new Projective(Math.Cos(radians) * ScaleX, -Math.Sin(radians) * ScaleY, X,
-            Math.Sin(radians) * ScaleX, Math.Cos(radians) * ScaleY, Y);
+        double c = Math.Cos(radians), s = Math.Sin(radians);
+        double px = (rotationPivot?.X ?? 0) * ScaleX, py = (rotationPivot?.Y ?? 0) * ScaleY;
+        return new Projective(c * ScaleX, -s * ScaleY, X + (1 - c) * px + s * py,
+            s * ScaleX, c * ScaleY, Y + (1 - c) * py - s * px);
     }
 }
 public sealed record Placement(double X = 0, double Y = 0, double ScaleX = 1, double ScaleY = 1);

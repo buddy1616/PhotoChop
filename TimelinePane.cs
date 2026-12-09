@@ -74,6 +74,8 @@ public partial class MainWindow
         panel.Children.Add(timelineGraph);
         panel.Children.Add(timelineSlider);
         var playback = new WrapPanel();
+        playback.Children.Add(Button("◀ Key", () => StepTimelineKey(-1), "Previous keyframe"));
+        playback.Children.Add(Button("Key ▶", () => StepTimelineKey(1), "Next keyframe"));
         playback.Children.Add(Button("|<", () => JumpTimeline(false), "First frame"));
         playback.Children.Add(Button("Play", PlayTimeline));
         playback.Children.Add(Button("Pause", PauseTimeline));
@@ -97,8 +99,13 @@ public partial class MainWindow
         };
         timelineGraph.MouseLeftButtonDown += (_, e) =>
         {
-            if (timelineSlider.IsEnabled)
-                timelineSlider.Value = timelineGraph.FrameAt(e.GetPosition(timelineGraph).X);
+            if (active?.Engine.Current is not { } doc || !timelineSlider.IsEnabled) return;
+            var settings = doc.Timeline?.Settings ?? new();
+            double x = e.GetPosition(timelineGraph).X;
+            int key = timelineGraph.HitKey(x);
+            StopTimeline();
+            SeekTimeline(key >= 0 ? AnimationTimeline.KeyPosition(settings, key) : timelineGraph.FrameAt(x), refresh: true);
+            e.Handled = true;
         };
         timelineGraph.MouseRightButtonUp += (_, e) =>
         {
@@ -326,6 +333,24 @@ public partial class MainWindow
         SeekTimeline(last ? (int)timelineSlider.Maximum : 0, refresh: true);
     }
 
+    private void StepTimelineKey(int direction)
+    {
+        if (active?.Engine.Current?.Timeline is not { } timeline) return;
+        int frame = (int)timelineSlider.Value;
+        var settings = timeline.Settings;
+        int key = AnimationTimeline.KeyAt(settings, frame);
+        int at = AnimationTimeline.KeyPosition(settings, key);
+        int next = direction > 0
+            ? (at > frame ? key : Math.Min(key + 1, settings.KeyFrames - 1))
+            : (at < frame ? key : Math.Max(key - 1, 0));
+        int target = AnimationTimeline.KeyPosition(settings, next);
+        StopTimeline();
+        double time = target / settings.FramesPerSecond;
+        if (time < timelineScroll.Value || time > timelineScroll.Value + timelineViewLength)
+            UpdateTimelineExtent(settings, time, .5);
+        SeekTimeline(target, refresh: true);
+    }
+
     private async void PlayTimeline()
     {
         if (active is not { } session || session.Engine.Current is not { } doc) return;
@@ -430,9 +455,17 @@ internal sealed class TimelineGraph : FrameworkElement
 
     public int HitKey(double x)
     {
+        int match = -1;
+        double nearest = 11;
         for (int key = 0; key < settings.KeyFrames; key++)
-            if (Math.Abs(At(AnimationTimeline.KeyPosition(settings, key)) - x) <= 5) return key;
-        return -1;
+        {
+            double position = At(AnimationTimeline.KeyPosition(settings, key));
+            double distance = Math.Abs(position - x);
+            if (position < 0 || position > ActualWidth || distance >= nearest) continue;
+            nearest = distance;
+            match = key;
+        }
+        return match;
     }
 
     protected override void OnRender(DrawingContext context)
@@ -453,12 +486,12 @@ internal sealed class TimelineGraph : FrameworkElement
             var diamond = new StreamGeometry();
             using (var shape = diamond.Open())
             {
-                shape.BeginFigure(new Point(x, middle - 5), true, true);
-                shape.LineTo(new Point(x + 4, middle), true, false);
-                shape.LineTo(new Point(x, middle + 5), true, false);
-                shape.LineTo(new Point(x - 4, middle), true, false);
+                shape.BeginFigure(new Point(x, middle - 8), true, true);
+                shape.LineTo(new Point(x + 7, middle), true, false);
+                shape.LineTo(new Point(x, middle + 8), true, false);
+                shape.LineTo(new Point(x - 7, middle), true, false);
             }
-            context.DrawGeometry(Key, null, diamond);
+            context.DrawGeometry(AnimationTimeline.KeyPosition(settings, key) == current ? CursorBrush : Key, null, diamond);
         }
         double playhead = At(current);
         if (playhead >= 0 && playhead <= width) context.DrawLine(new Pen(CursorBrush, 2), new Point(playhead, 1), new Point(playhead, ActualHeight - 1));

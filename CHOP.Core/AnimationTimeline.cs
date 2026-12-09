@@ -302,7 +302,8 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
             Opacity = Lerp(a.Opacity, b.Opacity),
             FillOpacity = Lerp(a.FillOpacity, b.FillOpacity),
             Transform = new(Lerp(from.X, to.X), Lerp(from.Y, to.Y), Scale(from.ScaleX, to.ScaleX),
-                Scale(from.ScaleY, to.ScaleY), Angle(from.Rotation, to.Rotation), Matrix(from.Warp, to.Warp)),
+                Scale(from.ScaleY, to.ScaleY), Math.Abs(to.Rotation - from.Rotation) >= 360
+                    ? Lerp(from.Rotation, to.Rotation) : Angle(from.Rotation, to.Rotation), Matrix(from.Warp, to.Warp)),
             Placement = new(Lerp(p.X, q.X), Lerp(p.Y, q.Y), Scale(p.ScaleX, q.ScaleX), Scale(p.ScaleY, q.ScaleY)),
             ImagePlacement = Matrix(a.ImagePlacement, b.ImagePlacement),
             AudioTime = a.AudioTime is { } audio && b.AudioTime is { } nextAudio ? Lerp(audio, nextAudio) : a.AudioTime,
