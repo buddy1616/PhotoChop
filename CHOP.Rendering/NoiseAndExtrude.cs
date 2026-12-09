@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Chop.Core;
 using SkiaSharp;
 
@@ -25,6 +26,28 @@ public sealed partial class SkiaRenderer
         }
         static (double, double, double) Monochromatic(double value) => (value, value, value);
 
+        if (size > 1 && source.Native is null)
+        {
+            var packed = MemoryMarshal.Cast<byte, uint>(source.Rgba);
+            if (packed.IndexOfAnyExcept(packed[0]) < 0)
+            {
+                var pixel = PixelBuffer.Get(source, 0);
+                var target = MemoryMarshal.Cast<byte, uint>(result.Finish().Rgba.AsSpan());
+                for (int y = 0; y < source.Height; y += size)
+                {
+                    var row = target.Slice(y * source.Width, source.Width);
+                    for (int x = 0; x < source.Width; x += size)
+                    {
+                        result.Set(y * source.Width + x, WithGrain(pixel, SampleGrain()));
+                        row.Slice(x, Math.Min(size, row.Length - x)).Fill(row[x]);
+                    }
+                    for (int repeat = 1; repeat < Math.Min(size, source.Height - y); repeat++)
+                        row.CopyTo(target.Slice((y + repeat) * source.Width, source.Width));
+                }
+                return frame with { Pixels = result.Finish() };
+            }
+        }
+
         var cells = size > 1 ? new (double R, double G, double B)[(source.Width + size - 1) / size] : null;
         for (int y = 0; y < source.Height; y++)
         {
@@ -35,19 +58,24 @@ public sealed partial class SkiaRenderer
                 int i = y * source.Width + x;
                 var pixel = PixelBuffer.Get(source, i);
                 var (red, green, blue) = cells is null ? SampleGrain() : cells[x / size];
-                double amount = effect.A;
-                if (effect.NoiseType == NoiseType.FilmGrain)
-                {
-                    double luminance = pixel.R * .2126 + pixel.G * .7152 + pixel.B * .0722;
-                    amount *= .25 + .75 * Math.Sin(Math.PI * luminance);
-                }
-                result.Set(i, pixel with
-                {
-                    R = Math.Clamp(pixel.R + red * amount, 0, 1),
-                    G = Math.Clamp(pixel.G + green * amount, 0, 1),
-                    B = Math.Clamp(pixel.B + blue * amount, 0, 1)
-                });
+                result.Set(i, WithGrain(pixel, (red, green, blue)));
             }
+        }
+
+        PixelValue WithGrain(PixelValue pixel, (double Red, double Green, double Blue) noise)
+        {
+            double amount = effect.A;
+            if (effect.NoiseType == NoiseType.FilmGrain)
+            {
+                double luminance = pixel.R * .2126 + pixel.G * .7152 + pixel.B * .0722;
+                amount *= .25 + .75 * Math.Sin(Math.PI * luminance);
+            }
+            return pixel with
+            {
+                R = Math.Clamp(pixel.R + noise.Red * amount, 0, 1),
+                G = Math.Clamp(pixel.G + noise.Green * amount, 0, 1),
+                B = Math.Clamp(pixel.B + noise.Blue * amount, 0, 1)
+            };
         }
         return frame with { Pixels = result.Finish() };
     }

@@ -204,6 +204,29 @@ public sealed class GpuIntegrationTests
         Assert.DoesNotContain(metrics, item => item.Name is "Effect Glow (CPU)" or "Effect Stroke (CPU)");
     }
 
+    [EglFact]
+    public void GradientOnRgb16FillUsesTheGpuPreviewPath()
+    {
+        using var egl = new EglContext();
+        var renderer = new SkiaRenderer { Diagnostics = new() };
+        var background = new Layer("bg", "Background", LayerKind.Fill)
+            { Width = 1024, Height = 1024, Color = "#FF111111" };
+        var fill = background with
+        {
+            Id = "gradient",
+            Effects = [new("overlay", EffectKind.GradientOverlay, A: 35,
+                Stops: [new(0, "#FF0B1838"), new(1, "#FF68839C")])]
+        };
+        var doc = new Document("test", 1024, 1024)
+            { Color = new(ChannelColorMode.Rgb, ChannelDepth.Bit16), Layers = [background, fill] };
+        using var gpu = renderer.CreateGpuCompositor(egl.Skia);
+        var pixels = Assert.IsType<Pixels>(gpu.Composite(doc));
+        Assert.Contains(renderer.Diagnostics.Snapshot().Metrics, item => item.Name == "GPU effect · GradientOverlay");
+        var fidelity = EffectBenchmarkReport.Compare(renderer.Composite(doc), pixels);
+        Assert.Equal(0, fidelity.MaxAlphaDelta);
+        Assert.InRange(fidelity.MaxPremultipliedColorDelta, 0, 2);
+    }
+
     private sealed class EglFactAttribute : FactAttribute
     {
         public EglFactAttribute()
