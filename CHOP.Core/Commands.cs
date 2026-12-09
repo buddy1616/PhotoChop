@@ -15,7 +15,7 @@ public sealed record Command(string Name, string? Target, JsonElement Args)
 }
 
 public sealed record VectorShapeArgs(string Id, string Name, PointD[] Points, string Color, bool Closed, string? Parent = null);
-public sealed record NewArgs(string Id, int Width, int Height, string? Background = null, double PixelsPerInch = 72, bool StarterLayers = false, ColorSettings? Color = null);
+public sealed record NewArgs(string Id, int Width, int Height, string? Background = null, double PixelsPerInch = 72, bool StarterLayers = false, ColorSettings? Color = null, bool StarterWhiteFill = false);
 public sealed record LayerArgs(string Id, string Name, LayerKind Kind, string? Parent = null,
     Transform? Transform = null, string Text = "Text", string Font = "Liberation Sans", double Size = 48,
     string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null, bool CanvasAlignedText = false, double CornerRadius = 0);
@@ -257,6 +257,13 @@ public sealed class CommandEngine(IRasterBackend backend)
                             Pixels = args.Background is { } fill ? PixelBuffer.Convert(SolidPixels(args.Width, args.Height, Format.Color(fill)), settings) : null
                         }]
                     }] };
+                }
+                if (args.StarterWhiteFill)
+                {
+                    string fillId = args.Id + "-white-fill";
+                    CheckId(fillId);
+                    doc = doc with { Layers = [new Layer(fillId, "White Fill", LayerKind.Fill)
+                        { Width = args.Width, Height = args.Height, Color = "#FFFFFFFF" }, .. doc.Layers] };
                 }
                 Reset(doc, null);
                 return;
@@ -713,6 +720,23 @@ public sealed class CommandEngine(IRasterBackend backend)
 
     private Document Apply(Document doc, Command command)
     {
+        if (command.Name is "layer.warp" or "layer.warpPixels")
+        {
+            var warpEdit = command.Read<WarpArgs>();
+            if (warpEdit.SavePivot)
+            {
+                var result = Apply(doc, Command.Of(command.Name, warpEdit with { SavePivot = false, CanvasPivot = null }, command.Target));
+                var layer = result.AllLayers().Single(item => item.Id == command.Target);
+                PointD? pivot = warpEdit.CanvasPivot is { } canvasPoint ? backend.LayerPointFromCanvas(result, layer, canvasPoint) : null;
+                if (pivot is { } point)
+                {
+                    Range(point.X, -1_000_000, 1_000_000);
+                    Range(point.Y, -1_000_000, 1_000_000);
+                }
+                return layer.RotationPivot == pivot ? result : result.ReplaceLayer(layer.Id, layer with { RotationPivot = pivot });
+            }
+        }
+
         if (doc.Floating is not null && command.Name != "layer.moveSelection" && !command.Name.StartsWith("guide.", StringComparison.Ordinal)) doc = backend.ResolveFloating(doc);
         var layers = doc.Layers;
         Layer Wanted() => doc.AllLayers().FirstOrDefault(layer => layer.Id == command.Target)
@@ -1644,7 +1668,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 foreach (var link in links.Where(link => !priorLinks.Contains(link)))
                 {
                     bool Exists(AutoProperty endpoint, bool source) => doc.AllLayers().FirstOrDefault(layer => layer.Id == endpoint.LayerId)
-                        is { } layer && (AutoMatrix.Options(layer, source).Any(option => option.Property == endpoint) ||
+                        is { } layer && (AutoMatrix.Options(layer, source, includePlacement: true).Any(option => option.Property == endpoint) ||
                             !source && endpoint.EffectId is null && endpoint.Path is "Transform.ScaleX" or "Transform.ScaleY");
                     if (!Exists(link.Target, false) || !Exists(link.Source, true))
                         throw new InvalidDataException("Choose an existing source and target property.");

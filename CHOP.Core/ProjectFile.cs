@@ -216,6 +216,9 @@ public static class ProjectFile
                 (layer.Kind != LayerKind.Group && layer.Children.Length != 0))
                 throw new InvalidDataException("Invalid layer metadata.");
             CommandEngine.CheckTransform(layer.Transform);
+            if (layer.RotationPivot is { } pivot &&
+                (!double.IsFinite(pivot.X) || !double.IsFinite(pivot.Y) || Math.Abs(pivot.X) > 1_000_000 || Math.Abs(pivot.Y) > 1_000_000))
+                throw new InvalidDataException("Invalid layer rotation pivot.");
             if (layer.VectorMask is { } vectorMask) CommandEngine.CheckVectorMask(vectorMask);
             if (layer.Kind == LayerKind.QrCode) (layer.QrCode ?? new()).Validate();
             if (layer.Kind == LayerKind.Audio)

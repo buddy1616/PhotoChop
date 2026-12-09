@@ -1461,6 +1461,12 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return mask ?? (bounds is { } area ? new PixelSelection(area, Enumerable.Repeat((byte)1, area.Width * area.Height).ToArray()) : null);
     }
 
+    public PointD LayerPointFromCanvas(Document document, Layer layer, PointD point)
+    {
+        var world = WorldMatrix(document.Layers, layer.Id, SKMatrix.Identity) ?? SKMatrix.Identity;
+        return FromSkia(world).Inverse().Map(point.X, point.Y);
+    }
+
     public Projective ParentCoordinates(Document doc, Layer layer)
     {
         var parent = doc.AllLayers().FirstOrDefault(item => item.Children.Any(child => child.Id == layer.Id));

@@ -40,7 +40,7 @@ public static class AutoMatrix
         property.EffectId is null && scaleAnchors.Any(item => item.Path == property.Path)
             ? property with { Path = property.Path[..property.Path.LastIndexOf('.')] } : property;
 
-    public static IEnumerable<AutoPropertyOption> Options(Layer layer, bool source)
+    public static IEnumerable<AutoPropertyOption> Options(Layer layer, bool source, bool includePlacement = false)
     {
         IEnumerable<AutoPropertyOption> List(object value, string? effect, string prefix, string label)
         {
@@ -70,7 +70,8 @@ public static class AutoMatrix
             foreach (var anchor in scaleAnchors)
                 yield return new(new(layer.Id, anchor.Path), anchor.Label,
                     anchor.Horizontal ? layer.Transform.ScaleX : layer.Transform.ScaleY);
-        foreach (var option in List(layer.Placement, null, "Placement.", "Canvas Placement · ")) yield return option;
+        if (includePlacement)
+            foreach (var option in List(layer.Placement, null, "Placement.", "Canvas Placement · ")) yield return option;
         if (layer.PuppetPart is { } part)
             foreach (var option in List(part.Joint, null, "Joint.", "Joint · ")) yield return option;
         if (layer.Visualizer is { } visualizer)
@@ -260,6 +261,13 @@ public static class AutoMatrix
                     "Visualizer" when layer.Visualizer is { } visualizer => layer with { Visualizer = (AudioVisualizer)Change(visualizer, 1) },
                     _ => (Layer)Change(layer, 0)
                 };
+                if (reference.Path == "Transform.Rotation" && layer.RotationPivot is { } pivot && result.Transform != layer.Transform)
+                {
+                    var before = layer.Transform.NativeMatrix().Map(pivot.X, pivot.Y);
+                    var after = result.Transform.NativeMatrix().Map(pivot.X, pivot.Y);
+                    result = result with { Transform = result.Transform with
+                        { X = result.Transform.X + before.X - after.X, Y = result.Transform.Y + before.Y - after.Y } };
+                }
                 if (result == layer) return (original, layer);
                 if (result.Opacity is < 0 or > 1 || result.FillOpacity is < 0 or > 1 || Math.Abs(result.Transform.ScaleX) < .001 ||
                     Math.Abs(result.Transform.ScaleY) < .001 || Math.Abs(result.Placement.ScaleX) < .001 || Math.Abs(result.Placement.ScaleY) < .001 ||

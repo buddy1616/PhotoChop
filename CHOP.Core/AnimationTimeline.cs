@@ -11,6 +11,18 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
 {
     public static int FrameCount(TimelineSettings settings) => settings.TotalFrames ?? 1 + (settings.KeyFrames - 1) * (settings.TransitionFrames + 1);
 
+    public static TimelineSettings EvenlySpaced(int keys, double fps, double frames, bool loop)
+    {
+        if (keys is < 1 or > 1000 || !double.IsFinite(frames) || frames < keys || frames > 1_000_000 || frames != Math.Truncate(frames))
+            throw new InvalidDataException("Choose a whole frame count at least as large as the number of keyframes.");
+        int count = (int)frames;
+        var positions = Enumerable.Range(0, keys).Select(index => keys == 1 ? 0
+            : (int)Math.Round((double)index * (count - 1) / (keys - 1), MidpointRounding.AwayFromZero)).ToArray();
+        var settings = new TimelineSettings(keys, 0, fps, loop, positions, count);
+        ValidateSettings(settings);
+        return settings;
+    }
+
     public static int KeyPosition(TimelineSettings settings, int key) =>
         settings.KeyPositions?[key] ?? key * (settings.TransitionFrames + 1);
 

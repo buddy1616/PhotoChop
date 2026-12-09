@@ -228,3 +228,5 @@ AutoMatrix exposes the four Fill color channels separately on a normalized 0–1
 New Document remembers whether to create the starter layer and group. In Free Transform, right-click anywhere in the viewport to set the rotation pivot, including outside the transform box. Right-click the pivot to reset it.
 
 AutoMatrix offers edge and midpoint anchors for Transform Scale X and Y. Transform edits the artwork in layer-local space. Canvas Placement positions and scales that transformed result, including document-wide canvas and image resizing. Resizing updates placement consistently across keyframes.
+
+New Document can add a white Fill layer below the starter artwork and remembers both checkboxes. Timeline **Apply** sets keyframe count, FPS, and duration together, using frames, seconds, or minutes. The keys are spread across the resulting frame range. **Pause** keeps the current frame while **Stop** rewinds. Commit a custom Free Transform pivot with Apply or Enter to save it on the layer for later transforms and AutoMatrix rotation.

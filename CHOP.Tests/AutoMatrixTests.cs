@@ -109,4 +109,44 @@ public sealed class AutoMatrixTests
         }
     }
 
+    [Fact]
+    public void SavedTransformPivotStaysFixedWhenAutoMatrixRotates()
+    {
+        var engine = new CommandEngine(new SkiaRenderer());
+        engine.Execute(Command.Of("document.create", new NewArgs("test", 80, 80, StarterLayers: true, StarterWhiteFill: true)));
+        Assert.Equal(LayerKind.Fill, engine.Current!.Layers[0].Kind);
+        Assert.Equal("#FFFFFFFF", engine.Current.Layers[0].Color);
+        const string layerId = "test-layer";
+        engine.Execute(Command.Of("layer.warpPixels", new WarpArgs(SpatialKind.FreeTransform, new(0, 0, 80, 80),
+            [new(0, 0), new(80, 0), new(80, 80), new(0, 80)], SavePivot: true, CanvasPivot: new(-10, 20)), layerId));
+        var document = engine.Current!;
+        var layer = document.AllLayers().Single(item => item.Id == layerId);
+        Assert.DoesNotContain(AutoMatrix.Options(layer, source: false), option => option.Property.Path.StartsWith("Placement."));
+        var pivot = Assert.IsType<PointD>(layer.RotationPivot);
+        var animated = AutoMatrix.Evaluate(document with { AutoMatrixLinks =
+            [new("rotate", new(layerId, "Transform.Rotation"), new(layerId, "Opacity"), TargetMax: 90)] }, (_, _) => null);
+        var rotated = animated.AllLayers().Single(item => item.Id == layerId);
+        Assert.Equal(90, rotated.Transform.Rotation);
+        var position = rotated.Transform.NativeMatrix().Map(pivot.X, pivot.Y);
+        Assert.Equal(-10, position.X, 6);
+        Assert.Equal(20, position.Y, 6);
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".chop");
+        try
+        {
+            ProjectFile.Save(path, document);
+            Assert.Equal(pivot, ProjectFile.Open(path).AllLayers().Single(item => item.Id == layerId).RotationPivot);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void DurationPreservesFpsAndDistributesKeysAcrossTheFrameRange()
+    {
+        var settings = AnimationTimeline.EvenlySpaced(4, 24, 12, false);
+        Assert.Equal(24, settings.FramesPerSecond);
+        Assert.Equal(12, AnimationTimeline.FrameCount(settings));
+        Assert.Equal(new[] { 0, 4, 7, 11 }, settings.KeyPositions);
+        Assert.Throws<InvalidDataException>(() => AnimationTimeline.EvenlySpaced(4, 24, 3, false));
+    }
+
 }

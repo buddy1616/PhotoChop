@@ -81,7 +81,8 @@ public partial class MainWindow
                     AutoMatrix.Options(item, true).FirstOrDefault(option => option.Property == preferred) is { } legacy)
                     options = [legacy, .. options];
                 choices.ItemsSource = options;
-                choices.SelectedItem = options.FirstOrDefault(option => option.Property == preferred) ?? options.FirstOrDefault();
+                choices.SelectedItem = preferred is null ? options.FirstOrDefault()
+                    : options.FirstOrDefault(option => option.Property == preferred);
             }
             layer.SelectionChanged += (_, _) => Populate(null);
             Populate(saved);
