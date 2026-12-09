@@ -220,3 +220,7 @@ The Move tool aligns rendered layer bounds, including effects, to the selection 
 **AutoMatrix** is docked on the right and available from the Window menu. Select **Add Property Control** to map a source property or an audio signal to a target range. AutoMatrix supports layer geometry, opacity, transforms, puppet joints, visualizer settings, and numeric parameters on supported effects. Audio sources expose bass, mids, treble, and volume. Links are evaluated on rendered timeline frames and animated exports, and can feed other links. Script links with `automatrix.set`.
 
 Audio visualizers also include a frequency line and a waveform with hard or Bézier interpolation, plus a resizable radial vignette. The vignette starts at canvas size and maps bass to the edge and treble inward, with a reverse direction option, gradient stops, and adjustable coverage.
+
+**Audio Mix** is available in audio layer properties and on each timeline audio track. Adjust volume, stereo pan, and bass, mid, and treble EQ. Track volume multiplies the layer volume, and track pan and EQ add to the layer settings. Mute and Solo are available on track headers. EQ playback requires FFmpeg. Use `audio.mix` with `mix` and an optional zero-based `track` for scripting.
+
+AutoMatrix exposes the four Fill color channels separately on a normalized 0–1 scale. A link's **Factor** multiplies the mapped distance from Target min. A factor of 1 keeps the full range, and 0 holds Target min.

@@ -223,6 +223,13 @@ public static class ProjectFile
                 layer.Visualizer?.Validate();
                 Format.Dimensions(layer.Width, layer.Height);
                 layer.AudioClip?.Validate();
+                layer.AudioMix?.Validate();
+                foreach (var track in layer.AudioTrackMixes ?? [])
+                {
+                    if (track.Key is < 0 or > 4095 || track.Value is null)
+                        throw new InvalidDataException("Invalid audio track mix.");
+                    track.Value.Validate();
+                }
                 if (layer.AudioSamples is { } samples) AudioSample.Validate(samples);
                 if (!double.IsFinite(layer.AudioTime) || layer.AudioTime < 0)
                     throw new InvalidDataException("Invalid audio time.");

@@ -389,6 +389,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "selection.wand" => "Magic Wand",
         "audio.visualizer" => "Configure Audio Visualizer",
         "audio.samples" => "Edit Timeline Audio Samples",
+        "audio.mix" => "Edit Audio Mix",
         "audio.clip" => "Edit Audio Clip",
         "audio.time" => "Set Audio Time",
         "timeline.insertKey" => "Insert Timeline Keyframe",
@@ -904,6 +905,22 @@ public sealed class CommandEngine(IRasterBackend backend)
                         ? next with { Width = doc.Width, Height = doc.Height, Transform = new(), Placement = new() }
                         : next;
                 });
+            case "audio.mix":
+            {
+                var editMix = command.Read<AudioMixEdit>();
+                if (editMix.Mix is null || editMix.Track is < 0 or > 4095)
+                    throw new InvalidDataException("Choose valid audio mix settings.");
+                editMix.Mix.Validate();
+                return Edit(layer =>
+                {
+                    if (layer.Kind != LayerKind.Audio) throw new InvalidDataException("Select an audio layer.");
+                    if (editMix.Track is not { } track)
+                        return layer with { AudioMix = editMix.Mix with { Mute = false, Solo = false } };
+                    var mixes = new Dictionary<int, AudioMix>(layer.AudioTrackMixes ?? []);
+                    mixes[track] = editMix.Mix;
+                    return layer with { AudioTrackMixes = mixes };
+                });
+            }
             case "audio.samples":
                 var samples = command.Read<AudioSample[]>();
                 AudioSample.Validate(samples);

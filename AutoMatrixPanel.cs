@@ -102,6 +102,10 @@ public partial class MainWindow
         var inputMax = Number(input, "Source max", original?.SourceMax ?? 1);
         var outputMin = Number(output, "Target min", original?.TargetMin ?? 0);
         var outputMax = Number(output, "Target max", original?.TargetMax ?? 1);
+        var factorRow = new WrapPanel();
+        panel.Children.Add(factorRow);
+        var factor = Number(factorRow, "Factor", original?.Factor ?? 1);
+        factor.ToolTip = "Multiplier on the mapped change from Target min. 1 is full strength, 0 holds Target min.";
         var enabled = new CheckBox { Content = "Enabled", IsChecked = original?.Enabled ?? true, Margin = new Thickness(0, 8, 0, 4) };
         panel.Children.Add(enabled);
         if (original is null)
@@ -109,7 +113,7 @@ public partial class MainWindow
             void Defaults()
             {
                 if (target.SelectedItem is not AutoPropertyOption option) return;
-                bool opacity = option.Property.Path is "Opacity" or "FillOpacity";
+                bool opacity = option.Property.Path is "Opacity" or "FillOpacity" || option.Property.Path.StartsWith("Color.", StringComparison.Ordinal);
                 outputMin.Text = (opacity ? 0 : option.Value).ToString(CultureInfo.CurrentCulture);
                 outputMax.Text = (opacity ? 1 : option.Value + Math.Max(1, Math.Abs(option.Value) * .25)).ToString(CultureInfo.CurrentCulture);
             }
@@ -123,7 +127,7 @@ public partial class MainWindow
             var link = new AutoMatrixLink(original?.Id ?? Format.Id(), to.Property, from.Property,
                 double.Parse(inputMin.Text, CultureInfo.CurrentCulture), double.Parse(inputMax.Text, CultureInfo.CurrentCulture),
                 double.Parse(outputMin.Text, CultureInfo.CurrentCulture), double.Parse(outputMax.Text, CultureInfo.CurrentCulture),
-                enabled.IsChecked == true);
+                enabled.IsChecked == true, double.Parse(factor.Text, CultureInfo.CurrentCulture));
             var links = original is null ? [.. doc.AutoMatrixLinks, link] : doc.AutoMatrixLinks
                 .Select(item => item.Id == original.Id ? link : item).ToArray();
             if (Run("automatrix.set", links)) dialog.DialogResult = true;

@@ -35,7 +35,8 @@ public partial class MainWindow
         if (settings != displayedAudioSettings || tracks.Length != displayedAudioTracks.Length ||
             !tracks.Zip(displayedAudioTracks).All(pair => pair.First.Id == pair.Second.Id && pair.First.Name == pair.Second.Name &&
                 pair.First.AudioClip == pair.Second.AudioClip && ReferenceEquals(pair.First.AudioData, pair.Second.AudioData) &&
-                ReferenceEquals(pair.First.AudioSamples, pair.Second.AudioSamples)))
+                ReferenceEquals(pair.First.AudioSamples, pair.Second.AudioSamples) &&
+                ReferenceEquals(pair.First.AudioTrackMixes, pair.Second.AudioTrackMixes)))
         {
             bool restoreFocus = System.Windows.Input.Keyboard.FocusedElement is TimelineSampleRow;
             displayedAudioTracks = tracks;
@@ -78,7 +79,25 @@ public partial class MainWindow
                 VerticalAlignment = VerticalAlignment.Center
             };
             DockPanel.SetDock(label, System.Windows.Controls.Dock.Left);
-            row.Children.Add(label);
+            if (drop) row.Children.Add(label);
+            else
+            {
+                var header = new StackPanel { Width = 120 };
+                label.Width = double.NaN;
+                header.Children.Add(label);
+                var controls = new WrapPanel();
+                var mix = layer.AudioTrackMixes?.GetValueOrDefault(track) ?? new AudioMix();
+                controls.Children.Add(TrackToggle("M", "Mute", mix.Mute,
+                    () => ChangeAudioMix(layer.Id, track, current => current with { Mute = !current.Mute })));
+                controls.Children.Add(TrackToggle("S", "Solo", mix.Solo,
+                    () => ChangeAudioMix(layer.Id, track, current => current with { Solo = !current.Solo })));
+                var mixer = Button("Mix…", () => EditAudioMix(layer.Id, track), "Track volume, pan, and EQ");
+                mixer.Margin = new Thickness(1, 0, 0, 0);
+                controls.Children.Add(mixer);
+                header.Children.Add(controls);
+                DockPanel.SetDock(header, System.Windows.Controls.Dock.Left);
+                row.Children.Add(header);
+            }
             var waveform = new TimelineSampleRow(layer.Id, track, duration, layer.AudioClip!, spectrum,
                 samples.Where(item => item.Track == track).ToArray()) { Height = drop ? 22 : 40 };
             row.Children.Add(waveform);
@@ -96,24 +115,37 @@ public partial class MainWindow
     {
         StopTimelineAudio();
         var opens = new List<Task>();
-        foreach (var layer in TimelineAudioLayers(doc))
+        var tracks = AudioPlaybackTracks(doc).ToArray();
+        bool anySolo = tracks.Any(track => track.Mix.Solo && !track.Mix.Mute);
+        foreach (var (layer, schedule, mix) in tracks)
         {
-            var schedules = layer.AudioSamples is { } samples
-                ? samples.GroupBy(sample => sample.Track).Select(track => track.ToArray()).ToArray() : new AudioSample[]?[] { null };
-            foreach (var schedule in schedules)
-            {
-                var player = new AudioClipPlayer(layer.AudioClip!, error => Say($"Audio playback: {error}"), schedule);
-                timelinePlayers.Add(player);
-                opens.Add(OpenAudio(player, layer, error => Say($"Audio playback: {error}")));
-            }
+            if (mix.Mute || anySolo && !mix.Solo) continue;
+            var player = new AudioClipPlayer(layer.AudioClip!, error => Say($"Audio playback: {error}"), schedule, mix);
+            timelinePlayers.Add(player);
+            opens.Add(OpenAudio(player, layer, error => Say($"Audio playback: {error}")));
         }
         return Task.WhenAll(opens);
+    }
+
+    private static IEnumerable<(Layer Layer, AudioSample[]? Schedule, AudioMix Mix)> AudioPlaybackTracks(Document document)
+    {
+        foreach (var layer in TimelineAudioLayers(document))
+        {
+            var layerMix = layer.AudioMix ?? new();
+            if (layer.AudioSamples is not { } samples)
+            {
+                yield return (layer, null, layerMix.WithTrack(layer.AudioTrackMixes?.GetValueOrDefault(0) ?? new()));
+                continue;
+            }
+            foreach (var track in samples.GroupBy(sample => sample.Track))
+                yield return (layer, track.ToArray(), layerMix.WithTrack(layer.AudioTrackMixes?.GetValueOrDefault(track.Key) ?? new()));
+        }
     }
 
     private static async Task OpenAudio(AudioClipPlayer player, Layer layer, Action<string> report)
     {
         try { await player.Open(layer.AudioData!, layer.AudioFormat); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
         { report(error.Message); }
     }
 

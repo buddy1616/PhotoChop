@@ -44,7 +44,7 @@ public partial class MainWindow
         save.Watch(add, position);
 
         var controls = new WrapPanel();
-        var preview = new AudioAudition(layer, error => status.Text = error);
+        var preview = new AudioAudition(layer, error => status.Text = error, mix: () => CurrentAudioMix(layer.Id, null));
         controls.Children.Add(Button("Play Sample", () =>
         {
             var current = Current();
@@ -53,6 +53,11 @@ public partial class MainWindow
             preview.Play(stop is { } last && source >= last ? current.TrimStart : source, stop);
         }));
         controls.Children.Add(Button("Stop", preview.Stop));
+        controls.Children.Add(Button("Audio Mix…", () =>
+        {
+            preview.Stop();
+            EditAudioMix(layer.Id, owner: dialog);
+        }));
         controls.Children.Add(Button("Chop…", () =>
         {
             if (analysis() is not { } spectrum) { status.Text = "Audio analysis must finish before trimming."; return; }
@@ -139,7 +144,7 @@ public partial class MainWindow
         wave.MouseLeftButtonUp += (_, _) => { marker = null; wave.ReleaseMouseCapture(); };
         wave.LostMouseCapture += (_, _) => marker = null;
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        var audition = new AudioAudition(layer, error => status.Text = error, wave.SetPlayhead);
+        var audition = new AudioAudition(layer, error => status.Text = error, wave.SetPlayhead, () => CurrentAudioMix(layer.Id, null));
         var session = active;
         var save = new PropertyAutoSave(dialog, status, () =>
         {
@@ -180,9 +185,12 @@ public partial class MainWindow
         private double start;
         private double? end;
 
-        public AudioAudition(Layer layer, Action<string> report, Action<double>? cursor = null)
+        private readonly Func<AudioMix>? mix;
+
+        public AudioAudition(Layer layer, Action<string> report, Action<double>? cursor = null, Func<AudioMix>? mix = null)
         {
             Layer = layer;
+            this.mix = mix;
             Report = report;
             timer.Tick += (_, _) =>
             {
@@ -202,7 +210,7 @@ public partial class MainWindow
             if (stop is { } last && source >= last) return;
             start = source;
             end = stop;
-            var opened = new AudioClipPlayer(new(TrimStart: source, TrimEnd: stop), Report);
+            var opened = new AudioClipPlayer(new(TrimStart: source, TrimEnd: stop), Report, mix: mix?.Invoke());
             player = opened;
             opened.Ready += () =>
             {

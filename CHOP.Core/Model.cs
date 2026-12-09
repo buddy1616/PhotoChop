@@ -97,6 +97,8 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
     [JsonIgnore] public bool IsGeneratedArtwork => Kind is LayerKind.Audio or LayerKind.QrCode;
     public AudioVisualizer? Visualizer { get; init; }
     public AudioSample[]? AudioSamples { get; init; }
+    public AudioMix? AudioMix { get; init; }
+    public Dictionary<int, AudioMix>? AudioTrackMixes { get; init; }
     public AudioClip? AudioClip { get; init; }
     public double AudioTime { get; init; }
     public QrCodeSettings? QrCode { get; init; }

@@ -6,10 +6,11 @@ namespace Chop.Core;
 public sealed record AutoProperty(string LayerId, string Path, string? EffectId = null);
 public sealed record AutoPropertyOption(AutoProperty Property, string Label, double Value);
 public sealed record AutoMatrixLink(string Id, AutoProperty Target, AutoProperty Source,
-    double SourceMin = 0, double SourceMax = 1, double TargetMin = 0, double TargetMax = 1, bool Enabled = true);
+    double SourceMin = 0, double SourceMax = 1, double TargetMin = 0, double TargetMax = 1, bool Enabled = true, double Factor = 1);
 
 public static class AutoMatrix
 {
+    private static readonly (string Channel, int Shift)[] fillChannels = [("Red", 16), ("Green", 8), ("Blue", 0), ("Alpha", 24)];
     private static readonly HashSet<string> audioSignals = ["Bass", "Mids", "Treble", "Volume"];
     private static readonly Dictionary<Type, string[]> fields = new()
     {
@@ -41,6 +42,12 @@ public static class AutoMatrix
                 if (item is double or int) yield return new(new(layer.Id, path, effect), title, Convert.ToDouble(item));
                 else foreach (var child in List(item, effect, path + ".", title + " · ")) yield return child;
             }
+        }
+        if (layer.Kind == LayerKind.Fill)
+        {
+            uint color = Format.Color(layer.Color);
+            foreach (var (channel, shift) in fillChannels)
+                yield return new(new(layer.Id, "Color." + channel), "Fill · " + channel, ((color >> shift) & 255) / 255d);
         }
         foreach (var option in List(layer, null, "", "")) yield return option;
         foreach (var option in List(layer.Transform, null, "Transform.", "Transform · ")) yield return option;
@@ -93,7 +100,7 @@ public static class AutoMatrix
     {
         if (links.Length > 256 || links.Any(link => link is null || !Format.ValidId(link.Id) || !Valid(link.Source) || !Valid(link.Target) ||
             !double.IsFinite(link.SourceMin) || !double.IsFinite(link.SourceMax) || link.SourceMin >= link.SourceMax ||
-            !double.IsFinite(link.TargetMin) || !double.IsFinite(link.TargetMax) ||
+            !double.IsFinite(link.TargetMin) || !double.IsFinite(link.TargetMax) || !double.IsFinite(link.Factor) || Math.Abs(link.Factor) > 1000 ||
             Math.Abs(link.TargetMin) > 1_000_000 || Math.Abs(link.TargetMax) > 1_000_000))
             throw new InvalidDataException("Choose valid endpoints and a finite input and output range.");
         if (links.Select(link => link.Id).Distinct().Count() != links.Length ||
@@ -133,7 +140,7 @@ public static class AutoMatrix
             else reading = Access(source, link.Source, null).Value;
             if (reading is not { } value || !double.IsFinite(value)) return;
             double amount = Math.Clamp((value - link.SourceMin) / (link.SourceMax - link.SourceMin), 0, 1);
-            double next = link.TargetMin + (link.TargetMax - link.TargetMin) * amount;
+            double next = link.TargetMin + (link.TargetMax - link.TargetMin) * amount * link.Factor;
             if (Access(layer, target, next).Layer is { } update && update != layer)
                 changed[layer.Id] = layers[layer.Id] = update;
         }
@@ -152,6 +159,21 @@ public static class AutoMatrix
 
     private static (double? Value, Layer? Layer) Access(Layer layer, AutoProperty reference, double? replacement)
     {
+        if (layer.Kind == LayerKind.Fill && reference.EffectId is null && reference.Path.StartsWith("Color.", StringComparison.Ordinal))
+        {
+            foreach (var (channel, shift) in fillChannels)
+            {
+                if (reference.Path != "Color." + channel) continue;
+                uint packed = Format.Color(layer.Color);
+                double value = ((packed >> shift) & 255) / 255d;
+                if (replacement is not { } target) return (value, layer);
+                uint component = (uint)Math.Round(Math.Clamp(target, 0, 1) * 255);
+                uint color = (packed & ~(255u << shift)) | (component << shift);
+                return (value, color == packed ? layer : layer with { Color = $"#{color:X8}" });
+            }
+            return default;
+        }
+
         var path = reference.Path.Split('.');
         double? original = null;
         object Change(object parent, int index)
