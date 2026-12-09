@@ -39,6 +39,23 @@ public sealed class RepeatedRowEffectsTests
             Assert.True(reference.Rgba.AsSpan(y * stride, stride).SequenceEqual(compact.Rgba.AsSpan(y * stride, stride)));
     }
 
+    [Fact]
+    public void ReturningToAColorReusesItsExactFillVariant()
+    {
+        var renderer = new SkiaRenderer { Diagnostics = new() };
+        var fill = new Layer("fill", "Fill", LayerKind.Fill)
+        {
+            Width = 512, Height = 512, Color = "#B5000000",
+            Effects = [new("noise", EffectKind.Noise, A: .09, Size: 7), new("blur", EffectKind.MotionBlur, A: 35.949)]
+        };
+        var document = new Document("test", 512, 512) { Layers = [fill] };
+        var first = renderer.Composite(document);
+        var alternate = renderer.Composite(document with { Layers = [fill with { Color = "#92000000" }] });
+        Assert.False(first.Rgba.SequenceEqual(alternate.Rgba));
+        Assert.Equal(first.Rgba, renderer.Composite(document).Rgba);
+        Assert.Contains(renderer.Diagnostics.Snapshot().Metrics, metric => metric.Name == "Animated fill compact cache hit");
+    }
+
     [Theory]
     [InlineData(NoiseType.Monochromatic)]
     [InlineData(NoiseType.Color)]
