@@ -47,6 +47,9 @@ public sealed record TransformClipboard(Transform? Transform = null, Placement? 
 }
 
 public sealed record LassoArgs(PointD[] Points, SelectionMode Mode);
+public sealed record MaskImageArgs(byte[] Png, int X, int Y);
+public enum RasterMaskShape { Rectangle, Ellipse, Polygon, Line }
+public sealed record MaskShapeArgs(RasterMaskShape Kind, Area Bounds, string Color, double Radius = 0, PointD[]? Points = null);
 public sealed record BucketArgs(PointD Point, string Color, int Tolerance = 0);
 
 /// <summary>A homogeneous 2D transform shared by selection editing and compositing.</summary>

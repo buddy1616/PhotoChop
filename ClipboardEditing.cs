@@ -69,11 +69,21 @@ public partial class MainWindow
             System.Runtime.InteropServices.COMException or ArgumentException) { return null; }
     }
 
-    private void PastePixels()
+    private Layer? ActiveRasterMask() => ActiveLayer() is { Mask: not null } layer &&
+        (active?.MaskTarget == layer.Id || active?.MaskOnly == layer.Id) ? layer : null;
+
+    private void PastePixels(string? maskTarget = null)
     {
         Guard(() =>
         {
             var data = Clipboard.GetDataObject();
+            maskTarget ??= ActiveRasterMask()?.Id;
+            if (maskTarget is not null && data?.GetData(MaskClipboardFormat) is string json)
+            {
+                if (JsonSerializer.Deserialize<AlphaMask>(json, Format.Json) is { } mask)
+                    Run("mask.paste", mask, maskTarget);
+                return;
+            }
             var image = ClipboardBitmap(data);
             if (image is null) { Say("The clipboard has no image."); return; }
             Format.Dimensions(image.PixelWidth, image.PixelHeight);
@@ -100,6 +110,12 @@ public partial class MainWindow
                 var parts = origin.Split('|');
                 if (parts.Length == 3 && parts[0] == doc.Id && int.TryParse(parts[1], out var ox) && int.TryParse(parts[2], out var oy))
                     (x, y) = (ox, oy);
+            }
+            if (maskTarget is not null)
+            {
+                if (doc.AllLayers().Any(layer => layer.Id == maskTarget && layer.Mask is not null))
+                    Run("mask.pasteImage", new MaskImageArgs(bytes.ToArray(), x, y), maskTarget);
+                return;
             }
             string? parent = DestinationGroup();
             if (parent is not null) active.Collapsed.Remove(parent);

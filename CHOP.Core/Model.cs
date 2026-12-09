@@ -249,11 +249,13 @@ public interface IRasterBackend
     Layer MoveLayerContent(Document document, Layer layer, PointD worldDelta);
     Layer PrepareRasterEditing(Document document, Layer layer);
     Document TrimCanvasPadding(Document document);
-    PixelSelection? BucketRegion(Document document, Layer layer, BucketArgs options, bool clipToSelection = true, bool sealMatchingEdges = false);
+    PixelSelection? BucketRegion(Document document, Layer layer, BucketArgs options, bool clipToSelection = true, bool sealMatchingEdges = false, bool sampleMask = false);
     Layer? MoveSelection(Document document, Layer layer, Area selection, int dx, int dy);
     RasterEdit ClearSelection(Document document, Layer layer);
     Layer InvertPixels(Document document, Layer layer);
     AlphaMask InvertMask(Document document, Layer layer);
+    AlphaMask PaintMaskArea(Document document, Layer layer, Area bounds, Func<int, int, PixelValue> sample);
+    AlphaMask PaintMaskShape(Document document, Layer layer, MaskShapeArgs shape);
     AlphaMask PaintMask(Document document, Layer layer, StrokeArgs stroke);
     Pixels Stroke(Document document, Layer layer, StrokeArgs stroke);
     RasterEdit StrokeRaster(Document document, Layer layer, StrokeArgs stroke);

@@ -62,13 +62,15 @@ public partial class MainWindow
         }
         CancelTransform();
         CancelGesture();
-        Area source = new(0, 0, doc.Width, doc.Height);
-        if (!Guard(() => source = selection ?? (layer.Kind == LayerKind.Raster ? renderer.RasterTransformBounds(doc, layer) : null) ??
-            SkiaRenderer.BoundedTextBounds(doc, layer) ?? ((layer.IsLayoutGroup || layer.IsGeneratedArtwork) && SkiaRenderer.MoveBounds(doc, layer) is { } fast && fast.Width >= 1 && fast.Height >= 1
+        Area? source = null;
+        if (!Guard(() => source = layer.Kind == LayerKind.Text ? renderer.TextTransformBounds(doc, layer)
+            : selection ?? (layer.Kind == LayerKind.Raster ? renderer.RasterTransformBounds(doc, layer) : null) ??
+            ((layer.IsLayoutGroup || layer.IsGeneratedArtwork) && SkiaRenderer.MoveBounds(doc, layer) is { } fast && fast.Width >= 1 && fast.Height >= 1
                 ? new Area((int)Math.Floor(fast.Left), (int)Math.Floor(fast.Top), (int)Math.Ceiling(fast.Width), (int)Math.Ceiling(fast.Height))
                 : renderer.VisibleLayerBounds(doc, layer.Id)) ??
-            (layer.Kind == LayerKind.Path ? PathControlBounds(doc, layer) : null) ?? source)) return;
-        var state = interactiveTransform = new(active, layer.Id, kind, source, layer.IsLayoutGroup,
+            (layer.Kind == LayerKind.Path ? PathControlBounds(doc, layer) : null) ?? new Area(0, 0, doc.Width, doc.Height))) return;
+        if (source is not { Width: > 0, Height: > 0 } box) { Say("Add text before transforming this layer."); return; }
+        var state = interactiveTransform = new(active, layer.Id, kind, box, layer.IsLayoutGroup,
             layer.Puppet is not null || layer.PuppetPart is not null, layer.Kind == LayerKind.Text);
         if (layer.PuppetPart is { } joint && SkiaRenderer.WorldMatrix(doc.Layers, layer.Id, SkiaSharp.SKMatrix.Identity) is { } world)
         {

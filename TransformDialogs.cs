@@ -67,7 +67,7 @@ public partial class MainWindow
         dialog.Content = panel;
         dialog.Loaded += (_, _) => { horizontal.Focus(); horizontal.SelectAll(); };
         if (dialog.ShowDialog() != true || result is null) return;
-        var bounds = doc.Selection ?? renderer.VisibleLayerBounds(doc, layer.Id);
+        var bounds = layer.Kind == LayerKind.Text ? renderer.TextTransformBounds(doc, layer) : doc.Selection ?? renderer.VisibleLayerBounds(doc, layer.Id);
         if (bounds is not { } box) return;
         var matrix = Projective.Anchored(result.X, result.Y, box.X + box.Width * result.AnchorX / 2d,
             box.Y + box.Height * result.AnchorY / 2d);
@@ -86,13 +86,15 @@ public partial class MainWindow
 
     private void FillPixels()
     {
-        if (ActiveLayer()?.Kind == LayerKind.Raster && ColorPickerDialog.Show(EditorOwner, "Fill color", foreground) is { } ink)
-            RunLayer("layer.fillPixels", ink);
+        bool mask = ActiveRasterMask() is not null;
+        if ((mask || ActiveLayer()?.Kind == LayerKind.Raster) && ColorPickerDialog.Show(EditorOwner, "Fill color", foreground) is { } ink)
+            RunLayer(mask ? "mask.fill" : "layer.fillPixels", ink);
     }
 
     private void StrokeSelection()
     {
-        if (ActiveLayer()?.Kind != LayerKind.Raster || active?.Engine.Current is null) return;
+        bool mask = ActiveRasterMask() is not null;
+        if ((!mask && ActiveLayer()?.Kind != LayerKind.Raster) || active?.Engine.Current is null) return;
         var dialog = new Window { Title = "Stroke Selection", Owner = EditorOwner, Width = 320, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
         var panel = new StackPanel { Margin = new Thickness(14) };
@@ -125,7 +127,7 @@ public partial class MainWindow
         buttons.Children.Add(new Button { Content = "Cancel", IsCancel = true, Margin = new Thickness(2) });
         panel.Children.Add(buttons);
         dialog.Content = panel;
-        if (dialog.ShowDialog() == true && result is not null) RunLayer("layer.strokeSelection", result);
+        if (dialog.ShowDialog() == true && result is not null) RunLayer(mask ? "mask.strokeSelection" : "layer.strokeSelection", result);
     }
 
     private void ResizeDocument(bool canvasOnly)

@@ -624,6 +624,15 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return EnclosingPixels(matrix.MapRect(SKRect.Create(layer.RasterX, layer.RasterY, (float)text.Width, (float)text.Height)));
     }
 
+    public Area? TextTransformBounds(Document doc, Layer layer)
+    {
+        if (layer.Kind != LayerKind.Text || WorldMatrix(doc.Layers, layer.Id, SKMatrix.Identity) is not { } matrix)
+            return null;
+        var raster = ResolveRaster(layer) ?? new RasterEdit(TextRaster(layer), layer.RasterX, layer.RasterY);
+        var bounds = ContentBounds(raster.Pixels, raster.X, raster.Y, emptyIfTransparent: true);
+        return bounds.IsEmpty ? BoundedTextBounds(doc, layer) : EnclosingPixels(matrix.MapRect(bounds));
+    }
+
     public Area? VisibleLayerBounds(Document doc, string id)
     {
         var layers = IsolatedBranch(doc.Layers, id);
@@ -1227,13 +1236,14 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     public AlphaMask PaintMask(Document doc, Layer layer, StrokeArgs stroke)
     {
-        var mask = layer.Mask!;
+        var original = layer.Mask!;
+        var mask = ExpandMaskForStroke(doc, layer, stroke);
         if (stroke.Erase) stroke = stroke with { Color = "#FF000000", Erase = false };
         var (area, coverage) = StrokeCoverage(doc, layer, stroke, mask.Width, mask.Height, mask.X, mask.Y,
             eightBit: true, includeTargetEffects: false);
         var color = PixelValue.FromArgb(Format.Color(stroke.Color));
-        double opacity = stroke.Opacity * color.A;
-        if (area.Width == 0 || area.Height == 0 || opacity == 0) return mask;
+        double opacity = stroke.Opacity * (stroke.Tone == TonalStroke.None ? color.A : 1);
+        if (area.Width == 0 || area.Height == 0 || opacity == 0) return original;
         byte[]? alpha = null;
         for (int y = 0; y < area.Height; y++)
         for (int x = 0; x < area.Width; x++)
@@ -1242,15 +1252,16 @@ public sealed partial class SkiaRenderer : IRasterBackend
             if (amount == 0) continue;
             int index = (area.Y + y) * mask.Width + area.X + x;
             double previous = mask.Alpha[index] / 255d;
-            var pixel = (color with { A = amount }).Over(new(previous, previous, previous, 1));
-            byte next = (byte)((54 * Byte(pixel.R) + 183 * Byte(pixel.G) + 19 * Byte(pixel.B) + 128) / 256);
+            byte next = stroke.Tone == TonalStroke.None
+                ? MaskGray((color with { A = amount }).Over(new(previous, previous, previous, 1)))
+                : Byte(ToneChannel(previous, amount, stroke.Tone == TonalStroke.Dodge));
             if (next == mask.Alpha[index]) continue;
-            (alpha ??= (byte[])mask.Alpha.Clone())[index] = next;
+            (alpha ??= ReferenceEquals(mask, original) ? (byte[])mask.Alpha.Clone() : mask.Alpha)[index] = next;
         }
         Diagnostics?.Count("CPU mask brush region pixels", (long)area.Width * area.Height);
-        if (alpha is null) return mask;
+        if (alpha is null) return original;
         var painted = mask with { Alpha = alpha };
-        maskDirtyAreas.Add(painted, new(new(mask), area));
+        if (ReferenceEquals(mask, original)) maskDirtyAreas.Add(painted, new(new(mask), area));
         return painted;
     }
 
@@ -1366,23 +1377,24 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return ApplyShift(raster, edit) with { Shift = edit };
     }
 
-    public PixelSelection? BucketRegion(Document doc, Layer layer, BucketArgs options, bool clipToSelection = true, bool sealMatchingEdges = false)
+    public PixelSelection? BucketRegion(Document doc, Layer layer, BucketArgs options, bool clipToSelection = true, bool sealMatchingEdges = false, bool sampleMask = false)
     {
         if (!double.IsFinite(options.Point.X) || !double.IsFinite(options.Point.Y) ||
             options.Point.X < 0 || options.Point.Y < 0 || options.Point.X >= doc.Width || options.Point.Y >= doc.Height) return null;
         int x = (int)options.Point.X, y = (int)options.Point.Y, width = doc.Width, height = doc.Height;
         if (clipToSelection && doc.Selection is not null && !doc.Selected(x, y)) return null;
-        var visible = layer.Kind switch
+        var visible = sampleMask ? null : layer.Kind switch
         {
             LayerKind.Raster or LayerKind.Chop => null,
             LayerKind.Effect => Composite(doc),
             _ => CompositeRegion(IsolatedBranch(doc.Layers, layer.Id), new Area(0, 0, width, height))
         };
-        var raster = layer.Kind is LayerKind.Raster or LayerKind.Chop ? ResolveRaster(layer) : null;
-        var world = WorldMatrix(doc.Layers, layer.Id, SKMatrix.Identity) ?? SKMatrix.Identity;
+        var raster = !sampleMask && layer.Kind is LayerKind.Raster or LayerKind.Chop ? ResolveRaster(layer) : null;
+        var world = sampleMask ? RasterMaskMatrix(doc, layer) : WorldMatrix(doc.Layers, layer.Id, SKMatrix.Identity) ?? SKMatrix.Identity;
         if (!world.TryInvert(out var inverse)) throw new InvalidDataException("Layer transform cannot be inverted.");
         uint ColorAt(int px, int py)
         {
+            if (sampleMask) return 0xFF000000 | (uint)(SampleMask(layer.Mask!, inverse, px, py) * 0x010101);
             if (visible is { } rendered)
             {
                 int offset = (py * width + px) * 4;
