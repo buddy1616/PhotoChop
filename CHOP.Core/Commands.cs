@@ -379,7 +379,17 @@ public sealed class CommandEngine(IRasterBackend backend)
             { Tone: TonalStroke.Burn } => "Burn pixels", { Tone: TonalStroke.Dodge } => "Dodge pixels",
             { Erase: true } => "Erase pixels", _ => "Brush stroke"
         },
-        "mask.paintStroke" => command.Read<StrokeArgs>().Erase ? "Erase mask" : "Paint mask",
+        "mask.paintStroke" => command.Read<StrokeArgs>() switch
+        {
+            { Tone: TonalStroke.Burn } => "Burn mask", { Tone: TonalStroke.Dodge } => "Dodge mask",
+            { Erase: true } => "Erase mask", _ => "Paint mask"
+        },
+        "mask.gradient" => "Draw mask gradient",
+        "mask.bucket" or "mask.fill" => "Fill mask",
+        "mask.shape" => "Draw shape on mask",
+        "mask.strokeSelection" => "Outline mask selection",
+        "mask.clearSelection" => "Clear mask selection",
+        "mask.paste" or "mask.pasteImage" => "Paste mask",
         "layer.text" => "Edit text layer",
         "path.break" => "Break Path",
         "effect.add" => $"Add {EffectLabel(command.Read<Effect>().Kind)}",
@@ -394,7 +404,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layer.moveContent" => "Move Layer Content",
         "layers.moveContent" => "Move Layers",
         "layer.moveSelection" => "Move floating pixels",
-        "selection.wand" => "Magic Wand",
+        "selection.wand" or "mask.wand" => "Magic Wand",
         "audio.visualizer" => "Configure Audio Visualizer",
         "audio.samples" => "Edit Timeline Audio Samples",
         "audio.mix" => "Edit Audio Mix",
@@ -1068,11 +1078,15 @@ public sealed class CommandEngine(IRasterBackend backend)
                     }
                     return PixelSelection.Combine(doc, rect.Mode, hit, x, y);
                 });
+            case "mask.wand":
             case "selection.wand":
                 var wand = command.Read<WandArgs>();
                 Range(wand.Tolerance, 0, 255);
                 if (!Enum.IsDefined(wand.Mode)) throw new InvalidDataException("Invalid selection mode.");
-                var region = backend.BucketRegion(doc, Wanted(), new BucketArgs(wand.Point, "#FF000000", wand.Tolerance), false);
+                var wandLayer = Wanted();
+                bool wandMask = command.Name == "mask.wand";
+                if (wandMask) RequireMask(wandLayer);
+                var region = backend.BucketRegion(doc, wandLayer, new BucketArgs(wand.Point, "#FF000000", wand.Tolerance), false, sampleMask: wandMask);
                 return SelectCoverage(doc, (x, y) => PixelSelection.Combine(doc, wand.Mode, region?.Contains(x, y) == true, x, y));
             case "selection.lasso":
                 var lasso = command.Read<LassoArgs>();
@@ -1816,6 +1830,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return ApplySpatial(Projective.FromQuad(warp.Source, warp.Corners));
             case "layer.resetTransform":
                 return Edit(layer => layer with { Transform = new Transform() });
+            case "mask.gradient":
             case "layer.gradient":
                 var gradient = command.Read<GradientArgs>();
                 Format.Color(gradient.StartColor);
@@ -1825,6 +1840,13 @@ public sealed class CommandEngine(IRasterBackend backend)
                     Math.Abs(point.X) <= 1_000_000 && Math.Abs(point.Y) <= 1_000_000;
                 if (!Finite(gradient.Start) || !Finite(gradient.End) || gradient.Start == gradient.End)
                     throw new InvalidDataException("Drag between two points to set the gradient direction.");
+                if (command.Name == "mask.gradient")
+                {
+                    var sample = GradientRamp.Sampler(GradientRamp.Stops(gradient.StartColor, gradient.EndColor, gradient.Stops));
+                    double dx = gradient.End.X - gradient.Start.X, dy = gradient.End.Y - gradient.Start.Y;
+                    return Edit(layer => PaintMask(layer, doc, doc.Selection ?? new(0, 0, doc.Width, doc.Height), (x, y) =>
+                        sample(((x - gradient.Start.X) * dx + (y - gradient.Start.Y) * dy) / (dx * dx + dy * dy))));
+                }
                 return Edit(layer => layer.Kind == LayerKind.Raster
                     ? ApplyPatch(layer, backend.PaintGradient(doc, layer, doc.Selection ?? new(0, 0, doc.Width, doc.Height), gradient))
                     : throw new InvalidDataException("Select a raster layer to apply a gradient."));
@@ -1840,18 +1862,50 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var deformation = backend.KneadPixels(working, editable, args);
                 return deformation is null ? doc : doc.ReplaceLayer(layer.Id, ApplyPatch(editable, deformation));
             }
+            case "mask.bucket":
             case "layer.bucket":
                 var bucket = command.Read<BucketArgs>();
                 Range(bucket.Tolerance, 0, 255);
                 uint bucketColor = Format.Color(bucket.Color);
                 return Edit(layer =>
                 {
+                    if (command.Name == "mask.bucket")
+                    {
+                        RequireMask(layer);
+                        if (backend.BucketRegion(doc, layer, bucket, sampleMask: true) is not { } maskRegion) return layer;
+                        var ink = PixelValue.FromArgb(bucketColor);
+                        return PaintMask(layer, doc, maskRegion.Bounds, (x, y) => maskRegion.Contains(x, y) ? ink : default);
+                    }
                     if (layer.Kind != LayerKind.Raster) throw new InvalidDataException("Select a raster layer for the paint bucket.");
                     var editable = backend.PrepareRasterEditing(doc, layer);
                     var working = With(Update(layers, layer.Id, _ => editable));
                     if (backend.BucketRegion(working, editable, bucket, sealMatchingEdges: true) is not { } region) return layer;
                     return ApplyInk(working, editable, region.Bounds, region.Contains, bucketColor);
                 });
+            case "mask.clearSelection":
+                return doc.Selection is { } clearMaskArea
+                    ? Edit(layer => PaintMask(layer, doc, clearMaskArea, (_, _) => new(0, 0, 0, 1))) : doc;
+            case "mask.fill":
+                var maskInk = PixelValue.FromArgb(Format.Color(command.Read<string>()));
+                return Edit(layer => PaintMask(layer, doc, doc.Selection ?? new(0, 0, doc.Width, doc.Height), (_, _) => maskInk));
+            case "mask.shape":
+                var maskShape = command.Read<MaskShapeArgs>();
+                Format.Color(maskShape.Color);
+                Range(maskShape.Radius, 0, Format.MaxDimension);
+                if (!Enum.IsDefined(maskShape.Kind) ||
+                    maskShape.Kind is RasterMaskShape.Line or RasterMaskShape.Polygon &&
+                    (maskShape.Points is not { Length: >= 2 and <= 2048 } || maskShape.Points.Any(point => !Finite(point))))
+                    throw new InvalidDataException("Invalid mask shape.");
+                return Edit(layer =>
+                {
+                    RequireMask(layer);
+                    return SetPaintedMask(layer, backend.PaintMaskShape(doc, layer, maskShape));
+                });
+            case "mask.pasteImage":
+                var stamp = command.Read<MaskImageArgs>();
+                var image = backend.DecodePng(stamp.Png);
+                return Edit(layer => PaintMask(layer, doc, new(stamp.X, stamp.Y, image.Width, image.Height),
+                    (x, y) => PixelBuffer.Get(image, (y - stamp.Y) * image.Width + x - stamp.X)));
             case "layer.fillPixels":
                 var fillInk = Format.Color(command.Read<string>());
                 var fillBounds = new Area(0, 0, doc.Width, doc.Height);
@@ -1861,18 +1915,31 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return Edit(layer => doc.Selection is not null && layer.Kind == LayerKind.Raster
                     ? backend.CrushSelection(doc, layer, block)
                     : throw new InvalidDataException("Select pixels on a raster layer."));
+            case "mask.strokeSelection":
             case "layer.strokeSelection":
                 var outline = command.Read<OutlineArgs>();
                 uint strokeInk = Format.Color(outline.Color);
                 int thickness = (int)Range(outline.Thickness, 1, 16384);
                 if (!Enum.IsDefined(outline.Alignment)) throw new InvalidDataException("Invalid stroke alignment.");
+                bool strokeMask = command.Name == "mask.strokeSelection";
                 if (doc.Selection is null)
+                {
+                    if (strokeMask) throw new InvalidDataException("Select an area to outline on the mask.");
                     return Edit(layer => layer.Kind == LayerKind.Raster ? backend.BakeStroke(layer, outline)
                         : throw new InvalidDataException("Select a raster layer to stroke pixels."));
+                }
                 int outside = outline.Alignment switch { StrokeAlignment.Outside => thickness, StrokeAlignment.Center => thickness / 2, _ => 0 };
                 int inside = thickness - outside;
                 var outer = ResizeSelection(doc, outside);
                 var inner = ResizeSelection(doc, -inside);
+                if (strokeMask)
+                {
+                    var maskStrokeInk = PixelValue.FromArgb(strokeInk);
+                    return outer.Selection is { } maskOutlineBounds
+                        ? Edit(layer => PaintMask(layer, doc with { Selection = null, SelectionMask = null }, maskOutlineBounds,
+                            (x, y) => outer.Selected(x, y) && !inner.Selected(x, y) ? maskStrokeInk : default))
+                        : doc;
+                }
                 return outer.Selection is { } outlineBounds
                     ? Edit(layer => ApplyInk(doc with { SelectionMask = null }, layer, outlineBounds, (x, y) => outer.Selected(x, y) && !inner.Selected(x, y), strokeInk))
                     : doc;
@@ -2024,8 +2091,8 @@ public sealed class CommandEngine(IRasterBackend backend)
             case "mask.maskerStroke":
             case "layer.paintStroke":
                 var stroke = command.Read<StrokeArgs>();
-                if (!Enum.IsDefined(stroke.Tone) || stroke.Tone != TonalStroke.None && (stroke.Erase || command.Name != "layer.paintStroke"))
-                    throw new InvalidDataException("Tonal strokes require an unlocked raster layer.");
+                if (!Enum.IsDefined(stroke.Tone) || stroke.Tone != TonalStroke.None && (stroke.Erase || command.Name == "mask.maskerStroke"))
+                    throw new InvalidDataException("Choose a valid burn or dodge stroke.");
                 Range(stroke.Size, 1, 2048);
                 Range(stroke.Hardness, 0, 1);
                 Range(stroke.Opacity, 0, 1);
@@ -2300,6 +2367,20 @@ public sealed class CommandEngine(IRasterBackend backend)
             while (edge < crossings.Count && x + .5 >= crossings[edge]) { inside = !inside; edge++; }
             return PixelSelection.Combine(doc, args.Mode, inside, x, y);
         });
+    }
+
+    private static void RequireMask(Layer layer)
+    {
+        if (layer.Mask is null) throw new InvalidDataException("Add a raster mask before editing it.");
+    }
+
+    private static Layer SetPaintedMask(Layer layer, AlphaMask mask) =>
+        ReferenceEquals(mask, layer.Mask) ? layer : layer with { Mask = mask };
+
+    private Layer PaintMask(Layer layer, Document doc, Area bounds, Func<int, int, PixelValue> sample)
+    {
+        RequireMask(layer);
+        return SetPaintedMask(layer, backend.PaintMaskArea(doc, layer, bounds, sample));
     }
 
     private Layer ApplyInk(Document doc, Layer layer, Area bounds, Func<int, int, bool> contains, uint color)

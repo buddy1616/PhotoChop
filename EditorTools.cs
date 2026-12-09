@@ -180,7 +180,7 @@ public partial class MainWindow
                 case "Rotate": BeginTransform(SpatialKind.Rotate); return;
                 case "Scale": BeginTransform(SpatialKind.Scale); return;
                 case "Magic Wand":
-                    RunLayer("selection.wand", new WandArgs(new PointD(point.X, point.Y), wandTolerance, ModifierSelectionMode()));
+                    RunLayer(ActiveRasterMask() is null ? "selection.wand" : "mask.wand", new WandArgs(new PointD(point.X, point.Y), wandTolerance, ModifierSelectionMode()));
                     return;
                 case "Lasso" when polygonalLasso:
                     if (e.ClickCount >= 2) { FinishPolygon(); return; }
@@ -191,12 +191,13 @@ public partial class MainWindow
                     e.Handled = true;
                     return;
                 case "Bucket" when gradientFill:
-                    if (ActiveLayer() is not { Kind: LayerKind.Raster } targetRaster || !Editable(doc, targetRaster.Id))
-                    { Say("Select an unlocked raster layer to apply a gradient."); return; }
+                    if (ActiveLayer() is not { } gradientLayer || !Editable(doc, gradientLayer.Id) ||
+                        (gradientLayer.Kind != LayerKind.Raster && ActiveRasterMask() is null))
+                    { Say("Select an unlocked raster layer or raster mask to apply a gradient."); return; }
                     canvas.GradientGuide = GradientAt(point);
                     break;
                 case "Bucket":
-                    RunLayer("layer.bucket", new BucketArgs(new PointD(point.X, point.Y), foreground, bucketTolerance));
+                    RunLayer(ActiveRasterMask() is null ? "layer.bucket" : "mask.bucket", new BucketArgs(new PointD(point.X, point.Y), foreground, bucketTolerance));
                     return;
                 case "Lasso":
                     selectionMode = Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ? Chop.Core.SelectionMode.Subtract :
@@ -235,21 +236,19 @@ public partial class MainWindow
                 case "Masker":
                 case "Eraser":
                     if (ActiveLayer() is not { Locked: false } raster || !Editable(doc, raster.Id) ||
-                        (tool != "Masker" && raster.Kind != LayerKind.Raster && !(active.MaskTarget == raster.Id && raster.Mask is not null)))
+                        (tool != "Masker" && raster.Kind != LayerKind.Raster && ActiveRasterMask() is null))
                     { Say("Select an unlocked raster layer to paint."); return; }
-                    if (StrokeTone(tool) != TonalStroke.None && (raster.Kind != LayerKind.Raster || active.MaskTarget == raster.Id))
-                    { Say("Select raster pixels to burn or dodge."); return; }
                     var hit = new PointD(point.X, point.Y);
-                    bool paintsMask = tool == "Masker" || active.MaskTarget == raster.Id;
+                    bool paintsMask = tool == "Masker" || ActiveRasterMask() is not null;
                     straightPaintStroke = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) &&
                         active.LastPaintStroke is { } anchor && anchor.LayerId == raster.Id && anchor.Mask == paintsMask;
                     if (straightPaintStroke && active.LastPaintStroke is { } previous && previous.End != hit)
                         stroke.Add(previous.End);
                     stroke.Add(hit);
-                    if (tool is "Brush" or "Burn" or "Dodge")
+                    if (tool is "Brush" or "Burn" or "Dodge" || tool == "Eraser" && paintsMask)
                     {
                         paintGesture = new object();
-                        if (tool == "Brush")
+                        if (tool == "Brush" && !paintsMask)
                         {
                             brushDrag = new(canvas, doc, new StrokeArgs([], brushSize, hardness, brushOpacity, foreground, false, Pencil: pencilMode));
                             canvas.ActiveBrush = brushDrag;
@@ -509,7 +508,7 @@ public partial class MainWindow
         var originalSelection = selectionOrigin;
         var mode = selectionMode;
         var moveSelection = new PointD(Math.Round(motion.X), Math.Round(motion.Y));
-        bool mask = active.MaskTarget is { } maskId && ActiveLayer() is { Mask: not null } layer && layer.Id == maskId;
+        bool mask = ActiveRasterMask() is not null;
         bool textMoved = completed == "Move" && canvas.MovingText is not null && moved != original && moved is not null;
         if (completed == "Move selection" && moveSelection != default && active.Engine.Current is { } floatDoc &&
             PositionFloatingGesture(active, floatDoc, moveSelection))
@@ -538,7 +537,7 @@ public partial class MainWindow
                 }
                 break;
             case "Gradient":
-                if (gradient is not null && motion.LengthSquared > .01) RunLayer("layer.gradient", gradient);
+                if (gradient is not null && motion.LengthSquared > .01) RunLayer(mask ? "mask.gradient" : "layer.gradient", gradient);
                 break;
             case "Lasso":
                 if (lasso.Length >= 3) Run("selection.lasso", new LassoArgs(lasso, mode));
@@ -608,7 +607,20 @@ public partial class MainWindow
             case "Shape":
                 if (shapeKind == ShapeToolKind.Line ? (end - gestureStart).Length >= 1 : bounds.Width >= 1 && bounds.Height >= 1)
                 {
-                    if (shapeKind is ShapeToolKind.Rectangle or ShapeToolKind.RoundedRectangle or ShapeToolKind.Ellipse)
+                    if (mask)
+                    {
+                        var kind = shapeKind switch
+                        {
+                            ShapeToolKind.Ellipse => RasterMaskShape.Ellipse,
+                            ShapeToolKind.Line => RasterMaskShape.Line,
+                            ShapeToolKind.Triangle or ShapeToolKind.Polygon => RasterMaskShape.Polygon,
+                            _ => RasterMaskShape.Rectangle
+                        };
+                        var shapePoints = kind is RasterMaskShape.Line or RasterMaskShape.Polygon ? ShapePoints(bounds, end) : null;
+                        RunLayer("mask.shape", new MaskShapeArgs(kind, area, foreground,
+                            shapeKind == ShapeToolKind.RoundedRectangle ? shapeCornerRadius : 0, shapePoints));
+                    }
+                    else if (shapeKind is ShapeToolKind.Rectangle or ShapeToolKind.RoundedRectangle or ShapeToolKind.Ellipse)
                         CreateLayer(shapeKind == ShapeToolKind.Ellipse ? LayerKind.Ellipse : LayerKind.Rectangle,
                             new(x, y), area.Width, area.Height,
                             cornerRadius: shapeKind == ShapeToolKind.RoundedRectangle ? shapeCornerRadius : 0);
@@ -739,7 +751,7 @@ public partial class MainWindow
         }
 
         var tone = StrokeTone(tool);
-        if (tone != TonalStroke.None && active is { ChannelView: null or "composite", MaskOnly: null, VectorMaskOnly: false } session &&
+        if (tone != TonalStroke.None && ActiveRasterMask() is null && active is { ChannelView: null or "composite", MaskOnly: null, VectorMaskOnly: false } session &&
             session.Engine.Current is { } document &&
             (session.CommittedTonalFrame ?? (session.Rendered is { } rendered && SkiaRenderer.SameComposite(document, rendered)
                 ? session.Frame : null)) is { } frame &&
@@ -753,8 +765,8 @@ public partial class MainWindow
             session.View.InvalidateVisual();
             return;
         }
-        paintPreview = Command.Of(active?.MaskTarget == id ? "mask.paintStroke" : "layer.paintStroke",
-            new StrokeArgs(stroke.ToArray(), brushSize, hardness, StrokeOpacity(tool), foreground, Erase: false, Pencil: tool == "Brush" && pencilMode, Tone: StrokeTone(tool)), id);
+        paintPreview = Command.Of(ActiveRasterMask()?.Id == id ? "mask.paintStroke" : "layer.paintStroke",
+            new StrokeArgs(stroke.ToArray(), brushSize, hardness, StrokeOpacity(tool), foreground, Erase: tool == "Eraser", Pencil: tool == "Brush" && pencilMode, Tone: StrokeTone(tool)), id);
         UpdateCanvas();
     }
 
@@ -818,6 +830,13 @@ public partial class MainWindow
         if (active is not { } session || session.Engine.Current is not { } doc || session.Rendered != doc) return;
         int x = (int)Math.Floor(point.X), y = (int)Math.Floor(point.Y);
         if (x < 0 || x >= doc.Width || y < 0 || y >= doc.Height) return;
+        if (ActiveRasterMask() is { } mask)
+        {
+            byte gray = renderer.SampleMask(doc, mask, x, y);
+            foreground = $"#FF{gray:X2}{gray:X2}{gray:X2}";
+            RefreshTools();
+            return;
+        }
         var sampled = session.SharedFrameDocument is { } shared ? gpu?.ReadViewportPixel(shared, session.GpuResources, x, y) : null;
         var bytes = (sampled ?? session.Composite ?? renderer.Composite(doc)).Rgba;
         int i = sampled is null ? (y * doc.Width + x) * 4 : 0;
@@ -1353,7 +1372,7 @@ public partial class MainWindow
         bool shift = modifiers.HasFlag(ModifierKeys.Shift);
         Action? action = control ? e.Key switch
         {
-            Key.C when !shift => CopyPixels, Key.V when !shift => PastePixels,
+            Key.C when !shift => CopyPixels, Key.V when !shift => () => PastePixels(),
             Key.N => NewDocument, Key.O => OpenDocument, Key.S => () => Save(active, shift),
             Key.E when shift => ExportPng, Key.E => MergeDown, Key.W => () => CloseSession(active),
             Key.Z => () => Run("history.undo", 0), Key.Y => () => Run("history.redo", 0),
@@ -1372,7 +1391,7 @@ public partial class MainWindow
         if (action is null && modifiers == ModifierKeys.None)
         {
             if (e.Key == Key.X) action = SwapColors;
-            if (e.Key == Key.Delete) action = () => RunLayer("layer.clearSelection", 0);
+            if (e.Key == Key.Delete) action = () => RunLayer(ActiveRasterMask() is null ? "layer.clearSelection" : "mask.clearSelection", 0);
         }
         if (action is null) return;
         action();

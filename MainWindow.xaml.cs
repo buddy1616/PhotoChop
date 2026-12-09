@@ -485,7 +485,7 @@ public partial class MainWindow : Window
         Item(edit, "Undo", () => Run("history.undo", 0), "Ctrl+Z");
         Item(edit, "Redo", () => Run("history.redo", 0), "Ctrl+Y");
         Item(edit, "Copy Pixels", CopyPixels, "Ctrl+C");
-        Item(edit, "Paste Pixels", PastePixels, "Ctrl+V");
+        Item(edit, "Paste Pixels", () => PastePixels(), "Ctrl+V");
         Item(edit, "Configure tools…", ConfigureTools);
         var transformItem = new MenuItem { Header = "Transform" };
         edit.Items.Add(transformItem);
@@ -506,8 +506,9 @@ public partial class MainWindow : Window
         {
             var selected = ActiveLayer();
             transformItem.IsEnabled = selected is not null && selected.Kind is not (LayerKind.Effect or LayerKind.Fill);
-            fill.IsEnabled = selected?.Kind == LayerKind.Raster;
-            stroke.IsEnabled = fill.IsEnabled;
+            bool rasterMask = ActiveRasterMask() is not null;
+            fill.IsEnabled = selected?.Kind == LayerKind.Raster || rasterMask;
+            stroke.IsEnabled = fill.IsEnabled && (!rasterMask || active?.Engine.Current?.Selection is not null);
             contentFill.IsEnabled = selected is not null && active?.Engine.Current?.Selection is not null;
             textItem.IsEnabled = selected?.Kind == LayerKind.Text;
             shapeItem.IsEnabled = selected?.Kind is LayerKind.Rectangle or LayerKind.Ellipse;

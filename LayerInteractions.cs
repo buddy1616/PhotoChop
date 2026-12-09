@@ -34,11 +34,9 @@ public partial class MainWindow
             });
             Item(menu, "Copy Mask", () => Guard(() => Clipboard.SetData(MaskClipboardFormat, JsonSerializer.Serialize(mask, Format.Json))));
         }
-        Item(menu, "Paste Mask", () => Guard(() =>
-        {
-            if (Clipboard.GetData(MaskClipboardFormat) is not string json) return;
-            if (JsonSerializer.Deserialize<AlphaMask>(json, Format.Json) is { } copied) Run("mask.paste", copied, layer.Id);
-        })).IsEnabled = Clipboard.ContainsData(MaskClipboardFormat);
+        Item(menu, "Paste Mask", () => PastePixels(layer.Id)).IsEnabled = Clipboard.ContainsData(MaskClipboardFormat) ||
+            layer.Mask is not null && (Clipboard.ContainsImage() || Clipboard.ContainsData("PNG") ||
+                Clipboard.ContainsData("image/png") || Clipboard.ContainsData(DataFormats.Tiff));
     }
 
     private void BuildLayerMenu()
