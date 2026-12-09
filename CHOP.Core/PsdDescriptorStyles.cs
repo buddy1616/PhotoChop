@@ -45,12 +45,15 @@ internal static class PsdDescriptorStyles
                     if (color is null && !gradient && type is not (EffectKind.BevelEmboss or EffectKind.PatternOverlay))
                     { partial = true; continue; }
                     GradientStop[]? stops = null;
+                    var gradientShape = GradientOverlayShape.Linear;
                     if (gradient)
                     {
                         stops = ReadGradient(style.Get("Grad") as Descriptor, colorTransform);
                         if (stops is null) { partial = true; continue; }
                         if (style.Flag("Rvrs")) stops = stops.Reverse().Select(stop => stop with { Position = 1 - stop.Position }).ToArray();
-                        partial |= style.Enum("Type") is { } geometry && geometry != "Lnr " ||
+                        var geometry = style.Enum("Type");
+                        if (geometry == "Rdl " && type == EffectKind.GradientOverlay) gradientShape = GradientOverlayShape.Radial;
+                        partial |= geometry is not (null or "Lnr ") && gradientShape != GradientOverlayShape.Radial ||
                             style.Number("Scl ", 100) != 100 || style.Get("Ofst") is Descriptor offset &&
                             (offset.Number("Hrzn", 0) != 0 || offset.Number("Vrtc", 0) != 0);
                     }
@@ -114,7 +117,7 @@ internal static class PsdDescriptorStyles
                         Spread: Math.Clamp(style.Number("Ckmt", 0), 0, 100),
                         Opacity: Math.Clamp(style.Number("Opct", 100) / 100, 0, 1), Stops: stops, Texture: texture, Lighting: lighting, UseGlobalLight: useGlobal && Effect.UsesLight(type.Value), Contour: contour, CmykInk: type == EffectKind.ColorOverlay ? ReadCmyk(colorDescriptor) : null,
                         PhotoshopStyle: true, GlowRange: Math.Clamp(style.Number("Inpr", 50), 1, 100),
-                        PreciseGlow: style.Enum("GlwT") == "PrBL"));
+                        PreciseGlow: style.Enum("GlwT") == "PrBL", GradientShape: gradientShape));
                 }
             }
         }

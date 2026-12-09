@@ -151,8 +151,16 @@ public partial class MainWindow
             reliefDepth = depthControl.Input;
             soften = NumberField("Soften (px)", effect.Lighting?.Soften ?? 0, 0, 16);
         }
+        var gradientShape = new ComboBox { ItemsSource = Enum.GetValues<GradientOverlayShape>(), SelectedItem = effect.GradientShape };
+        if (gradient) Field("Gradient shape", gradientShape);
         var size = glow || shadow || bevel ? NumberField("Size (px)", effect.Size, bevel ? 1 : .1, 100) : null;
         var angle = !glow && !pattern ? NumberField("Angle (degrees)", effect.A, -360, 360) : null;
+        if (gradient && angle?.Parent is UIElement angleControls)
+        {
+            void UpdateAngle() => angleControls.IsEnabled = gradientShape.SelectedItem is GradientOverlayShape.Linear;
+            gradientShape.SelectionChanged += (_, _) => UpdateAngle();
+            UpdateAngle();
+        }
         shared.Checked += (_, _) =>
         {
             if (angle is not null) angle.Text = (active?.Engine.Current?.GlobalLightAngle ?? 225).ToString("0.###");
@@ -258,6 +266,7 @@ public partial class MainWindow
             };
             if (chosen is not null) chosen = chosen with { Scale = Read(scale, 100) / 100, Depth = Read(depth, 50) / 100 };
             var edited = effect with { Ink = ink, Stops = gradient ? stops : null, Texture = chosen,
+                GradientShape = (GradientOverlayShape)gradientShape.SelectedItem,
                 Mode = (Blend)blend.SelectedItem, Opacity = Read(opacity, 100) / 100,
                 Size = Read(size, effect.Size), A = Read(angle, effect.A), B = Read(distance, effect.B),
                 Spread = Read(spread, effect.Spread), GlowRange = Read(range, effect.GlowRange), PreciseGlow = glowTechnique.SelectedIndex == 1, Alignment = (StrokeAlignment)placement.SelectedItem,

@@ -20,6 +20,10 @@ public partial class MainWindow
         var amount = StyleFields.Range(effect.A * 100, 0, 100);
         controls.Children.Add(new Label { Content = "Amount (%)", Target = amount.Input });
         controls.Children.Add(amount.Row);
+        var size = new TextBox { Text = Math.Max(1, effect.Size).ToString("0", CultureInfo.CurrentCulture) };
+        NumericWheel.Enable(size, 1, 512);
+        controls.Children.Add(new Label { Content = "Noise size (px)", Target = size });
+        controls.Children.Add(size);
         var seed = new TextBox { Text = effect.B.ToString("0", CultureInfo.CurrentCulture) };
         NumericWheel.Enable(seed, 0, int.MaxValue);
         controls.Children.Add(new Label { Content = "Seed", Target = seed });
@@ -28,7 +32,7 @@ public partial class MainWindow
         controls.Children.Add(live);
         Effect? result = null;
         Effect Read() => effect with { NoiseType = (NoiseType)type.SelectedIndex, A = amount.Slider.Value / 100,
-            B = int.Parse(seed.Text, CultureInfo.CurrentCulture) };
+            B = int.Parse(seed.Text, CultureInfo.CurrentCulture), Size = int.Parse(size.Text, CultureInfo.CurrentCulture) };
         Command PreviewCommand(Effect change) => Command.Of(layer.Effects.Any(existing => existing.Id == effect.Id)
             ? "effect.update" : "effect.add", change, layer.Id);
         void Preview()
@@ -39,6 +43,7 @@ public partial class MainWindow
         }
         type.SelectionChanged += (_, _) => Preview();
         amount.Slider.ValueChanged += (_, _) => Preview();
+        size.TextChanged += (_, _) => Preview();
         seed.TextChanged += (_, _) => Preview();
         live.Click += (_, _) => Preview();
         dialog.Loaded += (_, _) => Preview();
