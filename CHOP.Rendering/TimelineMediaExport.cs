@@ -79,6 +79,7 @@ public sealed partial class SkiaRenderer
             using (var input = encoder.StandardInput.BaseStream)
             {
                 using var cache = video ? new VideoFrameCache(this) : null;
+                var bake = count > 1 ? new ExportLayerBakePlan(this, document) : null;
                 Document? previousFrame = null;
                 byte[]? rgba = null;
                 string? frameBackend = null;
@@ -91,15 +92,16 @@ public sealed partial class SkiaRenderer
                     var frame = still ? document : ApplyAutoMatrix(AnimationTimeline.AtFrame(document, index));
                     if (rgba is null || previousFrame is null || !SameComposite(frame, previousFrame, ignoreNonVisualAudioTime: true))
                     {
+                        var renderedFrame = bake?.Apply(frame) ?? frame;
                         if (video && renderVideoFrame is not null)
                         {
-                            var rendered = renderVideoFrame(frame);
+                            var rendered = renderVideoFrame(renderedFrame);
                             frameBackend = rendered.Backend;
                             rgba = rendered.Pixels is { } pixels
                                 ? rendered.Premultiplied ? pixels.Rgba : FlattenVideoAlpha(pixels.Rgba, copy: true)
-                                : CompositeMp4Frame(frame, cache!);
+                                : CompositeMp4Frame(renderedFrame, cache!);
                         }
-                        else rgba = video ? CompositeMp4Frame(frame, cache!) : Composite(frame).Rgba;
+                        else rgba = video ? CompositeMp4Frame(renderedFrame, cache!) : Composite(renderedFrame).Rgba;
                         previousFrame = frame;
                     }
                     cancellation.ThrowIfCancellationRequested();

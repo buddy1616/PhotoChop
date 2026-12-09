@@ -23,14 +23,17 @@ public sealed class Mp4ExportProgressTests
 
         var engine = new CommandEngine(new SkiaRenderer());
         engine.Execute(Command.Of("document.create", new NewArgs("test", 16, 16)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("text", "Text", LayerKind.Text)));
         engine.Execute(Command.Of("timeline.configure", new TimelineSettings(2, 2, 24)));
         var progress = new RecordedProgress();
         string path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.mp4");
         try
         {
             int renders = 0;
-            await engine.ExportMediaAsync(path, ImageExportFormat.Mp4, progress, renderVideoFrame: _ =>
+            await engine.ExportMediaAsync(path, ImageExportFormat.Mp4, progress, renderVideoFrame: frame =>
             {
+                Assert.Equal(LayerKind.Raster, Assert.Single(frame.Layers).Kind);
+                Assert.Equal(LayerKind.Text, Assert.Single(engine.Current!.Layers).Kind);
                 renders++;
                 return new(null, "CPU fallback");
             });

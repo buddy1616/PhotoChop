@@ -17,6 +17,7 @@ public sealed partial class SkiaRenderer
         AnimationTimeline.ValidateSettings(settings);
         document = ResolveFloating(document);
         int frameCount = AnimationTimeline.FrameCount(settings);
+        var bake = frameCount > 1 ? new ExportLayerBakePlan(this, document) : null;
         long start = output.Position;
         using var writer = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true);
         writer.Write("RIFF"u8);
@@ -42,7 +43,7 @@ public sealed partial class SkiaRenderer
             var frame = ApplyAutoMatrix(AnimationTimeline.AtFrame(document, index));
             if (frameChunk is null || previousFrame is null || !SameComposite(frame, previousFrame))
             {
-                frameChunk = EncodeWebPFrame(Composite(frame), index + 1);
+                frameChunk = EncodeWebPFrame(Composite(bake?.Apply(frame) ?? frame), index + 1);
                 hasAlpha |= (frameChunk[12] & 0x10) != 0; // VP8L alpha-used bit.
                 previousFrame = frame;
             }
