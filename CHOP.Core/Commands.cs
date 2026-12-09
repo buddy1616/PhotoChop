@@ -21,6 +21,8 @@ public sealed record LayerArgs(string Id, string Name, LayerKind Kind, string? P
     string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null, bool CanvasAlignedText = false, double CornerRadius = 0);
 public sealed record ImportArgs(string Id, string Name, byte[]? Png = null, string? Parent = null, string? Path = null);
 public sealed record PathArgs(string Path);
+/// <summary>Optional accelerated RGBA video frame. Premultiplied RGB is already composited against black.</summary>
+public readonly record struct VideoFrameRender(Pixels? Pixels, string Backend, bool Premultiplied = false);
 public readonly record struct ExportFrameProgress(int Completed, int Total, string? Backend = null,
     double RenderMillisecondsPerFrame = 0, double EncoderMillisecondsPerFrame = 0);
 public enum ImageExportFormat { Png, Jpeg, WebP, Svg, Ico, Psd, AnimatedWebP, Gif, AnimatedGif, Mp4 }
@@ -472,7 +474,7 @@ public sealed class CommandEngine(IRasterBackend backend)
     };
 
     public async Task ExportMediaAsync(string path, ImageExportFormat format, IProgress<ExportFrameProgress>? progress = null, CancellationToken cancellation = default,
-        Func<Document, (Pixels? Pixels, string Backend)>? renderVideoFrame = null)
+        Func<Document, VideoFrameRender>? renderVideoFrame = null)
     {
         var snapshot = Current ?? throw new InvalidOperationException("Open a document first.");
         var output = new ExportArgs(path, format);
@@ -487,7 +489,7 @@ public sealed class CommandEngine(IRasterBackend backend)
     }
 
     private void Export(Document document, ExportArgs output, IProgress<ExportFrameProgress>? progress = null, CancellationToken cancellation = default,
-        Func<Document, (Pixels? Pixels, string Backend)>? renderVideoFrame = null)
+        Func<Document, VideoFrameRender>? renderVideoFrame = null)
     {
         if (!Enum.IsDefined(output.Format)) throw new InvalidDataException("Unknown export format.");
         WriteExport(output.Path, stream =>

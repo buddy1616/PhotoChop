@@ -51,9 +51,16 @@ internal sealed class WindowsGpuCompositor : IDisposable
         return (result.Pixels, result.Backend);
     }
 
+    public VideoFrameRender TryCompositeVideo(SkiaRenderer renderer, Document document, DocumentResources resources)
+    {
+        var result = TryRender(renderer, document, resources, shareViewport: false, premultipliedReadback: true);
+        return new(result.Pixels, result.Backend, Premultiplied: true);
+    }
+
     internal sealed record Result(Pixels? Pixels, string Backend, WindowsGpuPresentation.Frame? Shared = null, Pixels? Thumbnail = null);
 
-    public Result TryRender(SkiaRenderer renderer, Document document, DocumentResources? resources, bool shareViewport)
+    public Result TryRender(SkiaRenderer renderer, Document document, DocumentResources? resources, bool shareViewport,
+        bool premultipliedReadback = false)
     {
         if (SkiaRenderer.GpuIneligibilityReason(document) is { } reason) return new(null, $"CPU · {reason}");
         if (Volatile.Read(ref disposed) != 0 || resources?.Closed == true) return new(null, "CPU");
@@ -121,7 +128,7 @@ internal sealed class WindowsGpuCompositor : IDisposable
                         }
                         finally { frame?.Dispose(); }
                     }
-                    if (compositor.Composite(document, renderer.Diagnostics is null ? null : window.MeasureExecution, resources) is { } pixels)
+                    if (compositor.Composite(document, renderer.Diagnostics is null ? null : window.MeasureExecution, resources, premultipliedReadback) is { } pixels)
                         return new(pixels, "GPU · Skia OpenGL");
 
                     compositor.TrimResources();

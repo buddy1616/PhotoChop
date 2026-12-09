@@ -226,7 +226,7 @@ public interface IRasterBackend
     Pixels DecodeImage(byte[] data);
     byte[] ExportImage(Document document, ImageExportFormat format);
     void ExportTimelineMedia(Document document, Stream output, ImageExportFormat format, bool loop, IProgress<ExportFrameProgress>? progress = null, CancellationToken cancellation = default,
-        Func<Document, (Pixels? Pixels, string Backend)>? renderVideoFrame = null);
+        Func<Document, VideoFrameRender>? renderVideoFrame = null);
     void ExportAnimatedWebP(Document document, Stream output, bool loop = false);
     void ExportPsd(Document document, Stream output, bool flattenLayers = true, bool keepLayersSeparate = true);
     byte[] EncodePng(Pixels pixels, double? pixelsPerInch = null);

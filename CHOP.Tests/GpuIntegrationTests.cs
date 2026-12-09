@@ -244,11 +244,58 @@ public sealed class GpuIntegrationTests
         var document = new Document("test", 1024, 1024)
             { Color = new(ChannelColorMode.Rgb, ChannelDepth.Bit16), Layers = [background, group] };
         using var gpu = renderer.CreateGpuCompositor(egl.Skia);
-        var accelerated = Assert.IsType<Pixels>(gpu.Composite(document));
+        var owner = new object();
+        var accelerated = Assert.IsType<Pixels>(gpu.Composite(document, cacheOwner: owner));
         Assert.Contains(renderer.Diagnostics.Snapshot().Metrics, item => item.Name == "GPU isolated group");
         var fidelity = EffectBenchmarkReport.Compare(renderer.Composite(document), accelerated);
         Assert.Equal(0, fidelity.MaxAlphaDelta);
         Assert.InRange(fidelity.MaxPremultipliedColorDelta, 0, 2);
+        var moved = document with
+        {
+            Layers = [background, group with { Children = [child with { Transform = new(18, 15) }] }]
+        };
+        var changed = Assert.IsType<Pixels>(gpu.Composite(moved, cacheOwner: owner));
+        Assert.InRange(EffectBenchmarkReport.Compare(renderer.Composite(moved), changed).MaxPremultipliedColorDelta, 0, 2);
+        var metrics = renderer.Diagnostics.Snapshot().Metrics;
+        Assert.Contains(metrics, metric => metric.Name == "GPU masked group avoided surface bytes");
+        Assert.Contains(metrics, metric => metric.Name == "GPU expired effect variant release");
+    }
+
+    [EglFact]
+    public void PackedAnimatedFillMatchesTheExpandedGpuFrame()
+    {
+        using var egl = new EglContext();
+        var renderer = new SkiaRenderer { Diagnostics = new() };
+        var background = new Layer("background", "Background", LayerKind.Fill)
+            { Width = 1024, Height = 1024, Color = "#FF283450" };
+        var fill = background with
+        {
+            Id = "fill", Color = "#B5000000", Opacity = .8, Placement = new(13, 11),
+            Effects = [new("noise", EffectKind.Noise, A: .16, Size: 3), new("blur", EffectKind.MotionBlur, A: 23)]
+        };
+        var document = new Document("test", 1024, 1024)
+            { Color = new(ChannelColorMode.Rgb, ChannelDepth.Bit16), Layers = [background, fill] };
+        using var gpu = renderer.CreateGpuCompositor(egl.Skia);
+        var expanded = Assert.IsType<Pixels>(gpu.Composite(document));
+        var packed = Assert.IsType<Pixels>(gpu.Composite(document, premultiplied: true));
+        var diagnostics = renderer.Diagnostics.Snapshot().Metrics;
+        Assert.Contains(diagnostics, metric => metric.Name == "GPU packed fill draw");
+        Assert.Equal(expanded.Rgba, packed.Rgba);
+    }
+
+    [EglFact]
+    public void VideoReadbackAlreadyHasBlackCompositedColorChannels()
+    {
+        using var egl = new EglContext();
+        var renderer = new SkiaRenderer();
+        var layer = new Layer("art", "Art", LayerKind.Rectangle)
+            { Width = 100, Height = 100, Color = "#8055AAFF" };
+        var background = layer with { Id = "bg", Color = "#00000000" };
+        var document = new Document("test", 1024, 1024) { Layers = [background, layer] };
+        using var gpu = renderer.CreateGpuCompositor(egl.Skia);
+        var frame = Assert.IsType<Pixels>(gpu.Composite(document, premultiplied: true));
+        Assert.Equal(new byte[] { 43, 85, 128, 128 }, frame.Rgba.Take(4));
+        Assert.Equal(new byte[] { 0, 0, 0, 0 }, frame.Rgba.Skip(4 * 100).Take(4));
     }
 
     private sealed class EglFactAttribute : FactAttribute

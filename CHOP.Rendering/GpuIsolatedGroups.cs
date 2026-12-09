@@ -13,6 +13,23 @@ public sealed partial class SkiaRenderer
             public readonly List<(Area Region, SKMatrix World, Pixels Key)> Keys = [];
         }
 
+        private sealed record MaskExtent(SKRect Bounds);
+        private readonly ConditionalWeakTable<AlphaMask, MaskExtent> maskExtents = new();
+        private readonly ConditionalWeakTable<object, Dictionary<string, Layer>> latestGroups = new();
+
+        private static MaskExtent NonzeroMaskExtent(AlphaMask mask)
+        {
+            int left = mask.Width, top = mask.Height, right = 0, bottom = 0;
+            for (int y = 0; y < mask.Height; y++)
+            for (int x = 0; x < mask.Width; x++)
+            {
+                if (mask.Alpha[y * mask.Width + x] == 0) continue;
+                left = Math.Min(left, x); top = Math.Min(top, y);
+                right = Math.Max(right, x + 1); bottom = Math.Max(bottom, y + 1);
+            }
+            return new(left < right ? new SKRect(mask.X + left, mask.Y + top, mask.X + right, mask.Y + bottom) : SKRect.Empty);
+        }
+
         private readonly ConditionalWeakTable<Layer, GroupImages> groupImages = new();
 
         private bool TryDrawIsolatedGroup(SKCanvas target, Layer layer, Area region, SKMatrix parent,
@@ -40,6 +57,32 @@ public sealed partial class SkiaRenderer
             if (blender is not null) paint.Blender = blender;
 
             var diagnostics = renderer.Diagnostics;
+            if (mask is not null && ordered.Length == 0 && backdropGlow is null &&
+                IntegerTranslation(world) && IntegerTranslation(target.TotalMatrix))
+            {
+                var requested = SKRect.Create(region.X, region.Y, region.Width, region.Height);
+                if (mask.Outside == 0 || world.MapRect(SKRect.Create(mask.X, mask.Y, mask.Width, mask.Height)).Contains(requested))
+                {
+                    var covered = world.MapRect(maskExtents.GetValue(mask, NonzeroMaskExtent).Bounds);
+                    if (!requested.IntersectsWith(covered)) return true;
+                    requested.Intersect(covered);
+                    var maskedRegion = EnclosingPixels(requested);
+                    if (maskedRegion != region)
+                    {
+                        diagnostics?.Count("GPU masked group avoided surface bytes", ((long)region.Width * region.Height - (long)maskedRegion.Width * maskedRegion.Height) * 4);
+                        region = maskedRegion;
+                    }
+                }
+            }
+
+            if (owner is not null)
+            {
+                var latest = latestGroups.GetOrCreateValue(owner);
+                if (latest.TryGetValue(layer.Id, out var prior) && !ReferenceEquals(prior, layer) &&
+                    groupImages.TryGetValue(prior, out var oldImages))
+                    foreach (var entry in oldImages.Keys) textures.RemoveExpiredEffect(entry.Key, diagnostics);
+                latest[layer.Id] = layer;
+            }
             var entries = groupImages.GetOrCreateValue(layer).Keys;
             var key = entries.FirstOrDefault(entry => entry.Region == region && entry.World == world).Key;
             if (key is null)
@@ -87,17 +130,31 @@ public sealed partial class SkiaRenderer
                 using var coveragePaint = new SKPaint { BlendMode = SKBlendMode.DstIn };
                 if (mask is not null)
                 {
-                    using var coverage = CreateSpatialSurface(region.Width, region.Height);
-                    if (coverage is null) return null;
-                    coverage.Canvas.Clear(SKColors.White.WithAlpha(mask.Outside));
-                    coverage.Canvas.Translate(-region.X, -region.Y);
-                    coverage.Canvas.Concat(world);
-                    using var replace = new SKPaint { BlendMode = SKBlendMode.Src };
                     var maskKey = renderer.gpuMasks.GetValue(mask, item => new(item.Width, item.Height, []));
-                    textures.Use(maskKey, _ => UploadMask(mask), image => coverage.Canvas.DrawImage(image, mask.X, mask.Y, replace),
-                        diagnostics, "GPU raster mask texture cache", maskOwner, (long)mask.Width * mask.Height * 4);
-                    using var raster = coverage.Snapshot();
-                    group.Canvas.DrawImage(raster, 0, 0, coveragePaint);
+                    var area = SKRect.Create(region.X, region.Y, region.Width, region.Height);
+                    var maskBounds = SKRect.Create(mask.X, mask.Y, mask.Width, mask.Height);
+                    if (IntegerTranslation(world) && world.MapRect(maskBounds).Contains(area))
+                    {
+                        group.Canvas.Save();
+                        group.Canvas.Translate(-region.X, -region.Y);
+                        group.Canvas.Concat(world);
+                        textures.Use(maskKey, _ => UploadMask(mask), image => group.Canvas.DrawImage(image, mask.X, mask.Y, coveragePaint),
+                            diagnostics, "GPU raster mask texture cache", maskOwner, (long)mask.Width * mask.Height * 4);
+                        group.Canvas.Restore();
+                    }
+                    else
+                    {
+                        using var coverage = CreateSpatialSurface(region.Width, region.Height);
+                        if (coverage is null) return null;
+                        coverage.Canvas.Clear(SKColors.White.WithAlpha(mask.Outside));
+                        coverage.Canvas.Translate(-region.X, -region.Y);
+                        coverage.Canvas.Concat(world);
+                        using var replace = new SKPaint { BlendMode = SKBlendMode.Src };
+                        textures.Use(maskKey, _ => UploadMask(mask), image => coverage.Canvas.DrawImage(image, mask.X, mask.Y, replace),
+                            diagnostics, "GPU raster mask texture cache", maskOwner, (long)mask.Width * mask.Height * 4);
+                        using var raster = coverage.Snapshot();
+                        group.Canvas.DrawImage(raster, 0, 0, coveragePaint);
+                    }
                     diagnostics?.Count("GPU raster mask application");
                 }
                 if (vector)

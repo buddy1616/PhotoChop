@@ -7,7 +7,7 @@ namespace Chop.Rendering;
 public sealed partial class SkiaRenderer
 {
     public void ExportTimelineMedia(Document document, Stream output, ImageExportFormat format, bool loop, IProgress<ExportFrameProgress>? progress = null, CancellationToken cancellation = default,
-        Func<Document, (Pixels? Pixels, string Backend)>? renderVideoFrame = null)
+        Func<Document, VideoFrameRender>? renderVideoFrame = null)
     {
         document = ResolveFloating(document);
         var settings = document.Timeline?.Settings ?? new();
@@ -25,7 +25,7 @@ public sealed partial class SkiaRenderer
 
     private void EncodeTimeline(Document document, Stream output, bool loop, bool video, bool still, int count,
         double fps, Layer[] audio, string? audioDirectory, IProgress<ExportFrameProgress>? progress, CancellationToken cancellation,
-        Func<Document, (Pixels? Pixels, string Backend)>? renderVideoFrame)
+        Func<Document, VideoFrameRender>? renderVideoFrame)
     {
         var start = new ProcessStartInfo("ffmpeg")
         {
@@ -95,7 +95,9 @@ public sealed partial class SkiaRenderer
                         {
                             var rendered = renderVideoFrame(frame);
                             frameBackend = rendered.Backend;
-                            rgba = rendered.Pixels is { } pixels ? FlattenVideoAlpha(pixels.Rgba, copy: true) : CompositeMp4Frame(frame, cache!);
+                            rgba = rendered.Pixels is { } pixels
+                                ? rendered.Premultiplied ? pixels.Rgba : FlattenVideoAlpha(pixels.Rgba, copy: true)
+                                : CompositeMp4Frame(frame, cache!);
                         }
                         else rgba = video ? CompositeMp4Frame(frame, cache!) : Composite(frame).Rgba;
                         previousFrame = frame;

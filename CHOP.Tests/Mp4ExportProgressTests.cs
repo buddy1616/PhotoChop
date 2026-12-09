@@ -32,7 +32,7 @@ public sealed class Mp4ExportProgressTests
             await engine.ExportMediaAsync(path, ImageExportFormat.Mp4, progress, renderVideoFrame: _ =>
             {
                 renders++;
-                return (null, "CPU fallback");
+                return new(null, "CPU fallback");
             });
             Assert.Equal(1, renders);
             var bytes = File.ReadAllBytes(path);
