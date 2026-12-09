@@ -18,7 +18,11 @@ public sealed partial class SkiaRenderer
         private bool TryDrawIsolatedGroup(SKCanvas target, Layer layer, Area region, SKMatrix parent,
             object? owner, List<object> obsolete, Action<SKCanvas, Layer[], SKMatrix> drawChildren)
         {
-            if (layer.IsLayoutGroup || layer.Placement != new Placement() || SpatialMatrix(layer) != SKMatrix.Identity || HasBackdropEffect(layer.Children))
+            if (layer.IsLayoutGroup || SpatialMatrix(layer) != SKMatrix.Identity || HasBackdropEffect(layer.Children))
+                return false;
+            if (layer.Placement != new Placement() &&
+                (layer.TransformsEnabled && layer.Effects.Any(ProcessesPixels) || !parent.TryInvert(out var inverse) ||
+                 !IntegerTranslation(SKMatrix.Concat(parent, SKMatrix.Concat(PlacementMatrix(layer.Placement), inverse)))))
                 return false;
 
             var world = SKMatrix.Concat(parent, LayerMatrix(layer, !layer.TransformsEnabled));

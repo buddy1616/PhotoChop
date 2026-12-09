@@ -227,6 +227,30 @@ public sealed class GpuIntegrationTests
         Assert.InRange(fidelity.MaxPremultipliedColorDelta, 0, 2);
     }
 
+    [EglFact]
+    public void TranslatedMaskedGroupUsesGpuInRgb16Preview()
+    {
+        using var egl = new EglContext();
+        var renderer = new SkiaRenderer { Diagnostics = new() };
+        var background = new Layer("bg", "Background", LayerKind.Fill)
+            { Width = 1024, Height = 1024, Color = "#FF111111" };
+        var child = new Layer("art", "Art", LayerKind.Rectangle)
+            { Width = 60, Height = 80, Transform = new(4, 11), Color = "#CFF54578" };
+        var group = new Layer("group", "Group", LayerKind.Group)
+        {
+            Placement = new(38, 62), Children = [child],
+            Mask = new(20, 20, Enumerable.Repeat((byte)80, 400).ToArray(), X: 7, Y: 12, Outside: 0)
+        };
+        var document = new Document("test", 1024, 1024)
+            { Color = new(ChannelColorMode.Rgb, ChannelDepth.Bit16), Layers = [background, group] };
+        using var gpu = renderer.CreateGpuCompositor(egl.Skia);
+        var accelerated = Assert.IsType<Pixels>(gpu.Composite(document));
+        Assert.Contains(renderer.Diagnostics.Snapshot().Metrics, item => item.Name == "GPU isolated group");
+        var fidelity = EffectBenchmarkReport.Compare(renderer.Composite(document), accelerated);
+        Assert.Equal(0, fidelity.MaxAlphaDelta);
+        Assert.InRange(fidelity.MaxPremultipliedColorDelta, 0, 2);
+    }
+
     private sealed class EglFactAttribute : FactAttribute
     {
         public EglFactAttribute()

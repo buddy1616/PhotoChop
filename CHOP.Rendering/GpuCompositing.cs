@@ -276,7 +276,8 @@ public sealed partial class SkiaRenderer
                 if (!layer.Visible || layer.Opacity == 0) return;
                 if (layer.Kind != LayerKind.Group || !CanDrawGroupDirectly(layer))
                 {
-                    if (layer.Kind == LayerKind.Group && document.Color == PixelBuffer.Rgba8 && document.IccProfile is null &&
+                    if (layer.Kind == LayerKind.Group && document.Color.Mode == ChannelColorMode.Rgb && document.IccProfile is null &&
+                        (document.Color == PixelBuffer.Rgba8 || !layer.TransformsEnabled || !layer.Effects.Any(ProcessesPixels)) &&
                         TryDrawIsolatedGroup(destination, layer, region, parent, cacheOwner, obsolete, DrawTierOnGpu)) return;
                     var owner = RevisionOwner(cacheOwner, layer, obsolete);
                     renderer.Draw(destination, layer, region, parent, (c, frame, paint) => DrawGpuFrame(c, frame, paint, owner),
