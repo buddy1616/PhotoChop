@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows.Media;
 using Chop.Core;
+using Chop.Rendering;
 
 namespace PhotoChop;
 
@@ -8,6 +9,8 @@ internal sealed class AudioClipPlayer : IDisposable
 {
     private readonly MediaPlayer player = new();
     private readonly AudioClip clip;
+    private readonly AudioMix mix;
+    private readonly CancellationTokenSource opening = new();
     private readonly AudioSample[]? samples;
     private double? previousSource;
     private string? file;
@@ -17,10 +20,12 @@ internal sealed class AudioClipPlayer : IDisposable
     public bool Finished { get; private set; }
     public event Action? Ready;
 
-    public AudioClipPlayer(AudioClip clip, Action<string> report, AudioSample[]? samples = null)
+    public AudioClipPlayer(AudioClip clip, Action<string> report, AudioSample[]? samples = null, AudioMix? mix = null)
     {
         this.clip = clip;
         this.samples = samples;
+        this.mix = mix ?? new();
+        player.Balance = this.mix.Pan;
         player.MediaOpened += (_, _) =>
         {
             opened = true;
@@ -39,15 +44,17 @@ internal sealed class AudioClipPlayer : IDisposable
 
     public async Task Open(byte[] bytes, AudioFormat? format)
     {
-        string path = Path.Combine(Path.GetTempPath(), $"photochop-audio-{Guid.NewGuid():N}.{(format == AudioFormat.Wave ? "wav" : "mp3")}");
+        string path = Path.Combine(Path.GetTempPath(), $"photochop-audio-{Guid.NewGuid():N}.{(mix.HasEq || format == AudioFormat.Wave ? "wav" : "mp3")}");
         try
         {
-            await File.WriteAllBytesAsync(path, bytes);
+            if (mix.HasEq) await AudioEqualizer.WriteWaveAsync(bytes, format, mix, path, opening.Token);
+            else await File.WriteAllBytesAsync(path, bytes, opening.Token);
             if (disposed) { File.Delete(path); return; }
             file = path;
             player.Open(new Uri(path));
             await mediaReady.Task;
         }
+        catch (OperationCanceledException) when (disposed) { Delete(path); }
         catch
         {
             Delete(path);
@@ -81,7 +88,7 @@ internal sealed class AudioClipPlayer : IDisposable
                 Math.Abs(current.SourceTime - lastSource - (now - lastTime)) > .001;
             if (seek || jumped || !playing || Math.Abs(player.Position.TotalSeconds - current.SourceTime) > .25)
                 player.Position = TimeSpan.FromSeconds(current.SourceTime);
-            player.Volume = current.Gain;
+            player.Volume = current.Gain * mix.Volume;
             previousSource = current.SourceTime;
             if (!playing) { player.Play(); playing = true; }
         }
@@ -97,6 +104,8 @@ internal sealed class AudioClipPlayer : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        opening.Cancel();
+        opening.Dispose();
         player.Close();
         mediaReady.TrySetResult();
         if (file is not null) Delete(file);
