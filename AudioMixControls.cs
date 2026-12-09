@@ -26,7 +26,8 @@ public partial class MainWindow
         var button = new ToggleButton { Content = new TextBlock { Text = title,
             Foreground = selected ? title == "S" ? Brushes.LimeGreen : Brushes.Red : Brushes.Gray },
             ToolTip = tip, IsChecked = selected,
-            Width = 23, Margin = new Thickness(1, 0, 0, 0) };
+            Width = 23, MinWidth = 0, Padding = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(1, 0, 0, 0) };
         button.Click += (_, _) => change();
         return button;
     }

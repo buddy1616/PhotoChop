@@ -26,6 +26,8 @@ public partial class MainWindow
         public bool Live { get; set; } = kind != SpatialKind.Skew;
         public bool Changed { get; set; }
         public Point Press { get; set; }
+        public bool HasPivot { get; set; }
+        public bool PivotChanged { get; set; }
         public Point StartOrigin { get; set; }
         public Point[]? Start { get; set; }
         public int Handle { get; set; }
@@ -37,7 +39,8 @@ public partial class MainWindow
         public Command Command => Chop.Core.Command.Of(PreserveGroup ? "layer.warp" : "layer.warpPixels", Args, Id);
         public EditorCanvas.TransformImage? Image { get; set; }
         public Point Center => new(Corners.Average(p => p.X), Corners.Average(p => p.Y));
-        public WarpArgs Args => new(Kind, Source, Corners.Select(p => new PointD(p.X, p.Y)).ToArray());
+        public WarpArgs Args => new(Kind, Source, Corners.Select(p => new PointD(p.X, p.Y)).ToArray(),
+            SavePivot: PivotChanged || HasPivot, CanvasPivot: HasPivot ? new(Origin.X, Origin.Y) : null);
     }
 
     private TransformInteraction? interactiveTransform;
@@ -73,6 +76,12 @@ public partial class MainWindow
         }
         if (kind != SpatialKind.Skew && !state.PreserveGroup && doc.Floating is null)
             _ = PrepareTransformImage(state, doc, layer);
+        if (layer.RotationPivot is { } savedPivot && SkiaRenderer.WorldMatrix(doc.Layers, layer.Id, SkiaSharp.SKMatrix.Identity) is { } pivotWorld)
+        {
+            var position = pivotWorld.MapPoint((float)savedPivot.X, (float)savedPivot.Y);
+            state.Origin = new(position.X, position.Y);
+            state.HasPivot = true;
+        }
         ShowTransformBox();
         RefreshTools();
         canvas.Focus();
@@ -185,7 +194,7 @@ public partial class MainWindow
         if (interactiveTransform is not { } state || committingTransform) return;
         var args = state.Args;
         if (state.Changed && !Guard(() => Projective.FromQuad(args.Source, args.Corners))) return;
-        if (!state.Changed) { CancelTransform(); return; }
+        if (!state.Changed && !state.PivotChanged) { CancelTransform(); return; }
 
         CancelTransform(keepImage: true, render: false);
         committingTransform = true;
@@ -252,8 +261,9 @@ public partial class MainWindow
         if (interactiveTransform is not { } state) return false;
         if (button == MouseButton.Right)
         {
-            if ((point - state.Origin).Length * state.Session.Zoom <= 9) state.Origin = state.Center;
-            else state.Origin = point;
+            state.HasPivot = (point - state.Origin).Length * state.Session.Zoom > 9;
+            state.PivotChanged = true;
+            state.Origin = state.HasPivot ? point : state.Center;
             ShowTransformBox();
             return true;
         }

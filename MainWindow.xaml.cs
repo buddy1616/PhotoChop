@@ -94,6 +94,7 @@ public partial class MainWindow : Window
     private sealed class Preferences
     {
         public bool StarterLayers { get; set; } = true;
+        public bool StarterWhiteFill { get; set; }
         public WindowPosition? WindowPosition { get; set; }
         public int Width { get; set; } = 1920;
         public int Height { get; set; } = 1080;
@@ -715,7 +716,7 @@ public partial class MainWindow : Window
     private void NewDocument()
     {
         var (width, height) = ClipboardDimensions() ?? (preferences.Width, preferences.Height);
-        var settings = NewDocumentDialog.Show(this, width, height, background, preferences.StarterLayers);
+        var settings = NewDocumentDialog.Show(this, width, height, background, preferences.StarterLayers, preferences.StarterWhiteFill);
         if (settings is null) return;
         Guard(() =>
         {
@@ -723,6 +724,7 @@ public partial class MainWindow : Window
             session.Engine.Execute(Command.Of("document.create", settings));
             session.ActiveId = settings.StarterLayers ? settings.Id + "-layer" : session.Engine.Current?.Layers.LastOrDefault()?.Id;
             preferences.StarterLayers = settings.StarterLayers;
+            preferences.StarterWhiteFill = settings.StarterWhiteFill;
             AddSession(session);
             SavePreferences();
         });

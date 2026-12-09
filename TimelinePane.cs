@@ -15,9 +15,8 @@ public partial class MainWindow
 {
     private const string TimelinePaneName = "Timeline";
     private readonly TextBox timelineKeys = new() { Width = 60 };
-    private readonly TextBox timelineTransitions = new() { Width = 60 };
     private readonly TextBox timelineDuration = new() { Width = 68 };
-    private readonly ComboBox timelineDurationUnit = new() { ItemsSource = new[] { "Seconds", "Minutes" }, SelectedIndex = 0 };
+    private readonly ComboBox timelineDurationUnit = new() { ItemsSource = new[] { "Seconds", "Minutes", "Frames" }, SelectedIndex = 0 };
     private readonly TextBox timelineFps = new() { Width = 60 };
     private readonly CheckBox timelineLoop = new() { Content = "Loop", VerticalAlignment = VerticalAlignment.Center };
     private readonly Slider timelineSlider = new() { Minimum = 0, TickFrequency = 1, IsSnapToTickEnabled = true };
@@ -51,13 +50,23 @@ public partial class MainWindow
             settings.Children.Add(box);
         }
         Field("Keyframes", timelineKeys);
-        Field("Transition frames", timelineTransitions);
         Field("FPS", timelineFps);
-        settings.Children.Add(Button("Apply", ConfigureTimeline));
         Field("Duration", timelineDuration);
         settings.Children.Add(timelineDurationUnit);
-        settings.Children.Add(Button("Set Duration", SetTimelineDuration));
-        timelineDurationUnit.SelectionChanged += (_, _) => UpdateDurationField(active?.Engine.Current?.Timeline?.Settings ?? new());
+        settings.Children.Add(Button("Apply", ConfigureTimeline));
+        timelineDurationUnit.SelectionChanged += (_, e) =>
+        {
+            if (e.RemovedItems.Count == 0 || !double.TryParse(timelineDuration.Text, out double value) ||
+                !double.TryParse(timelineFps.Text, out double fps) || fps <= 0)
+            {
+                UpdateDurationField(active?.Engine.Current?.Timeline?.Settings ?? new());
+                return;
+            }
+            double scale = (string)e.RemovedItems[0]! switch { "Minutes" => 60, "Frames" => 1 / fps, _ => 1 };
+            double converted = value * scale / DurationUnitScale(fps);
+            if (timelineDurationUnit.SelectedIndex == 2) converted = Math.Round(converted);
+            timelineDuration.Text = converted.ToString("G12", CultureInfo.CurrentCulture);
+        };
         panel.Children.Add(settings);
         timelineGraph.Margin = new Thickness(120, 0, 0, 0);
         timelineSlider.Margin = new Thickness(120, 0, 0, 0);
@@ -67,7 +76,8 @@ public partial class MainWindow
         var playback = new WrapPanel();
         playback.Children.Add(Button("|<", () => JumpTimeline(false), "First frame"));
         playback.Children.Add(Button("Play", PlayTimeline));
-        playback.Children.Add(Button("Stop", StopTimeline));
+        playback.Children.Add(Button("Pause", PauseTimeline));
+        playback.Children.Add(Button("Stop", () => JumpTimeline(false)));
         playback.Children.Add(Button(">|", () => JumpTimeline(true), "Last frame"));
         playback.Children.Add(timelineLoop);
         timelineLoop.Click += (_, _) =>
@@ -199,30 +209,27 @@ public partial class MainWindow
         if (active?.Engine.Current is not { } doc) return;
         Guard(() =>
         {
-            var settings = new TimelineSettings(int.Parse(timelineKeys.Text, CultureInfo.CurrentCulture),
-                int.Parse(timelineTransitions.Text, CultureInfo.CurrentCulture), double.Parse(timelineFps.Text, CultureInfo.CurrentCulture), timelineLoop.IsChecked == true);
-            if (doc.Timeline?.Settings is { KeyPositions: not null } previous &&
-                previous.KeyFrames == settings.KeyFrames && previous.TransitionFrames == settings.TransitionFrames)
-                settings = settings with { KeyPositions = previous.KeyPositions, TotalFrames = previous.TotalFrames };
-            AnimationTimeline.ValidateSettings(settings);
+            int keys = int.Parse(timelineKeys.Text, CultureInfo.CurrentCulture);
+            double fps = double.Parse(timelineFps.Text, CultureInfo.CurrentCulture);
+            double duration = double.Parse(timelineDuration.Text, CultureInfo.CurrentCulture);
+            double frames = timelineDurationUnit.SelectedIndex == 2 ? duration
+                : Math.Round(duration * DurationUnitScale(fps) * fps, MidpointRounding.AwayFromZero);
+            var settings = AnimationTimeline.EvenlySpaced(keys, fps, frames, timelineLoop.IsChecked == true);
             if (settings.KeyFrames < (doc.Timeline?.Settings.KeyFrames ?? 1) && !Confirm("Remove the keyframes beyond the new count?")) return;
             StopTimeline();
             Run("timeline.configure", settings);
         });
     }
 
-    private double DurationUnitScale => timelineDurationUnit.SelectedIndex == 1 ? 60 : 1;
+    private double DurationUnitScale(double fps) => timelineDurationUnit.SelectedIndex switch { 1 => 60, 2 => 1 / fps, _ => 1 };
 
-    private void SetTimelineDuration()
+    private void UpdateDurationField(TimelineSettings settings)
     {
-        if (active?.Engine.Current is null) return;
-        Guard(() => Run("timeline.duration",
-            double.Parse(timelineDuration.Text, CultureInfo.CurrentCulture) * DurationUnitScale));
+        int frames = AnimationTimeline.FrameCount(settings);
+        double duration = timelineDurationUnit.SelectedIndex == 2 ? frames
+            : frames / settings.FramesPerSecond / DurationUnitScale(settings.FramesPerSecond);
+        timelineDuration.Text = duration.ToString("G12", CultureInfo.CurrentCulture);
     }
-
-    private void UpdateDurationField(TimelineSettings settings) =>
-        timelineDuration.Text = (AnimationTimeline.FrameCount(settings) / settings.FramesPerSecond / DurationUnitScale)
-            .ToString("0.######", CultureInfo.CurrentCulture);
 
     private void RefreshTimeline()
     {
@@ -235,7 +242,6 @@ public partial class MainWindow
             if (!ReferenceEquals(lastTimelineSession, active) || settings != lastTimelineSettings)
             {
                 timelineKeys.Text = settings.KeyFrames.ToString(CultureInfo.CurrentCulture);
-                timelineTransitions.Text = settings.TransitionFrames.ToString(CultureInfo.CurrentCulture);
                 timelineFps.Text = settings.FramesPerSecond.ToString(CultureInfo.CurrentCulture);
                 UpdateDurationField(settings);
                 if (!ReferenceEquals(lastTimelineSession, active))
@@ -363,6 +369,16 @@ public partial class MainWindow
         lastAudioPosition = position;
         int frame = Math.Min(total - 1, (int)(position * settings.FramesPerSecond));
         if (!rendering && frame != timelinePlaying.TimelineDisplayFrame) SeekTimeline(frame, refresh: false);
+    }
+
+    private void PauseTimeline()
+    {
+        if (timelinePlaying?.Engine.Current is not { } document) return;
+        var settings = document.Timeline?.Settings ?? new();
+        int frame = timelineClock.IsEnabled ? Math.Min(AnimationTimeline.FrameCount(settings) - 1,
+            (int)(lastAudioPosition * settings.FramesPerSecond)) : (int)timelineSlider.Value;
+        StopTimeline();
+        SeekTimeline(frame, refresh: false);
     }
 
     private void StopTimeline()

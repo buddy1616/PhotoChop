@@ -119,6 +119,7 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
     public VectorMask? VectorMask { get; init; }
     [JsonIgnore] public ColorPlanes? SourceChannels { get; init; }
     public Projective? RasterGrid { get; init; }
+    public PointD? RotationPivot { get; init; }
     public int RasterX { get; init; }
     public int RasterY { get; init; }
     public string? ChopSource { get; init; }
@@ -238,6 +239,7 @@ public interface IRasterBackend
     Area? RenderedLayerBounds(Document document, string id);
     RasterEdit? ResolveRaster(Layer layer);
     Projective ParentCoordinates(Document document, Layer layer);
+    PointD LayerPointFromCanvas(Document document, Layer layer, PointD point);
     Projective ToParentSpace(Document document, Layer layer, Projective transform);
     RasterEdit? KneadPixels(Document document, Layer layer, KneadArgs args);
     RasterEdit? TransformPixels(Document document, Layer layer, Area selection, Projective transform);
