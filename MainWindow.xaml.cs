@@ -1042,6 +1042,45 @@ public partial class MainWindow : Window
         Run("layer.importAudio", new AudioImport(id, Path.GetFileNameWithoutExtension(open.FileName), open.FileName), selectId: id);
     }
 
+    private void ExportMp4WithProgress(CommandEngine engine, string path)
+    {
+        var dialog = new Window { Owner = EditorOwner, Title = "Exporting MP4", Width = 390,
+            SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var panel = new StackPanel { Margin = new Thickness(18) };
+        panel.Children.Add(new TextBlock { Text = System.IO.Path.GetFileName(path), TextWrapping = TextWrapping.Wrap });
+        var bar = new ProgressBar { Height = 14, Margin = new Thickness(0, 12, 0, 6), IsIndeterminate = true };
+        var status = new TextBlock { Text = "Preparing video…" };
+        panel.Children.Add(bar);
+        panel.Children.Add(status);
+        dialog.Content = panel;
+
+        bool running = true;
+        Exception? failure = null;
+        dialog.Closing += (_, e) => e.Cancel = running;
+        dialog.Loaded += async (_, _) =>
+        {
+            var progress = new Progress<ExportFrameProgress>(update =>
+            {
+                if (!running) return;
+                bool finalizing = update.Completed == update.Total;
+                bar.Maximum = update.Total;
+                bar.Value = update.Completed;
+                bar.IsIndeterminate = finalizing;
+                status.Text = finalizing ? "Finalizing video…" : $"Rendering frame {update.Completed:N0} of {update.Total:N0}";
+            });
+            try { await engine.ExportMediaAsync(path, ImageExportFormat.Mp4, progress); }
+            catch (Exception error) { failure = error; }
+            finally
+            {
+                running = false;
+                dialog.Close();
+            }
+        };
+        dialog.ShowDialog();
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+    }
+
     private async void ExportTimelineMedia(string label, string extension, ImageExportFormat format)
     {
         if (active is not { } session || session.Engine.Current is null) return;
@@ -1053,7 +1092,8 @@ public partial class MainWindow : Window
         try
         {
             Say($"Exporting {label}…");
-            await session.Engine.ExportMediaAsync(picker.FileName, format);
+            if (format == ImageExportFormat.Mp4) ExportMp4WithProgress(session.Engine, picker.FileName);
+            else await session.Engine.ExportMediaAsync(picker.FileName, format);
             Say($"{label} exported.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or OverflowException)
