@@ -293,7 +293,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
             effects = effects.Where(effect => !ReferenceEquals(effect, glow)).ToArray();
         else glow = null;
         using var blender = CreateBlender(blend);
-        double opacity = layer.Opacity * (layer.Kind == LayerKind.Group ? layer.FillOpacity : 1);
+        double opacity = layer.Opacity * layer.VideoGain * (layer.Kind == LayerKind.Group ? layer.FillOpacity : 1);
         using var paint = new SKPaint
         {
             Color = SKColors.White.WithAlpha(Byte(opacity)),
@@ -507,6 +507,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 LayerKind.Text => raster?.Pixels ?? TextRaster(layer),
                 LayerKind.Audio => layer.Visualizer is { IsVisual: true } ? vectors.GetValue(layer, input =>
                     AudioRaster(input) ?? EmptyGeneratedRaster) : null,
+                LayerKind.Video => VideoMedia.Frame(layer),
                 LayerKind.QrCode => vectors.GetValue(layer, input => RenderQrCode(input.QrCode ?? new(), input.Width)),
                 LayerKind.Fill => FillSource(layer, fillArea?.Width ?? layer.Width, fillArea?.Height ?? layer.Height),
                 LayerKind.Rectangle when layer.IsLayoutObject => LayoutObjectRaster(layer, layoutRotation),

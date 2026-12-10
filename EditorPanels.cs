@@ -29,6 +29,7 @@ public partial class MainWindow
             LayerKind.Group when Layer.Puppet is not null => "M 8,1 L 10,3 8,5 6,3 Z M 8,5 L 8,9 M 2,7 L 8,6 14,7 M 8,9 L 4,14 M 8,9 L 12,14",
             LayerKind.Group when Layer.PuppetPart is not null => "M 3,2 L 5,4 3,6 1,4 Z M 5,5 L 11,11 M 12,9 L 15,12 12,15 9,12 Z",
             LayerKind.Group => "M 1,4 L 1,13 15,13 15,5 8,5 6,3 1,3 Z",
+            LayerKind.Video => "M 2,3 L 14,3 14,13 2,13 Z M 6,5 L 11,8 6,11 Z",
             LayerKind.Audio => "M 5,12 L 5,4 13,2 13,10 M 5,12 L 1,12 1,15 5,15 Z M 13,10 L 9,10 9,13 13,13 Z",
             LayerKind.Effect => "M 9,1 C 5,1 6,12 2,13 M 3,6 L 10,6 M 10,7 L 15,13 M 15,7 L 10,13",
             LayerKind.Rectangle or LayerKind.Ellipse => "M 8,1 L 15,14 1,14 Z",
@@ -391,7 +392,7 @@ public partial class MainWindow
     {
         if (ActiveLayer() is not { } layer) return;
         var session = active;
-        var dialog = new Window { Owner = EditorOwner, Title = "Layer Properties", Width = 460, Height = layer.Kind == LayerKind.Audio ? 650 : layer.Kind == LayerKind.QrCode ? 620 : 480,
+        var dialog = new Window { Owner = EditorOwner, Title = "Layer Properties", Width = 460, Height = layer.Kind is LayerKind.Audio or LayerKind.Video ? 650 : layer.Kind == LayerKind.QrCode ? 620 : 480,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
         var shell = new DockPanel { Margin = new Thickness(14) };
         var header = new StackPanel();
@@ -400,6 +401,7 @@ public partial class MainWindow
         header.Children.Add(name);
         if (layer.Kind == LayerKind.Group) header.Children.Add(GroupPassThrough(layer));
         if (layer.Kind == LayerKind.Audio) AddAudioProperties(dialog, layer, header);
+        if (layer.Kind == LayerKind.Video) AddVideoProperties(dialog, layer, header);
         if (layer.Kind == LayerKind.QrCode) AddQrProperties(dialog, layer, header);
         var done = Button("Rename and close", () =>
         {

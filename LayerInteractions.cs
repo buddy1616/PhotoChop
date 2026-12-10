@@ -68,6 +68,12 @@ public partial class MainWindow
                     () => Run("vectorMask.enabled", !vector.Enabled, layer.Id, layer.Id));
                 Item(menu, "Delete Vector Mask", () => Run("vectorMask.remove", 0, layer.Id, layer.Id));
             }
+            if (layer.Kind == LayerKind.Video)
+            {
+                var clip = layer.AudioClip ?? new();
+                Item(menu, clip.OnTimeline ? "Remove from Timeline" : "Add to Timeline",
+                    () => SetVideoTimeline(layer, clip with { OnTimeline = !clip.OnTimeline })).IsEnabled = Editable(active!.Engine.Current!, layer.Id);
+            }
             if (layer.Kind == LayerKind.Audio)
             {
                 var clip = layer.AudioClip ?? new();

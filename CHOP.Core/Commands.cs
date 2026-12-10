@@ -416,7 +416,8 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layer.moveSelection" => "Move floating pixels",
         "selection.wand" or "mask.wand" => "Magic Wand",
         "audio.visualizer" => "Configure Audio Visualizer",
-        "audio.samples" => "Edit Timeline Audio Samples",
+        "layer.importVideo" => "Import video and audio",
+        "audio.samples" => "Edit Timeline Clips",
         "audio.mix" => "Edit Audio Mix",
         "audio.clip" => "Edit Audio Clip",
         "audio.time" => "Set Audio Time",
@@ -971,6 +972,28 @@ public sealed class CommandEngine(IRasterBackend backend)
                 { AudioFormat = AudioLayer.Identify(bytes), AudioData = bytes, Width = Math.Min(doc.Width, 2048),
                     Height = Math.Clamp(doc.Height / 2, 1, 1024), Transform = new(0, doc.Height / 4) }));
             }
+            case "layer.importVideo":
+            {
+                var input = command.Read<VideoImport>();
+                NewId(input.Id);
+                NewId(input.AudioId);
+                if (input.Id == input.AudioId) throw new InvalidDataException("The video and audio need separate layer IDs.");
+                input.Source.Validate();
+                VideoSource.ValidateData(input.Video);
+                var format = AudioLayer.Identify(input.Audio);
+                double videoScale = Math.Min(1, Math.Min(doc.Width / (double)input.Source.Width, doc.Height / (double)input.Source.Height));
+                var video = new Layer(input.Id, Name(input.Name), LayerKind.Video)
+                {
+                    Width = input.Source.Width, Height = input.Source.Height, Video = input.Source, VideoData = input.Video, VideoAudioId = input.AudioId,
+                    Transform = new((doc.Width - input.Source.Width * videoScale) / 2, (doc.Height - input.Source.Height * videoScale) / 2, videoScale, videoScale)
+                };
+                var soundtrack = new Layer(input.AudioId, Name(input.Name + " Audio"), LayerKind.Audio)
+                {
+                    AudioFormat = format, AudioData = input.Audio, Width = Math.Min(doc.Width, 2048),
+                    Height = Math.Clamp(doc.Height / 2, 1, 1024)
+                };
+                return With([.. layers, soundtrack, video]);
+            }
             case "audio.visualizer":
                 var visualizer = command.Read<AudioVisualizerEdit>();
                 visualizer.Settings.Validate();
@@ -1003,16 +1026,24 @@ public sealed class CommandEngine(IRasterBackend backend)
             case "audio.samples":
                 var samples = command.Read<AudioSample[]>();
                 AudioSample.Validate(samples);
-                return Edit(layer => layer.Kind == LayerKind.Audio ? layer with { AudioSamples = samples }
+                return Edit(layer => layer.Kind is LayerKind.Audio or LayerKind.Video ? layer with { AudioSamples = samples }
                     : throw new InvalidDataException("Select an audio layer."));
             case "audio.clip":
+            {
                 var clip = command.Read<AudioClip>();
                 clip.Validate();
-                return Edit(layer => layer.Kind == LayerKind.Audio ? layer with { AudioClip = clip }
-                    : throw new InvalidDataException("Select an audio layer."));
+                var targetClipLayer = Wanted();
+                var clipDocument = Edit(layer => layer.Kind is LayerKind.Audio or LayerKind.Video ? layer with { AudioClip = clip }
+                    : throw new InvalidDataException("Select an audio or video layer."));
+                if (targetClipLayer.Kind == LayerKind.Video && clip.OnTimeline && targetClipLayer.AudioClip?.OnTimeline != true &&
+                    clipDocument.AllLayers().FirstOrDefault(layer => layer.Id == targetClipLayer.VideoAudioId &&
+                        layer.Kind == LayerKind.Audio && layer.AudioClip is null && !layer.Locked) is { } companion)
+                    return clipDocument.ReplaceLayer(companion.Id, companion with { AudioClip = clip });
+                return clipDocument;
+            }
             case "audio.time":
                 double audioTime = Range(command.Read<double>(), 0, double.MaxValue);
-                return Edit(layer => layer.Kind == LayerKind.Audio ? layer with { AudioTime = audioTime }
+                return Edit(layer => layer.Kind is LayerKind.Audio or LayerKind.Video ? layer with { AudioTime = Math.Min(audioTime, layer.Video?.Duration ?? double.MaxValue) }
                     : throw new InvalidDataException("Select an audio layer."));
             case "qr.settings":
                 var qr = command.Read<QrCodeSettings>();
@@ -1446,7 +1477,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return Edit(layer => ConfigureLayout(layer, options, ParentOf(layers, layer.Id)));
             case "layer.create":
                 var create = command.Read<LayerArgs>();
-                if (create.Kind == LayerKind.Audio) throw new InvalidDataException("Use layer.importAudio to add an audio layer.");
+                if (create.Kind is LayerKind.Audio or LayerKind.Video) throw new InvalidDataException("Use a media import command to add an audio or video layer.");
                 NewId(create.Id);
                 CheckParent(create.Parent);
                 CheckTransform(create.Transform ?? new());
