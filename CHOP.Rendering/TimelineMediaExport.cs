@@ -32,6 +32,7 @@ public sealed partial class SkiaRenderer
         double fps, Layer[] audio, string? audioDirectory, IProgress<ExportFrameProgress>? progress, CancellationToken cancellation,
         Func<Document, VideoFrameRender>? renderVideoFrame)
     {
+        var codecs = webm ? ReadWebmEncoders(cancellation) : null;
         var start = new ProcessStartInfo("ffmpeg")
         {
             UseShellExecute = false, CreateNoWindow = true,
@@ -55,12 +56,21 @@ public sealed partial class SkiaRenderer
             {
                 string filterPath = Path.Combine(audioDirectory!, "timeline-filters.txt");
                 File.WriteAllText(filterPath, mix);
-                Args("-filter_complex_script", filterPath, "-map", "0:v", "-map", "[audio]", "-c:a", webm ? "libopus" : "aac",
-                    "-t", (count / fps).ToString("G", CultureInfo.InvariantCulture));
+                string audioCodec = !webm ? "aac" : codecs!.Contains("libopus") ? "libopus" :
+                    codecs.Contains("libvorbis") ? "libvorbis" :
+                    throw new InvalidDataException("This FFmpeg build needs an Opus or Vorbis encoder to export WebM audio.");
+                Args("-filter_complex_script", filterPath, "-map", "0:v", "-map", "[audio]", "-c:a", audioCodec);
             }
             Args("-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p");
             if (webm)
-                Args("-c:v", "libvpx-vp9", "-deadline", "good", "-cpu-used", "4", "-crf", "30", "-b:v", "0", "-f", "webm", "pipe:1");
+            {
+                if (codecs!.Contains("libvpx-vp9"))
+                    Args("-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0");
+                else if (codecs.Contains("libvpx"))
+                    Args("-c:v", "libvpx", "-crf", "12", "-b:v", "3M");
+                else throw new InvalidDataException("This FFmpeg build needs the VP9 or VP8 encoder (libvpx) to export WebM.");
+                Args("-deadline", "good", "-cpu-used", "4", "-threads", "4", "-f", "webm", "pipe:1");
+            }
             else
                 Args("-c:v", "libx264", "-preset", "veryfast", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1");
         }
@@ -135,7 +145,12 @@ public sealed partial class SkiaRenderer
         catch (IOException error)
         {
             cancellation.ThrowIfCancellationRequested();
-            throw new InvalidDataException("FFmpeg could not write the animation.", error);
+            if (!encoder.WaitForExit(2000)) StopTimelineEncoder(encoder);
+            encoder.WaitForExit();
+            string details = diagnostics.GetAwaiter().GetResult().Trim();
+            throw new InvalidDataException(details.Length == 0
+                ? $"FFmpeg could not write the animation. {error.Message}"
+                : $"FFmpeg export failed: {details}", error);
         }
         finally
         {
@@ -144,6 +159,26 @@ public sealed partial class SkiaRenderer
             try { copy.GetAwaiter().GetResult(); } catch (IOException) { }
         }
     }
+    private static HashSet<string> ReadWebmEncoders(CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        using var probe = new Process { StartInfo = new("ffmpeg", "-hide_banner -encoders") {
+            RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true } };
+        try { probe.Start(); }
+        catch (System.ComponentModel.Win32Exception error)
+        { throw new InvalidDataException("WebM export requires FFmpeg on your PATH.", error); }
+        using var stop = cancellation.Register(() => StopTimelineEncoder(probe));
+        var errors = probe.StandardError.ReadToEndAsync();
+        string output = probe.StandardOutput.ReadToEnd();
+        probe.WaitForExit();
+        cancellation.ThrowIfCancellationRequested();
+        if (probe.ExitCode != 0)
+            throw new InvalidDataException($"Could not read FFmpeg encoders: {errors.GetAwaiter().GetResult().Trim()}");
+        return output.Split('\n').Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .Where(columns => columns.Length >= 2 && columns[0].Length == 6 && columns[0][0] is 'V' or 'A')
+            .Select(columns => columns[1]).ToHashSet(StringComparer.Ordinal);
+    }
+
     private static void StopTimelineEncoder(Process encoder)
     {
         try { if (!encoder.HasExited) encoder.Kill(); }

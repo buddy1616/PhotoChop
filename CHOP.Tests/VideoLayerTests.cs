@@ -75,7 +75,12 @@ public sealed class VideoLayerTests
             Assert.Contains("audio", streams);
             string webm = Path.Combine(directory.FullName, "output.webm");
             await export.ExportMediaAsync(webm, ImageExportFormat.WebM);
-            Assert.Contains("vp9", Run("ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", webm));
+            string webmStreams = Run("ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", webm);
+            Assert.True(webmStreams.Contains("vp9") || webmStreams.Contains("vp8"), webmStreams);
+            Assert.True(webmStreams.Contains("opus") || webmStreams.Contains("vorbis"), webmStreams);
+            string frames = Run("ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
+                "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", webm);
+            Assert.Equal(AnimationTimeline.FrameCount(restored.Timeline!.Settings).ToString(), frames.Trim());
         }
         finally { directory.Delete(recursive: true); }
     }

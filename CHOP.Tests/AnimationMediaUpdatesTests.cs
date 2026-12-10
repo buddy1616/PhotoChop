@@ -54,6 +54,58 @@ public sealed class AnimationMediaUpdatesTests
     }
 
     [Fact]
+    public void TimelineLayerDragReleasesClippingAcrossEveryFrame()
+    {
+        var engine = new CommandEngine(new SkiaRenderer());
+        engine.Execute(Command.Of("document.create", new NewArgs("project", 24, 24)));
+        foreach (string id in new[] { "base", "clip", "upper" })
+            engine.Execute(Command.Of("layer.create", new LayerArgs(id, id, LayerKind.Raster)));
+        engine.Execute(Command.Of("layer.clipping", true, "clip"));
+        engine.Execute(Command.Of("layer.clipping", true, "upper"));
+        engine.Execute(Command.Of("timeline.configure", AnimationTimeline.EvenlySpaced(2, 10, 11, false)));
+        engine.SeekKeyFrame(1);
+        engine.Execute(Command.Of("layers.move", new LayerBatch(["clip"], new ReorderArgs(null, "base"))));
+        var doc = engine.Current!;
+        foreach (int frame in new[] { 0, 5, 10 })
+        {
+            var sampled = AnimationTimeline.AtFrame(doc, frame);
+            Assert.False(sampled.AllLayers().Single(layer => layer.Id == "clip").Clipped);
+            Assert.False(sampled.AllLayers().Single(layer => layer.Id == "upper").Clipped);
+        }
+        engine.Execute(Command.Of("history.undo", 0));
+        Assert.True(engine.Current!.AllLayers().Single(layer => layer.Id == "clip").Clipped);
+    }
+
+    [Fact]
+    public void AllMixerKeysEditsOnlyTheChangedControlOnTheAssignedTrack()
+    {
+        var engine = new CommandEngine(new SkiaRenderer());
+        engine.Execute(Command.Of("document.create", new NewArgs("project", 24, 24)));
+        byte[] wave = [.. "RIFF"u8, 4, 0, 0, 0, .. "WAVE"u8];
+        foreach (string id in new[] { "sound", "other" })
+            engine.Execute(Command.Of("layer.importAudio", new AudioImport(id, id, Data: wave)));
+        engine.Execute(Command.Of("timeline.configure", AnimationTimeline.EvenlySpaced(2, 10, 11, false)));
+        engine.Execute(Command.Of("timeline.trackAdd", "Music", "track"));
+        engine.Execute(Command.Of("timeline.trackAssign", new KeyframeTrackAssignment("track", ["sound"])));
+        engine.SeekTimelineEditFrame(10);
+        engine.Execute(Command.Of("audio.mix", new AudioMixEdit(new(.7, .5), 0), "sound"));
+        engine.Execute(Command.Of("audio.mix", new AudioMixEdit(new(.3, .5), 0, AllKeyframes: true), "sound"));
+        var document = engine.Current!;
+        Assert.Equal("sound", Assert.Single(AnimationTimeline.LayersOnTrack(document, "track")).Id);
+        Assert.Equal("other", Assert.Single(AnimationTimeline.LayersOnTrack(document, "")).Id);
+        AudioMix At(string id, double time) => AnimationTimeline.AudioMixAt(document,
+            document.AllLayers().Single(layer => layer.Id == id), 0, time);
+        Assert.Equal((.3, 0d), (At("sound", 0).Volume, At("sound", 0).Pan));
+        Assert.Equal((.3, .5), (At("sound", 1).Volume, At("sound", 1).Pan));
+        Assert.Equal(new AudioMix(), At("other", 1));
+        engine.Execute(Command.Of("history.undo", 0));
+        var before = engine.Current!;
+        var sound = before.Layers.Single(layer => layer.Id == "sound");
+        Assert.Equal(.7, AnimationTimeline.AudioMixAt(before, sound, 0, 1).Volume);
+        Assert.Equal(1, AnimationTimeline.AudioMixAt(before, sound, 0, 0).Volume);
+    }
+
+    [Fact]
     public void NewRasterMaskUsesFeatheredCoverageAndBlackOutside()
     {
         var engine = new CommandEngine(new SkiaRenderer());
@@ -82,6 +134,11 @@ public sealed class AnimationMediaUpdatesTests
         Assert.Contains(first.Rgba, value => value != 0);
         Assert.Equal(first.Rgba, renderer.Composite(AnimationTimeline.WithAudioTime(document, .7)).Rgba);
         Assert.False(first.Rgba.SequenceEqual(renderer.Composite(AnimationTimeline.WithAudioTime(document, .9)).Rgba));
+        var smaller = layer with { Effects = [layer.Effects[0] with
+            { Replication = layer.Effects[0].Replication! with { ParticleSizePercent = 35 } }] };
+        var tiny = renderer.Composite(AnimationTimeline.WithAudioTime(document with { Layers = [smaller] }, .7));
+        int Coverage(Pixels image) => Enumerable.Range(0, image.Width * image.Height).Count(i => image.Rgba[i * 4 + 3] != 0);
+        Assert.InRange(Coverage(tiny), 1, Coverage(first) - 1);
     }
 
     [Fact]

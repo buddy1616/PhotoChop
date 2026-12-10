@@ -14,11 +14,11 @@ public partial class MainWindow
         return (track is { } index ? layer?.AudioTrackMixes?.GetValueOrDefault(index) : layer?.AudioMix) ?? new();
     }
 
-    private void ChangeAudioMix(string layerId, int? track, Func<AudioMix, AudioMix> change)
+    private void ChangeAudioMix(string layerId, int? track, Func<AudioMix, AudioMix> change, bool allKeyframes = false)
     {
         var current = CurrentAudioMix(layerId, track);
         var updated = change(current);
-        if (updated != current) Run("audio.mix", new AudioMixEdit(updated, track), layerId);
+        if (updated != current) Run("audio.mix", new AudioMixEdit(updated, track, allKeyframes), layerId);
     }
 
     private static ToggleButton TrackToggle(string title, string tip, bool selected, Action change)
@@ -32,7 +32,7 @@ public partial class MainWindow
         return button;
     }
 
-    private void EditAudioMix(string layerId, int? track = null, Window? owner = null)
+    private void EditAudioMix(string layerId, int? track = null, Window? owner = null, bool allKeyframes = false)
     {
         var initial = CurrentAudioMix(layerId, track);
         var panel = new StackPanel { Margin = new Thickness(14) };
@@ -67,7 +67,7 @@ public partial class MainWindow
         {
             if (!ReferenceEquals(active, session)) return;
             ChangeAudioMix(layerId, track, _ => new AudioMix(volume.Value / 100, pan.Value / 100,
-                bass.Value, mid.Value, treble.Value, mute.IsChecked == true, solo.IsChecked == true));
+                bass.Value, mid.Value, treble.Value, mute.IsChecked == true, solo.IsChecked == true), allKeyframes);
         }, whileChanging: true);
         save.Watch(volume, pan, bass, mid, treble, mute, solo);
         panel.Children.Add(Button("Close", dialog.Close));

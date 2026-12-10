@@ -19,4 +19,4 @@ public sealed record AudioMix(double Volume = 1, double Pan = 0, double BassDb =
         BassDb + track.BassDb, MidDb + track.MidDb, TrebleDb + track.TrebleDb, track.Mute, track.Solo);
 }
 
-public sealed record AudioMixEdit(AudioMix Mix, int? Track = null);
+public sealed record AudioMixEdit(AudioMix Mix, int? Track = null, bool AllKeyframes = false);
