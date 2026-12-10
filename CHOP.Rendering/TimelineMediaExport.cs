@@ -107,7 +107,7 @@ public sealed partial class SkiaRenderer
                 {
                     cancellation.ThrowIfCancellationRequested();
                     long frameStart = Stopwatch.GetTimestamp();
-                    var frame = still ? document : ApplyAutoMatrix(AnimationTimeline.AtFrame(document, index));
+                    var frame = still ? document : ApplyAutoMatrix(AnimationTimeline.AtFrame(document, index, loop));
                     if (rgba is null || previousFrame is null || !SameComposite(frame, previousFrame, ignoreNonVisualAudioTime: true))
                     {
                         var renderedFrame = bake?.Apply(frame) ?? frame;

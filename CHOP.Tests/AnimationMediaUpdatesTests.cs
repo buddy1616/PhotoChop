@@ -169,6 +169,9 @@ public sealed class AnimationMediaUpdatesTests
         Assert.Equal((16, 4), (rotated.Width, rotated.Height));
         Assert.Equal((ordinary.X + ordinary.Width / 2, ordinary.Y + ordinary.Height / 2),
             (rotated.X + rotated.Width / 2, rotated.Y + rotated.Height / 2));
+        var wobbled = Bounds(settings with { Wobble = 1 }, .4);
+        Assert.NotEqual(ordinary.X, wobbled.X);
+        Assert.Equal(ordinary.Y, wobbled.Y);
         var horizontal = Bounds(settings with { RainDirection = 0 }, .4);
         Assert.Equal((4, 16), (horizontal.Width, horizontal.Height));
         var transformed = Bounds(settings, .4, sourceRotation: 90);
@@ -178,7 +181,43 @@ public sealed class AnimationMediaUpdatesTests
     }
 
     [Fact]
-    public void ParticleEmitterUsesSharedEmbeddedSpriteAndShowsSourceWhenStopped()
+    public void LoopingEmittersHaveParticlesOnFrameZeroAndRepeatSeamlessly()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        engine.Execute(Command.Of("document.create", new NewArgs("doc", 96, 96, Color: PixelBuffer.Rgba8)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("fire", "Fire", LayerKind.ParticleEmitter,
+            Transform: new(44, 75))));
+        var emitter = new ParticleEmitterSettings("ember", new(Type: ReplicationType.ParticleEmitter,
+            Emitter: ParticleEmitterKind.Flame, Density: 16, Speed: 50, FlameSway: .3));
+        engine.Execute(Command.Of("particle.emitter", emitter, "fire"));
+        engine.Execute(Command.Of("timeline.configure", AnimationTimeline.EvenlySpaced(2, 16, 32, true)));
+        var first = AnimationTimeline.AtFrame(engine.Current!, 0);
+        Assert.Equal(2, first.EmitterLoopSeconds);
+        var rendered = renderer.Composite(first);
+        Assert.Contains(rendered.Rgba.Take(70 * 96 * 4), value => value > 0);
+        Assert.All(rendered.Rgba.Skip(84 * 96 * 4), value => Assert.Equal(0, value));
+        Assert.Equal(rendered.Rgba, renderer.Composite(first with { TimelineSeconds = 2 }).Rgba);
+        Assert.False(rendered.Rgba.SequenceEqual(renderer.Composite(AnimationTimeline.AtFrame(engine.Current!, 1)).Rgba));
+        var noFade = first.ReplaceLayer("fire", first.Layers.Single() with
+            { Emitter = emitter with { Options = emitter.Options with { FlameFade = 0, FlameFlicker = 0 } } });
+        static long Alpha(Pixels pixels) => Enumerable.Range(0, pixels.Width * pixels.Height)
+            .Sum(index => (long)pixels.Rgba[index * 4 + 3]);
+        Assert.True(Alpha(renderer.Composite(noFade)) > Alpha(rendered));
+
+        var snow = new ParticleEmitterSettings("snowflake", emitter.Options with
+            { Emitter = ParticleEmitterKind.Rain, Wobble = .2 });
+        engine.Execute(Command.Of("particle.emitter", snow, "fire"));
+        first = AnimationTimeline.AtFrame(engine.Current!, 0);
+        var snowfall = renderer.Composite(first);
+        Assert.True(Alpha(snowfall) > 0);
+        Assert.Equal(snowfall.Rgba, renderer.Composite(first with { TimelineSeconds = 2 }).Rgba);
+        var preview = first with { EmitterLoopSeconds = null };
+        Assert.False(renderer.Composite(preview).Rgba.SequenceEqual(renderer.Composite(preview with { TimelineSeconds = 8 }).Rgba));
+    }
+
+    [Fact]
+    public void ParticleEmitterUsesSharedEmbeddedSpriteAndShowsParticlesWhenStopped()
     {
         var renderer = new SkiaRenderer();
         var engine = new CommandEngine(renderer);
@@ -186,8 +225,10 @@ public sealed class AnimationMediaUpdatesTests
         engine.Execute(Command.Of("layer.create", new LayerArgs("rain", "Rain", LayerKind.ParticleEmitter,
             Transform: new(18, 12), EmitterSeed: 42)));
         var original = engine.Current!;
-        Assert.Contains(renderer.Composite(original).Rgba, value => value > 0);
-        Assert.All(renderer.Composite(AnimationTimeline.AtFrame(original, 0)).Rgba, value => Assert.Equal(0, value));
+        var stopped = renderer.Composite(original);
+        Assert.Contains(stopped.Rgba, value => value > 0);
+        Assert.Equal(stopped.Rgba, renderer.Composite(AnimationTimeline.AtFrame(original, 0)).Rgba);
+        Assert.NotNull(renderer.ParticleSprite(ParticleAsset.BuiltIns.Single(asset => asset.Id == "snowflake")));
 
         byte[] raster = [255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 128, 0, 0, 0, 0];
         byte[] png = renderer.EncodePng(new Pixels(2, 2, raster));
@@ -205,9 +246,9 @@ public sealed class AnimationMediaUpdatesTests
             Assert.Equal(("spark", 2, 2), (layer.Emitter!.AssetId, layer.Width, layer.Height));
             Assert.Equal(42, layer.Emitter.Options.Seed);
         });
-        var source = renderer.RasterizeLayer(current, current.Layers[0]);
-        Assert.Equal(raster, source.Pixels.Rgba);
-        Assert.NotNull(renderer.MoveGhost(current, current.Layers[0]));
+        var source = renderer.ParticleSprite(current.ParticleCatalog().Single(item => item.Id == "spark"));
+        Assert.Equal(raster, source!.Rgba);
+        Assert.Null(renderer.MoveGhost(current, current.Layers[0]));
         Assert.Contains(renderer.Composite(AnimationTimeline.WithAudioTime(current, .5)).Rgba, value => value != 0);
 
         string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".chop");
@@ -215,7 +256,7 @@ public sealed class AnimationMediaUpdatesTests
         {
             ProjectFile.Save(path, current);
             using (var archive = System.IO.Compression.ZipFile.OpenRead(path))
-                Assert.Equal(new[] { "particles/ember.png", "particles/glow.webp", "particles/mist-dot.png", "particles/raindrop.png", "particles/spark.png" },
+                Assert.Equal(new[] { "particles/ember.png", "particles/glow.webp", "particles/mist-dot.png", "particles/raindrop.png", "particles/snowflake.png", "particles/spark.png" },
                     archive.Entries.Where(entry => entry.FullName.StartsWith("particles/")).Select(entry => entry.FullName).Order().ToArray());
             var reopened = ProjectFile.Open(path);
             Assert.Equal(png, reopened.ParticleCatalog().Single(item => item.Id == "spark").Data);

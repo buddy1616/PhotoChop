@@ -164,6 +164,7 @@ public sealed record Document(string Id, int Width, int Height)
 {
     [JsonIgnore] public double TimelineSeconds { get; init; }
     [JsonIgnore] public bool AnimateEmitters { get; init; }
+    [JsonIgnore] public double? EmitterLoopSeconds { get; init; }
     public ParticleAsset[]? Particles { get; init; }
     public IEnumerable<ParticleAsset> ParticleCatalog()
     {
