@@ -75,6 +75,9 @@ public sealed partial class SkiaRenderer
                 }
             }
 
+            if (mask is not null && !vector && ordered.Length == 0 && backdropGlow is null &&
+                TryDrawDirectMaskedGroup(target, layer, world, region, mask, owner, maskOwner, paint)) return true;
+
             if (owner is not null)
             {
                 var latest = latestGroups.GetOrCreateValue(owner);

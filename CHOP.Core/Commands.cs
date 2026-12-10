@@ -22,9 +22,9 @@ public sealed record LayerArgs(string Id, string Name, LayerKind Kind, string? P
 public sealed record ImportArgs(string Id, string Name, byte[]? Png = null, string? Parent = null, string? Path = null);
 public sealed record PathArgs(string Path);
 /// <summary>Optional accelerated RGBA video frame. Premultiplied RGB is already composited against black.</summary>
-public readonly record struct VideoFrameRender(Pixels? Pixels, string Backend, bool Premultiplied = false);
+public readonly record struct VideoFrameRender(Pixels? Pixels, string Backend, bool Premultiplied = false, double? ReadbackMilliseconds = null);
 public readonly record struct ExportFrameProgress(int Completed, int Total, string? Backend = null,
-    double RenderMillisecondsPerFrame = 0, double EncoderMillisecondsPerFrame = 0);
+    double RenderMillisecondsPerFrame = 0, double EncoderMillisecondsPerFrame = 0, double? ReadbackMillisecondsPerFrame = null);
 public enum ImageExportFormat { Png, Jpeg, WebP, Svg, Ico, Psd, AnimatedWebP, Gif, AnimatedGif, Mp4 }
 public sealed record ExportArgs(string Path, ImageExportFormat Format = ImageExportFormat.Png, bool FlattenLayers = true, bool KeepLayersSeparate = true, bool? Loop = null);
 public sealed record ImageImportArgs(string Id, string Name, byte[]? Data = null, string? Path = null,

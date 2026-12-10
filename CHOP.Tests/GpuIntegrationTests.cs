@@ -298,6 +298,31 @@ public sealed class GpuIntegrationTests
         Assert.Equal(new byte[] { 0, 0, 0, 0 }, frame.Rgba.Skip(4 * 100).Take(4));
     }
 
+    [EglFact]
+    public void DirectMaskedRasterMatchesIsolatedGroupRendering()
+    {
+        using var egl = new EglContext();
+        var renderer = new SkiaRenderer { Diagnostics = new() };
+        var fill = new Layer("background", "Background", LayerKind.Fill)
+            { Width = 1024, Height = 1024, Color = "#FF283450" };
+        var pixels = new Pixels(40, 40, Enumerable.Range(0, 40 * 40 * 4).Select(i => (byte)(i * 37 % 253)).ToArray());
+        var art = new Layer("art", "Baked text", LayerKind.Raster)
+            { Pixels = pixels, Transform = new(2.25, 3.5, 1.3, 1.3) };
+        var group = new Layer("group", "Group", LayerKind.Group)
+        {
+            Placement = new(23, 19), Children = [art],
+            Mask = new(33, 38, Enumerable.Range(0, 33 * 38).Select(i => (byte)(i % 255)).ToArray(), Outside: 112)
+        };
+        var document = new Document("test", 1024, 1024)
+            { Color = new(ChannelColorMode.Rgb, ChannelDepth.Bit16), Layers = [fill, group] };
+        using var gpu = renderer.CreateGpuCompositor(egl.Skia);
+        var actual = Assert.IsType<Pixels>(gpu.Composite(document));
+        Assert.Contains(renderer.Diagnostics.Snapshot().Metrics, item => item.Name == "GPU direct masked group");
+        var fidelity = EffectBenchmarkReport.Compare(renderer.Composite(document), actual);
+        Assert.Equal(0, fidelity.MaxAlphaDelta);
+        Assert.InRange(fidelity.MaxPremultipliedColorDelta, 0, 2);
+    }
+
     private sealed class EglFactAttribute : FactAttribute
     {
         public EglFactAttribute()
