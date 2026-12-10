@@ -25,6 +25,13 @@ public static class ProjectFile
             ? document with { Timeline = new(new(), [AnimationTimeline.Capture(document)]) }
             : AnimationTimeline.AtKeyFrame(document, 0);
         AnimationTimeline.Validate(document.Timeline!);
+        bool hasParticles = document.Particles is { Length: > 0 } ||
+            document.AllLayers().Any(layer => layer.Kind == LayerKind.ParticleEmitter);
+        if (hasParticles)
+        {
+            document = document with { Particles = document.ParticleCatalog().ToArray() };
+            ValidateParticleCatalog(document);
+        }
         var full = Path.GetFullPath(path);
         var temp = Path.Combine(Path.GetDirectoryName(full)!, $".{Guid.NewGuid():N}.tmp");
         try
@@ -63,6 +70,14 @@ public static class ProjectFile
                     using var target = archive.CreateEntry(path).Open();
                     foreach (var plane in native.Planes) target.Write(plane);
                     return new(path, pixels.Width, pixels.Height, Color: native.Settings, Planes: native.Planes.Length);
+                }
+                foreach (var sprite in document.Particles ?? [])
+                {
+                    byte[] data = sprite.Data ?? throw new InvalidDataException("Missing particle image.");
+                    if (ParticleAsset.Identify(data) != sprite.Extension || (rasterBytes += data.LongLength) > MaxRasterBytes)
+                        throw new InvalidDataException("Invalid particle image format or resource size.");
+                    using var output = archive.CreateEntry(ParticlePath(sprite), CompressionLevel.NoCompression).Open();
+                    output.Write(data);
                 }
                 foreach (var layer in document.AllLayers())
                 {
@@ -129,7 +144,7 @@ public static class ProjectFile
                         frame.Layers.Any(state => state.Mix is { } mix && mix != new AudioMix() || state.TrackMixes is { Count: > 0 }))) ||
                     document.AllLayers().Any(layer => layer.Visualizer is { Circular: true } or { Thickness: > 0 } ||
                         layer.Effects.Any(effect => effect.Kind == EffectKind.Sharpen || effect.Replication?.Type == ReplicationType.ParticleEmitter));
-                int version = modern ? 18 : document.AllLayers().Any(layer => layer.Kind == LayerKind.Video) ? 17 : 16;
+                int version = hasParticles ? 19 : modern ? 18 : document.AllLayers().Any(layer => layer.Kind == LayerKind.Video) ? 17 : 16;
                 var json = JsonSerializer.SerializeToUtf8Bytes(new Manifest(version, document, resources, masks, shifts, layerChannels,
                     extraChannels, document.IccProfile is not null), Format.Json);
                 if (json.Length > MaxManifestBytes) throw new InvalidDataException("CHOP manifest exceeds the supported size.");
@@ -141,6 +156,26 @@ public static class ProjectFile
         finally
         {
             if (File.Exists(temp)) File.Delete(temp);
+        }
+    }
+
+    private static string ParticlePath(ParticleAsset sprite) => $"particles/{sprite.Id}.{sprite.Extension}";
+
+    private static void ValidateParticleCatalog(Document document)
+    {
+        var assets = document.Particles ?? [];
+        if (assets.Length > ParticleAsset.MaxCount) throw new InvalidDataException("Too many particle images.");
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var asset in assets)
+        {
+            if (asset is null || !ids.Add(asset.Id)) throw new InvalidDataException("Invalid or duplicate particle image.");
+            asset.Validate();
+        }
+        foreach (var layer in document.AllLayers().Where(layer => layer.Kind == LayerKind.ParticleEmitter))
+        {
+            var sprite = (layer.Emitter ?? throw new InvalidDataException("Missing emitter settings.")).Validate(document);
+            if (layer.Width != sprite.Width || layer.Height != sprite.Height)
+                throw new InvalidDataException("Invalid particle emitter dimensions.");
         }
     }
 
@@ -158,7 +193,7 @@ public static class ProjectFile
         using var stream = entry.Open();
         var manifest = JsonSerializer.Deserialize<Manifest>(stream, Format.Json)
             ?? throw new InvalidDataException("Invalid CHOP manifest.");
-        if (manifest.Version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12 or 13 or 14 or 15 or 16 or 17 or 18)) throw new InvalidDataException($"Unsupported CHOP version {manifest.Version}.");
+        if (manifest.Version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12 or 13 or 14 or 15 or 16 or 17 or 18 or 19)) throw new InvalidDataException($"Unsupported CHOP version {manifest.Version}.");
         var doc = manifest.Document ?? throw new InvalidDataException("Missing document.");
         if (manifest.Resources is null || doc.Layers is null || doc.Metadata is null ||
             !Format.ValidId(doc.Id) || doc.ColorSpace != "sRGB" || doc.PixelsPerInch is < 1 or > 100000 ||
@@ -421,7 +456,19 @@ public static class ProjectFile
             profile = new byte[(int)profileEntry.Length];
             profileData.ReadExactly(profile);
         }
-        var result = doc with { Channels = extra, Layers = doc.Layers.Select(Restore).ToArray(), IccProfile = profile };
+        ValidateParticleCatalog(doc);
+        var particles = doc.Particles?.Select(sprite =>
+        {
+            var particle = archive.GetEntry(ParticlePath(sprite)) ?? throw new InvalidDataException("Missing particle image.");
+            if (particle.Length is < 12 or > ParticleAsset.MaxBytes || (totalBytes += particle.Length) > MaxRasterBytes)
+                throw new InvalidDataException("Invalid particle image size.");
+            byte[] data = new byte[(int)particle.Length];
+            using var image = particle.Open();
+            image.ReadExactly(data);
+            if (ParticleAsset.Identify(data) != sprite.Extension) throw new InvalidDataException("Invalid particle image format.");
+            return sprite with { Data = data };
+        }).ToArray();
+        var result = doc with { Particles = particles, Channels = extra, Layers = doc.Layers.Select(Restore).ToArray(), IccProfile = profile };
         CheckLayoutTree(result.Layers);
         if (result.Timeline is { } timeline)
         {

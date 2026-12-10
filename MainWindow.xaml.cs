@@ -576,6 +576,7 @@ public partial class MainWindow : Window
         Item(newLayer, "Puppet", CreatePuppetGroup);
         Item(newLayer, "Audio…", ImportAudioLayer);
         Item(newLayer, "Video…", ImportVideoLayer);
+        Item(newLayer, "Particle Emitter", () => CreateLayer(LayerKind.ParticleEmitter));
         Item(newLayer, "QR Code…", CreateQrLayer);
         Item(newLayer, "Raster Layer", () => CreateLayer(LayerKind.Raster), "Ctrl+Shift+N");
         Item(newLayer, "Fill Layer…", () => CreateLayer(LayerKind.Fill));
@@ -1363,7 +1364,9 @@ public partial class MainWindow : Window
                 if (!ReferenceEquals(target, session.TimelineTween))
                     target = AnimationTimeline.WithAudioTime(target, keyedTime);
                 if (preview is not null && emitterTestTime is { } testTime)
-                    target = target with { TimelineSeconds = testTime };
+                    target = target with { TimelineSeconds = testTime, AnimateEmitters = true };
+                else if (timelinePlaying is null && target.AnimateEmitters)
+                    target = target with { TimelineSeconds = 0, AnimateEmitters = false };
                 var renderedVisual = session.Rendered is { } saved ? session.RenderedVisual ?? saved : null;
                 var move = gesture == "Move" ? moveOriginal : null;
                 var shift = selectionDragDelta;

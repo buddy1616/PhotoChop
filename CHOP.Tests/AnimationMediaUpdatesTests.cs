@@ -178,6 +178,55 @@ public sealed class AnimationMediaUpdatesTests
     }
 
     [Fact]
+    public void ParticleEmitterUsesSharedEmbeddedSpriteAndShowsSourceWhenStopped()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        engine.Execute(Command.Of("document.create", new NewArgs("project", 64, 60, Color: PixelBuffer.Rgba8)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("rain", "Rain", LayerKind.ParticleEmitter,
+            Transform: new(18, 12), EmitterSeed: 42)));
+        var original = engine.Current!;
+        Assert.Contains(renderer.Composite(original).Rgba, value => value > 0);
+        Assert.All(renderer.Composite(AnimationTimeline.AtFrame(original, 0)).Rgba, value => Assert.Equal(0, value));
+
+        byte[] raster = [255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 128, 0, 0, 0, 0];
+        byte[] png = renderer.EncodePng(new Pixels(2, 2, raster));
+        engine.Execute(Command.Of("particle.import", new ParticleImport("spark", "Spark", png)));
+        var webpSource = new Document("particle", 2, 2) { Color = PixelBuffer.Rgba8,
+            Layers = [new Layer("image", "Particle image", LayerKind.Raster) { Pixels = new(2, 2, raster) }] };
+        byte[] webp = renderer.ExportImage(webpSource, ImageExportFormat.WebP);
+        engine.Execute(Command.Of("particle.import", new ParticleImport("glow", "Glow", webp)));
+        var settings = engine.Current!.Layers.Single().Emitter! with { AssetId = "spark" };
+        engine.Execute(Command.Of("particle.emitter", settings, "rain"));
+        engine.Execute(Command.Of("layer.duplicate", "copy", "rain"));
+        var current = engine.Current!;
+        Assert.All(current.Layers, layer =>
+        {
+            Assert.Equal(("spark", 2, 2), (layer.Emitter!.AssetId, layer.Width, layer.Height));
+            Assert.Equal(42, layer.Emitter.Options.Seed);
+        });
+        var source = renderer.RasterizeLayer(current, current.Layers[0]);
+        Assert.Equal(raster, source.Pixels.Rgba);
+        Assert.NotNull(renderer.MoveGhost(current, current.Layers[0]));
+        Assert.Contains(renderer.Composite(AnimationTimeline.WithAudioTime(current, .5)).Rgba, value => value != 0);
+
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".chop");
+        try
+        {
+            ProjectFile.Save(path, current);
+            using (var archive = System.IO.Compression.ZipFile.OpenRead(path))
+                Assert.Equal(new[] { "particles/ember.png", "particles/glow.webp", "particles/mist-dot.png", "particles/raindrop.png", "particles/spark.png" },
+                    archive.Entries.Where(entry => entry.FullName.StartsWith("particles/")).Select(entry => entry.FullName).Order().ToArray());
+            var reopened = ProjectFile.Open(path);
+            Assert.Equal(png, reopened.ParticleCatalog().Single(item => item.Id == "spark").Data);
+            Assert.Equal(webp, reopened.ParticleCatalog().Single(item => item.Id == "glow").Data);
+            Assert.Equal(settings, reopened.Layers[0].Emitter);
+            Assert.Equal(renderer.Composite(current).Rgba, renderer.Composite(reopened).Rgba);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void CurvesAdjustAChosenChannelAndSharpenPreservesAlpha()
     {
         var renderer = new SkiaRenderer();

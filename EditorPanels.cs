@@ -30,6 +30,7 @@ public partial class MainWindow
             LayerKind.Group when Layer.PuppetPart is not null => "M 3,2 L 5,4 3,6 1,4 Z M 5,5 L 11,11 M 12,9 L 15,12 12,15 9,12 Z",
             LayerKind.Group => "M 1,4 L 1,13 15,13 15,5 8,5 6,3 1,3 Z",
             LayerKind.Video => "M 2,3 L 14,3 14,13 2,13 Z M 6,5 L 11,8 6,11 Z",
+            LayerKind.ParticleEmitter => "M 3,2 L 5,2 4,7 2,7 Z M 8,4 L 10,4 9,10 7,10 Z M 13,7 L 15,7 14,13 12,13 Z",
             LayerKind.Audio => "M 5,12 L 5,4 13,2 13,10 M 5,12 L 1,12 1,15 5,15 Z M 13,10 L 9,10 9,13 13,13 Z",
             LayerKind.Effect => "M 9,1 C 5,1 6,12 2,13 M 3,6 L 10,6 M 10,7 L 15,13 M 15,7 L 10,13",
             LayerKind.Rectangle or LayerKind.Ellipse => "M 8,1 L 15,14 1,14 Z",
@@ -362,20 +363,23 @@ public partial class MainWindow
         }
         string? parent = DestinationGroup();
         if (active?.Engine.Current is not { } doc) return;
+        if (kind == LayerKind.ParticleEmitter && point is null)
+            origin = new((doc.Width - ParticleAsset.Raindrop.Width) / 2d, (doc.Height - ParticleAsset.Raindrop.Height) / 2d);
         if (parent is not null)
         {
             active.Collapsed.Remove(parent);
-            if (typography is null && point is not null && Chop.Rendering.SkiaRenderer.WorldMatrix(doc.Layers, parent, SkiaSharp.SKMatrix.Identity) is { } matrix &&
+            if (typography is null && (point is not null || kind == LayerKind.ParticleEmitter) && Chop.Rendering.SkiaRenderer.WorldMatrix(doc.Layers, parent, SkiaSharp.SKMatrix.Identity) is { } matrix &&
                 matrix.TryInvert(out var inverse))
             {
                 var local = inverse.MapPoint((float)origin.X, (float)origin.Y);
                 origin = new(local.X, local.Y);
             }
         }
-        string name = kind switch { LayerKind.Raster => NextLayerName("Layer"), LayerKind.Fill => NextLayerName("Fill"), LayerKind.Group => NextLayerName("Group"), LayerKind.Effect => NextLayerName("Effect"), _ => kind.ToString() };
+        string name = kind switch { LayerKind.Raster => NextLayerName("Layer"), LayerKind.Fill => NextLayerName("Fill"), LayerKind.Group => NextLayerName("Group"), LayerKind.Effect => NextLayerName("Effect"), LayerKind.ParticleEmitter => NextLayerName("Particle Emitter"), _ => kind.ToString() };
         var args = new LayerArgs(id, name, kind, Parent: parent, Transform: new(origin.X, origin.Y),
             Width: width, Height: height, Text: text, Font: font, Size: size, Color: color, Typography: typography,
-            CanvasAlignedText: typography is not null, CornerRadius: cornerRadius);
+            CanvasAlignedText: typography is not null, CornerRadius: cornerRadius,
+            EmitterSeed: kind == LayerKind.ParticleEmitter ? Random.Shared.Next() : 0);
         if (kind == LayerKind.Text) { BeginTextEdit(args, null); return; }
         Run("layer.create", args, selectId: id);
     }
@@ -405,6 +409,12 @@ public partial class MainWindow
             header.Children.Add(MediaSourceButton(dialog, layer, () => { sourceReplaced = true; dialog.Close(); }));
         if (layer.Kind == LayerKind.Audio) AddAudioProperties(dialog, layer, header);
         if (layer.Kind == LayerKind.Video) AddVideoProperties(dialog, layer, header);
+        if (layer.Kind == LayerKind.ParticleEmitter)
+            header.Children.Add(Button("Emitter Settings…", () =>
+            {
+                if (session?.Engine.Current?.AllLayers().FirstOrDefault(item => item.Id == layer.Id) is { } current)
+                    EditParticleEmitter(current);
+            }));
         if (layer.Kind == LayerKind.QrCode) AddQrProperties(dialog, layer, header);
         var done = Button("Rename and close", () =>
         {

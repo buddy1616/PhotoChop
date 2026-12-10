@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace Chop.Core;
 
-public enum LayerKind { Raster, Text, Rectangle, Ellipse, Group, Fill, Effect, Chop, Path, Audio, QrCode, Video }
+public enum LayerKind { Raster, Text, Rectangle, Ellipse, Group, Fill, Effect, Chop, Path, Audio, QrCode, Video, ParticleEmitter }
 public sealed record LayerBatch(string[] Ids, ReorderArgs? Order = null, string[]? CopyIds = null);
 
 public enum Blend
@@ -97,7 +97,9 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
     public Blend Blend { get; init; }
     public bool PassThrough { get; init; }
     public bool InitiallyCollapsed { get; init; }
-    [JsonIgnore] public bool IsGeneratedArtwork => Kind is LayerKind.Audio or LayerKind.QrCode or LayerKind.Video;
+    public ParticleEmitterSettings? Emitter { get; init; }
+    [JsonIgnore] public Pixels? ParticlePixels { get; init; }
+    [JsonIgnore] public bool IsGeneratedArtwork => Kind is LayerKind.Audio or LayerKind.QrCode or LayerKind.Video or LayerKind.ParticleEmitter;
     [JsonIgnore] public double VideoGain { get; init; } = 1;
     public string? VideoAudioId { get; init; }
     public VideoSource? Video { get; init; }
@@ -161,6 +163,13 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
 public sealed record Document(string Id, int Width, int Height)
 {
     [JsonIgnore] public double TimelineSeconds { get; init; }
+    [JsonIgnore] public bool AnimateEmitters { get; init; }
+    public ParticleAsset[]? Particles { get; init; }
+    public IEnumerable<ParticleAsset> ParticleCatalog()
+    {
+        var saved = Particles ?? [];
+        return ParticleAsset.BuiltIns.Where(builtIn => saved.All(asset => asset.Id != builtIn.Id)).Concat(saved);
+    }
     public AutoMatrixLink[] AutoMatrixLinks { get; init; } = [];
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public AnimationTimeline? Timeline { get; init; }
     public GlobalLighting Lighting { get; init; } = new();

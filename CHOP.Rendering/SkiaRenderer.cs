@@ -509,6 +509,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 LayerKind.Audio => layer.Visualizer is { IsVisual: true } ? vectors.GetValue(layer, input =>
                     AudioRaster(input) ?? EmptyGeneratedRaster) : null,
                 LayerKind.Video => VideoMedia.Frame(layer),
+                LayerKind.ParticleEmitter => layer.ParticlePixels,
                 LayerKind.QrCode => vectors.GetValue(layer, input => RenderQrCode(input.QrCode ?? new(), input.Width)),
                 LayerKind.Fill => FillSource(layer, fillArea?.Width ?? layer.Width, fillArea?.Height ?? layer.Height),
                 LayerKind.Rectangle when layer.IsLayoutObject => LayoutObjectRaster(layer, layoutRotation),
@@ -519,6 +520,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
             frame = new(precision is null ? source : PixelBuffer.Convert(source, precision),
                 (fillArea?.X ?? raster?.X ?? layer.RasterX) - pad, (fillArea?.Y ?? raster?.Y ?? layer.RasterY) - pad);
         }
+        if (layer.TransformsEnabled && layer.Emitter is { } emitter) frame = Rain(frame, emitter.Options);
         if (layer.MaskEnabled && layer.Mask is { } mask) frame = MaskedRaster(frame, mask);
         using var coverage = VectorCoverage(layer.VectorMask, new(frame.X, frame.Y, frame.Pixels.Width, frame.Pixels.Height), SKMatrix.Identity);
         if (coverage is not null)
@@ -545,7 +547,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     public RasterEdit RasterizeLayer(Document document, Layer layer)
     {
-        if (layer.Effects.Any(effect => effect.Enabled && effect.Replication?.Type == ReplicationType.ParticleEmitter))
+        if (layer.Kind == LayerKind.ParticleEmitter || layer.Effects.Any(effect => effect.Enabled && effect.Replication?.Type == ReplicationType.ParticleEmitter))
             layer = PrepareEmitters(document.ReplaceLayer(layer.Id, layer)).AllLayers()
                 .FirstOrDefault(item => item.Id == layer.Id) ?? layer;
         if (document.Lighting is not { Kind: GlobalLightKind.Directional, Altitude: 45 })

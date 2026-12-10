@@ -20,7 +20,7 @@ public sealed record VectorShapeArgs(string Id, string Name, PointD[] Points, st
 public sealed record NewArgs(string Id, int Width, int Height, string? Background = null, double PixelsPerInch = 72, bool StarterLayers = false, ColorSettings? Color = null, bool StarterWhiteFill = false, string? StarterFillColor = null);
 public sealed record LayerArgs(string Id, string Name, LayerKind Kind, string? Parent = null,
     Transform? Transform = null, string Text = "Text", string Font = "Liberation Sans", double Size = 48,
-    string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null, bool CanvasAlignedText = false, double CornerRadius = 0);
+    string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null, bool CanvasAlignedText = false, double CornerRadius = 0, int EmitterSeed = 0);
 public sealed record ImportArgs(string Id, string Name, byte[]? Png = null, string? Parent = null, string? Path = null);
 public sealed record PathArgs(string Path);
 /// <summary>Optional accelerated RGBA video frame. Premultiplied RGB is already composited against black.</summary>
@@ -104,7 +104,7 @@ public sealed class CommandEngine(IRasterBackend backend)
 
     public bool Dirty => Stored is { } doc && !ReferenceEquals(doc, savedFloating) && (saved is null || doc.Width != saved.Width ||
         doc.Height != saved.Height || doc.PixelsPerInch != saved.PixelsPerInch || !ReferenceEquals(doc.Layers, saved.Layers) ||
-        !ReferenceEquals(doc.Metadata, saved.Metadata) || !ReferenceEquals(doc.Timeline, saved.Timeline) || doc.Lighting != saved.Lighting || doc.GlobalLightAngle != saved.GlobalLightAngle || !ReferenceEquals(doc.Guides, saved.Guides) || doc.GuidesLocked != saved.GuidesLocked || doc.Floating != saved.Floating || doc.ImageOrientation != saved.ImageOrientation ||
+        !ReferenceEquals(doc.Metadata, saved.Metadata) || !ReferenceEquals(doc.Particles, saved.Particles) || !ReferenceEquals(doc.Timeline, saved.Timeline) || doc.Lighting != saved.Lighting || doc.GlobalLightAngle != saved.GlobalLightAngle || !ReferenceEquals(doc.Guides, saved.Guides) || doc.GuidesLocked != saved.GuidesLocked || doc.Floating != saved.Floating || doc.ImageOrientation != saved.ImageOrientation ||
         doc.ImageFlip != saved.ImageFlip || doc.Color != saved.Color || !ReferenceEquals(doc.Channels, saved.Channels));
     public IReadOnlyList<string> LastImportWarnings { get; private set; } = [];
     public string? Path { get; private set; }
@@ -448,6 +448,8 @@ public sealed class CommandEngine(IRasterBackend backend)
         "audio.visualizer" => "Configure Audio Visualizer",
         "layer.importVideo" => "Import video and audio",
         "audio.samples" => "Edit Timeline Clips",
+        "particle.import" => "Import Particle Image",
+        "particle.emitter" => "Edit Particle Emitter",
         "audio.mix" => "Edit Audio Mix",
         "audio.replaceSource" => "Replace Audio Source",
         "video.replaceSource" => "Replace Video Source",
@@ -746,6 +748,8 @@ public sealed class CommandEngine(IRasterBackend backend)
         {
             if (history[i].Document.SelectionMask is { } selection && seenMaps.Add(selection.Bits))
                 size += selection.Bits.LongLength;
+            foreach (var asset in history[i].Document.Particles ?? [])
+                if (asset.Data is { } data && seenMaps.Add(data)) size += data.LongLength;
             foreach (var layer in history[i].Document.AllLayers())
             {
                 if (layer.AudioData is { } audio && seenMaps.Add(audio)) size += audio.LongLength;
@@ -1020,6 +1024,34 @@ public sealed class CommandEngine(IRasterBackend backend)
 
         switch (command.Name)
         {
+            case "particle.import":
+            {
+                var upload = command.Read<ParticleImport>();
+                if (!Format.ValidId(upload.Id) || doc.ParticleCatalog().Any(asset => string.Equals(asset.Id, upload.Id, StringComparison.OrdinalIgnoreCase)) ||
+                    doc.ParticleCatalog().Count() >= ParticleAsset.MaxCount)
+                    throw new InvalidDataException("Invalid or duplicate particle ID, or the particle library is full.");
+                string extension = ParticleAsset.Identify(upload.Data);
+                var spritePixels = backend.DecodeImage(upload.Data);
+                bool visible = false, transparent = false;
+                for (int i = 3; i < spritePixels.Rgba.Length && !(visible && transparent); i += 4)
+                {
+                    visible |= spritePixels.Rgba[i] != 0;
+                    transparent |= spritePixels.Rgba[i] != byte.MaxValue;
+                }
+                if (!visible || !transparent)
+                    throw new InvalidDataException("Choose a particle image with visible content and transparency.");
+                var particleAsset = new ParticleAsset(upload.Id, Name(upload.Name), extension, spritePixels.Width, spritePixels.Height) { Data = upload.Data };
+                particleAsset.Validate();
+                return doc with { Particles = [.. doc.Particles ?? [], particleAsset] };
+            }
+            case "particle.emitter":
+            {
+                var settings = command.Read<ParticleEmitterSettings>();
+                var particleAsset = settings.Validate(doc);
+                return Edit(layer => layer.Kind == LayerKind.ParticleEmitter ? layer with
+                { Emitter = settings, Width = particleAsset.Width, Height = particleAsset.Height }
+                    : throw new InvalidDataException("Select a particle emitter layer."));
+            }
             case "layer.importAudio":
             {
                 var input = command.Read<AudioImport>();
@@ -1579,6 +1611,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 NewId(create.Id);
                 CheckParent(create.Parent);
                 CheckTransform(create.Transform ?? new());
+                if (create.EmitterSeed < 0) throw new InvalidDataException("Use a nonnegative particle seed.");
                 if (!Enum.IsDefined(create.Kind) || create.Kind == LayerKind.Chop) throw new InvalidDataException("Unknown layer type.");
                 Format.Color(create.Color);
                 Range(create.CornerRadius, 0, Format.MaxDimension);
@@ -1591,10 +1624,13 @@ public sealed class CommandEngine(IRasterBackend backend)
                 {
                     Transform = create.Transform ?? new(), Text = create.Typography?.PlainText ?? create.Text, Typography = create.Typography,
                     Font = create.Font, Size = create.Size, TextBend = create.TextBend, Color = create.Color, CornerRadius = create.CornerRadius,
+                    Emitter = create.Kind == LayerKind.ParticleEmitter ? ParticleEmitterSettings.Create(create.EmitterSeed) : null,
                     QrCode = create.Kind == LayerKind.QrCode ? new QrCodeSettings() : null,
-                    Width = create.Kind == LayerKind.QrCode ? Math.Max(256, create.Width) :
+                    Width = create.Kind == LayerKind.ParticleEmitter ? ParticleAsset.Raindrop.Width :
+                        create.Kind == LayerKind.QrCode ? Math.Max(256, create.Width) :
                         create.Kind is LayerKind.Raster or LayerKind.Fill ? doc.Width : create.Width,
-                    Height = create.Kind == LayerKind.QrCode ? Math.Max(256, create.Width) :
+                    Height = create.Kind == LayerKind.ParticleEmitter ? ParticleAsset.Raindrop.Height :
+                        create.Kind == LayerKind.QrCode ? Math.Max(256, create.Width) :
                         create.Kind is LayerKind.Raster or LayerKind.Fill ? doc.Height : create.Height
                 };
                 var createdDocument = With(Insert(layers, create.Parent, null, createdLayer));

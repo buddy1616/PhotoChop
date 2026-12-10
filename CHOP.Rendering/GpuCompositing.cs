@@ -146,6 +146,7 @@ public sealed partial class SkiaRenderer
             var diagnostics = renderer.Diagnostics;
             using var timing = diagnostics?.Measure("GPU document composite (CPU wall time)");
             if (!CanCompositeOnGpu(document)) return false;
+            document = renderer.PrepareEmitters(document);
             if (context.IsAbandoned) throw new InvalidOperationException("Skia lost the OpenGL context.");
             if (Math.Max(document.Width, document.Height) > context.MaxRenderTargetSize) return false;
             if (cacheOwner is not null)
