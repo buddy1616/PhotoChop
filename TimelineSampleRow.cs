@@ -6,10 +6,13 @@ using Chop.Rendering;
 
 namespace PhotoChop;
 
-internal sealed class TimelineSampleRow(string layerId, int track, double duration, AudioClip clip, AudioSpectrum? spectrum, AudioSample[] samples, bool video = false)
+internal sealed class TimelineSampleRow(string layerId, int track, double duration, AudioClip clip, AudioSpectrum? spectrum, AudioSample[] samples, Layer? video = null)
     : FrameworkElement
 {
     private const double HandleSize = 7;
+    private readonly TimelineFilmstrip? filmstrip = video?.Video is { } source && video.VideoData is { } data
+        ? new(source, data, clip) : null;
+    private readonly HashSet<int> wantedFrames = [];
     private double playhead;
     private double hoverTime = -1;
     private double renderedWidth;
@@ -59,7 +62,9 @@ internal sealed class TimelineSampleRow(string layerId, int track, double durati
         context.PushClip(new RectangleGeometry(bounds));
         context.DrawRectangle(Brushes.DarkSlateGray, null, bounds);
         if (renderedWidth != ActualWidth) { silhouettes.Clear(); renderedWidth = ActualWidth; }
+        wantedFrames.Clear();
         foreach (var sample in Samples) DrawSample(context, sample, false);
+        filmstrip?.Request(this, wantedFrames);
         if (Ghost is { } ghost) DrawSample(context, ghost, true);
         foreach (var (time, ink) in new[] { (playhead, Brushes.White), (hoverTime, Brushes.Gold) })
             if (time >= 0)
@@ -73,7 +78,10 @@ internal sealed class TimelineSampleRow(string layerId, int track, double durati
         if (left >= ActualWidth || left + width <= 0 || width <= 0) return;
         var box = new Rect(left, 1, width, ActualHeight - 2);
         var outline = ghost ? Brushes.Gold : IsSelected?.Invoke(sample.Id) == true ? Brushes.DeepSkyBlue : Brushes.SlateGray;
-        context.DrawRectangle(video ? Brushes.DarkSlateBlue : Brushes.MidnightBlue, new Pen(outline, 1), box);
+        context.DrawRectangle(video is not null ? Brushes.DarkSlateBlue : Brushes.MidnightBlue, null, box);
+        if (!ghost && filmstrip is not null)
+            filmstrip.Draw(context, sample, box, ActualWidth, VisibleDuration, wantedFrames);
+        context.DrawRectangle(null, new Pen(outline, 1), box);
         if (spectrum is not null && !ghost)
         {
             if (!silhouettes.TryGetValue(sample.Id, out var geometry))

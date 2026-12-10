@@ -31,8 +31,10 @@ public partial class MainWindow
             audioSelectionLayer = null;
             audioSelection.Clear();
         }
+        // Show picture tracks above their companion audio, even in a short dock.
         var tracks = document?.AllLayers().Where(layer => layer.AudioClip?.OnTimeline == true &&
-            (layer.AudioData is not null || layer.Kind == LayerKind.Video)).ToArray() ?? [];
+            (layer.AudioData is not null || layer.Kind == LayerKind.Video))
+            .OrderBy(layer => layer.Kind == LayerKind.Video ? 0 : 1).ToArray() ?? [];
         double duration = AnimationTimeline.FrameCount(settings) / settings.FramesPerSecond;
         if (settings != displayedAudioSettings || tracks.Length != displayedAudioTracks.Length ||
             !tracks.Zip(displayedAudioTracks).All(pair => pair.First.Id == pair.Second.Id && pair.First.Name == pair.Second.Name &&
@@ -54,6 +56,8 @@ public partial class MainWindow
 
     private async Task AddTimelineSampleRows(Layer layer, double duration, bool restoreFocus)
     {
+        bool video = layer.Kind == LayerKind.Video;
+        string title = video ? $"Video · {layer.Name}" : layer.Name;
         var host = new StackPanel();
         timelineAudioTracks.Children.Add(host);
         host.Children.Add(new TextBlock { Text = layer.Name + " · Loading clips…" });
@@ -77,12 +81,12 @@ public partial class MainWindow
             var row = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
             var label = new TextBlock
             {
-                Text = drop ? "Drop for new track" : track == 0 ? layer.Name : $"{layer.Name} · {track + 1}",
-                ToolTip = layer.Name, Width = 120, TextTrimming = TextTrimming.CharacterEllipsis,
+                Text = drop ? "Drop for new track" : track == 0 ? title : $"{title} · {track + 1}",
+                ToolTip = title, Width = 120, TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
             };
             DockPanel.SetDock(label, System.Windows.Controls.Dock.Left);
-            if (drop || layer.Kind == LayerKind.Video) row.Children.Add(label);
+            if (drop || video) row.Children.Add(label);
             else
             {
                 var header = new StackPanel { Width = 120 };
@@ -102,7 +106,7 @@ public partial class MainWindow
                 row.Children.Add(header);
             }
             var waveform = new TimelineSampleRow(layer.Id, track, duration, layer.AudioClip!, spectrum,
-                samples.Where(item => item.Track == track).ToArray(), video: layer.Kind == LayerKind.Video) { Height = drop ? 22 : 40 };
+                samples.Where(item => item.Track == track).ToArray(), video && !drop ? layer : null) { Height = drop ? 22 : 40 };
             row.Children.Add(waveform);
             host.Children.Add(row);
             sampleRows.Add(waveform);
