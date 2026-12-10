@@ -421,6 +421,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "audio.mix" => "Edit Audio Mix",
         "audio.replaceSource" => "Replace Audio Source",
         "video.replaceSource" => "Replace Video Source",
+        "timeline.sliceAll" => "Slice All Tracks",
         "audio.clip" => "Edit Audio Clip",
         "audio.time" => "Set Audio Time",
         "timeline.insertKey" => "Insert Timeline Keyframe",
@@ -801,6 +802,23 @@ public sealed class CommandEngine(IRasterBackend backend)
             if (checkLock) EnsureEditable(layers, layer.Id);
             return With(Update(layers, layer.Id, edit));
         }
+        Document DetachMovedClipping(Document result, bool force = false)
+        {
+            var target = Wanted();
+            var updated = result.AllLayers().First(item => item.Id == target.Id);
+            if (!force && ReferenceEquals(target, updated)) return result;
+            var parentId = ParentOf(layers, target.Id);
+            var siblings = parentId is null ? layers : doc.AllLayers().First(item => item.Id == parentId).Children;
+            int index = Array.FindIndex(siblings, item => item.Id == target.Id);
+            // A moved clipped layer cannot become the new clipping base for the layers above it.
+            for (int i = index; i < siblings.Length && (i == index || siblings[i].Clipped); i++)
+            {
+                if (!siblings[i].Clipped) continue;
+                var layer = result.AllLayers().First(item => item.Id == siblings[i].Id);
+                result = result.ReplaceLayer(layer.Id, layer with { Clipped = false });
+            }
+            return result;
+        }
         Layer LayoutParent(string? id) => doc.AllLayers().FirstOrDefault(layer => layer.Id == id && layer.IsLayoutGroup)
             ?? throw new InvalidDataException("Select a layout group.");
         Layer ConfigureLayout(Layer layer, LayoutSettings settings, string? parent)
@@ -1045,6 +1063,14 @@ public sealed class CommandEngine(IRasterBackend backend)
                     mixes[track] = editMix.Mix;
                     return layer with { AudioTrackMixes = mixes };
                 });
+            }
+            case "timeline.sliceAll":
+            {
+                var changes = command.Read<Dictionary<string, AudioSample[]>>();
+                var updated = doc;
+                foreach (var (layerId, slicedSamples) in changes)
+                    updated = Apply(updated, Command.Of("audio.samples", slicedSamples, layerId));
+                return updated;
             }
             case "audio.samples":
                 var samples = command.Read<AudioSample[]>();
@@ -1708,7 +1734,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 Range(contentDelta.X, -1_000_000, 1_000_000);
                 Range(contentDelta.Y, -1_000_000, 1_000_000);
                 if (contentDelta == default) return doc;
-                return Edit(layer =>
+                return DetachMovedClipping(Edit(layer =>
                 {
                     if (layer.PuppetPart is { } puppetPart)
                     {
@@ -1741,7 +1767,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                     }
                     RequireEditableSubtree(layers, [layer]);
                     return backend.MoveLayerContent(doc, layer, contentDelta);
-                });
+                }));
             case "layer.align":
             {
                 var alignment = command.Read<LayerAlignment>();
@@ -1771,13 +1797,14 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var movement = command.Read<PointD>();
                 Range(movement.X, -1000000, 1000000);
                 Range(movement.Y, -1000000, 1000000);
-                return Edit(layer =>
+                if (movement == default) return doc;
+                return DetachMovedClipping(Edit(layer =>
                 {
                     if (layer.IsLayoutObject)
                         return LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, layer.Id)), layer,
                             layer.Transform with { X = layer.Transform.X + movement.X, Y = layer.Transform.Y + movement.Y });
                     return layer.TranslatePlacement(movement);
-                });
+                }));
             case "layer.pasteTransformAll":
             {
                 var pasteKeyTransform = command with { Name = "layer.pasteTransform", KeyFrame = null };
@@ -1899,7 +1926,8 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var maskDelta = command.Read<PointD>();
                 Range(maskDelta.X, -1_000_000, 1_000_000);
                 Range(maskDelta.Y, -1_000_000, 1_000_000);
-                return WarpMask(MaskBounds(), PuppetRig.Translation(maskDelta.X, maskDelta.Y));
+                if (maskDelta == default) return doc;
+                return DetachMovedClipping(WarpMask(MaskBounds(), PuppetRig.Translation(maskDelta.X, maskDelta.Y)));
             case "mask.flip":
                 var maskBox = MaskBounds();
                 bool flipMaskX = command.Read<FlipArgs>().Horizontal;
@@ -2139,12 +2167,16 @@ public sealed class CommandEngine(IRasterBackend backend)
                         var target = Wanted();
                         EnsureEditable(layers, target.Id);
                         if (target.Kind != LayerKind.Raster || target.Pixels is null) return doc;
-                        floating = new FloatingPixels(target.Id, floatingArea, doc.SelectionMask, 0, 0);
+                        if (backend.SelectedContentBounds(doc, target, floatingArea) is not { } content) return doc;
+                        var mask = content == floatingArea ? doc.SelectionMask : doc.SelectionMask is { } sourceMask
+                            ? PixelSelection.CreateCoverage(content, sourceMask.Amount).Mask : null;
+                        floating = new FloatingPixels(target.Id, content, mask, 0, 0);
                     }
                     else if (floating.LayerId != command.Target) throw new InvalidDataException("Commit the floating pixels before moving another layer.");
                     var floatingSource = doc with { Selection = floating.Source, SelectionMask = floating.Mask };
-                    return TranslateSelection(floatingSource, checked(floating.X + dx), checked(floating.Y + dy)) with
+                    var shiftedPixels = TranslateSelection(floatingSource, checked(floating.X + dx), checked(floating.Y + dy)) with
                     { Floating = floating with { X = checked(floating.X + dx), Y = checked(floating.Y + dy) } };
+                    return doc.Floating is null ? DetachMovedClipping(shiftedPixels, force: true) : shiftedPixels;
                 }
                 var selectedLayer = Wanted();
                 EnsureEditable(layers, selectedLayer.Id);

@@ -7,6 +7,48 @@ namespace Chop.Tests;
 public sealed class InteractiveMoveTests
 {
     [Fact]
+    public void MovingSelectedPixelsTightensTheMarqueeBeforeTranslation()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        byte[] rgba = [255, 0, 0, 255, 255, 0, 0, 255];
+        var layer = new Layer("art", "Art", LayerKind.Raster)
+            { Pixels = new(2, 1, rgba), RasterX = 4, RasterY = 5 };
+        var doc = new Document("test", 32, 32) { Layers = [layer], Selection = new Area(1, 1, 20, 20) };
+        var moved = engine.Preview(doc, Command.Of("layer.moveSelection", new PointD(3, 2), layer.Id));
+        Assert.Equal(new Area(4, 5, 2, 1), moved.Floating!.Source);
+        Assert.Equal(new Area(7, 7, 2, 1), moved.Selection);
+        var nudged = engine.Preview(moved, Command.Of("layer.moveSelection", new PointD(1, 0), layer.Id));
+        Assert.Equal(new Area(8, 7, 2, 1), nudged.Selection);
+        Assert.Equal(rgba, renderer.Composite(nudged).Rgba.AsSpan((7 * 32 + 8) * 4, 8).ToArray());
+    }
+
+    [Theory]
+    [InlineData("layer.moveContent", "base")]
+    [InlineData("layer.moveContent", "clip")]
+    [InlineData("mask.move", "base")]
+    [InlineData("mask.move", "clip")]
+    public void MovingLayersOrMasksReleasesAffectedClipping(string command, string id)
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        Layer Make(string layerId, bool clipped = false) => new(layerId, layerId, LayerKind.Raster)
+        {
+            Pixels = new(2, 2, Enumerable.Repeat(byte.MaxValue, 16).ToArray()),
+            Mask = new(2, 2, [255, 255, 255, 255]), Clipped = clipped
+        };
+        var doc = new Document("test", 16, 16)
+        {
+            Layers = [Make("base"), Make("clip", true), Make("upper", true), Make("other"), Make("unrelated", true)]
+        };
+        var moved = engine.Preview(doc, Command.Of(command, new PointD(1, 1), id));
+        Assert.False(moved.Layers[1].Clipped);
+        Assert.False(moved.Layers[2].Clipped);
+        Assert.True(moved.Layers[4].Clipped);
+        Assert.True(doc.Layers[1].Clipped);
+    }
+
+    [Fact]
     public void MovingAndTransformingTextPreservesEditingAndEffects()
     {
         var engine = new CommandEngine(new SkiaRenderer());

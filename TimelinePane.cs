@@ -15,7 +15,7 @@ public partial class MainWindow
 {
     private const string TimelinePaneName = "Timeline";
     private readonly TextBox timelineKeys = new() { Width = 60 };
-    private readonly TextBox timelineDuration = new() { Width = 68 };
+    private readonly TextBox timelineDuration = new() { Width = 100 };
     private readonly ComboBox timelineDurationUnit = new() { ItemsSource = new[] { "Seconds", "Minutes", "Frames" }, SelectedIndex = 0 };
     private readonly TextBox timelineFps = new() { Width = 60 };
     private readonly CheckBox timelineLoop = new() { Content = "Loop", VerticalAlignment = VerticalAlignment.Center };
@@ -38,6 +38,8 @@ public partial class MainWindow
     private bool seekingTimeline;
     private TimelineSettings? lastTimelineSettings;
     private Session? lastTimelineSession;
+    private double exactDurationField;
+    private string? formattedDurationField;
 
     private FrameworkElement BuildTimelinePane()
     {
@@ -63,9 +65,10 @@ public partial class MainWindow
                 return;
             }
             double scale = (string)e.RemovedItems[0]! switch { "Minutes" => 60, "Frames" => 1 / fps, _ => 1 };
+            if (timelineDuration.Text == formattedDurationField) value = exactDurationField;
             double converted = value * scale / DurationUnitScale(fps);
             if (timelineDurationUnit.SelectedIndex == 2) converted = Math.Round(converted);
-            timelineDuration.Text = converted.ToString("G12", CultureInfo.CurrentCulture);
+            SetDurationField(converted);
         };
         panel.Children.Add(settings);
         timelineGraph.Margin = new Thickness(120, 0, 0, 0);
@@ -117,6 +120,7 @@ public partial class MainWindow
             Item(menu, "Insert Keyframe at Cursor", () => EditTimelineKey(at, true)).IsEnabled = key < 0 &&
                 AnimationTimeline.KeyPosition(settings, AnimationTimeline.KeyAt(settings, frame)) != frame;
             if (key >= 0) Item(menu, "Delete Keyframe", () => EditTimelineKey(at, false)).IsEnabled = settings.KeyFrames > 1;
+            AddSliceAllMenu(menu, timelineGraph.TimeAt(x));
             menu.PlacementTarget = timelineGraph;
             menu.IsOpen = true;
             e.Handled = true;
@@ -229,7 +233,8 @@ public partial class MainWindow
         {
             int keys = int.Parse(timelineKeys.Text, CultureInfo.CurrentCulture);
             double fps = double.Parse(timelineFps.Text, CultureInfo.CurrentCulture);
-            double duration = double.Parse(timelineDuration.Text, CultureInfo.CurrentCulture);
+            double duration = timelineDuration.Text == formattedDurationField ? exactDurationField
+                : double.Parse(timelineDuration.Text, CultureInfo.CurrentCulture);
             double frames = timelineDurationUnit.SelectedIndex == 2 ? duration
                 : Math.Round(duration * DurationUnitScale(fps) * fps, MidpointRounding.AwayFromZero);
             var settings = AnimationTimeline.EvenlySpaced(keys, fps, frames, timelineLoop.IsChecked == true);
@@ -245,7 +250,14 @@ public partial class MainWindow
         int frames = AnimationTimeline.FrameCount(settings);
         double duration = timelineDurationUnit.SelectedIndex == 2 ? frames
             : frames / settings.FramesPerSecond / DurationUnitScale(settings.FramesPerSecond);
-        timelineDuration.Text = duration.ToString("G12", CultureInfo.CurrentCulture);
+        SetDurationField(duration);
+    }
+
+    private void SetDurationField(double duration)
+    {
+        exactDurationField = duration;
+        formattedDurationField = duration.ToString("0.####", CultureInfo.CurrentCulture);
+        timelineDuration.Text = formattedDurationField;
     }
 
     private void RefreshTimeline()
@@ -492,7 +504,9 @@ internal sealed class TimelineGraph : FrameworkElement
 
     private double At(int frame) => (frame / settings.FramesPerSecond - start) / length * ActualWidth;
 
-    public int FrameAt(double x) => Math.Clamp((int)Math.Round((start + x / Math.Max(1, ActualWidth) * length) *
+    public double TimeAt(double x) => start + Math.Clamp(x / Math.Max(1, ActualWidth), 0, 1) * length;
+
+    public int FrameAt(double x) => Math.Clamp((int)Math.Round(TimeAt(x) *
         settings.FramesPerSecond), 0, AnimationTimeline.FrameCount(settings) - 1);
 
     public int HitKey(double x)
