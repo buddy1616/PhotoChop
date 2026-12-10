@@ -88,7 +88,7 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
 
     public static TimelineKeyFrame Capture(Document doc) => new(doc.AllLayers().Select(layer => new LayerKeyState(
         layer.Id, layer.Visible, layer.Opacity, layer.FillOpacity, layer.TransformsEnabled, layer.Transform, layer.Placement,
-        layer.ImagePlacement, layer.PuppetPart?.Joint, layer.Effects.ToDictionary(effect => effect.Id, effect => effect.Enabled), layer.PuppetPart?.ActiveVariant, layer.PuppetPart?.Mesh, layer.Kind == LayerKind.Audio ? layer.AudioTime : null)).ToArray());
+        layer.ImagePlacement, layer.PuppetPart?.Joint, layer.Effects.ToDictionary(effect => effect.Id, effect => effect.Enabled), layer.PuppetPart?.ActiveVariant, layer.PuppetPart?.Mesh, layer.Kind is LayerKind.Audio or LayerKind.Video ? layer.AudioTime : null)).ToArray());
 
     public static void ValidateSettings(TimelineSettings settings)
     {
@@ -221,6 +221,13 @@ public sealed record AnimationTimeline(TimelineSettings Settings, TimelineKeyFra
                 {
                     var children = Update(layer.Children);
                     return ReferenceEquals(children, layer.Children) ? layer : layer with { Children = children };
+                }
+                if (layer.Kind == LayerKind.Video && layer.Video is { } video && layer.AudioClip is { OnTimeline: true } videoClip)
+                {
+                    var sample = AudioSample.Resolve(layer, video.Duration).OrderByDescending(item => item.Track)
+                        .Select(item => item.At(seconds, videoClip.TrimStart, videoClip.End(video.Duration)))
+                        .FirstOrDefault(item => item.HasValue);
+                    return layer with { AudioTime = sample?.SourceTime ?? -1, VideoGain = sample?.Gain ?? 0 };
                 }
                 if (layer.AudioClip is not { OnTimeline: true } clip || layer.Visualizer is not { IsVisual: true } && !sources.Contains(layer.Id))
                     return layer;

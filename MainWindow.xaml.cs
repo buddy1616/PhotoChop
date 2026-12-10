@@ -565,6 +565,7 @@ public partial class MainWindow : Window
         };
         Item(newLayer, "Puppet", CreatePuppetGroup);
         Item(newLayer, "Audio…", ImportAudioLayer);
+        Item(newLayer, "Video…", ImportVideoLayer);
         Item(newLayer, "QR Code…", CreateQrLayer);
         Item(newLayer, "Raster Layer", () => CreateLayer(LayerKind.Raster));
         Item(newLayer, "Fill Layer…", () => CreateLayer(LayerKind.Fill));

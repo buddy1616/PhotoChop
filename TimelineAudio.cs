@@ -31,11 +31,13 @@ public partial class MainWindow
             audioSelectionLayer = null;
             audioSelection.Clear();
         }
-        var tracks = TimelineAudioLayers(document);
+        var tracks = document?.AllLayers().Where(layer => layer.AudioClip?.OnTimeline == true &&
+            (layer.AudioData is not null || layer.Kind == LayerKind.Video)).ToArray() ?? [];
         double duration = AnimationTimeline.FrameCount(settings) / settings.FramesPerSecond;
         if (settings != displayedAudioSettings || tracks.Length != displayedAudioTracks.Length ||
             !tracks.Zip(displayedAudioTracks).All(pair => pair.First.Id == pair.Second.Id && pair.First.Name == pair.Second.Name &&
                 pair.First.AudioClip == pair.Second.AudioClip && ReferenceEquals(pair.First.AudioData, pair.Second.AudioData) &&
+                ReferenceEquals(pair.First.VideoData, pair.Second.VideoData) &&
                 ReferenceEquals(pair.First.AudioSamples, pair.Second.AudioSamples) &&
                 ReferenceEquals(pair.First.AudioTrackMixes, pair.Second.AudioTrackMixes)))
         {
@@ -54,16 +56,16 @@ public partial class MainWindow
     {
         var host = new StackPanel();
         timelineAudioTracks.Children.Add(host);
-        host.Children.Add(new TextBlock { Text = layer.Name + " · Loading waveform…" });
+        host.Children.Add(new TextBlock { Text = layer.Name + " · Loading clips…" });
         AudioSpectrum? spectrum = null;
         string? errorText = null;
-        try { spectrum = await Task.Run(() => AudioSpectrum.Read(layer.AudioData!)); }
+        try { if (layer.AudioData is { } bytes) spectrum = await Task.Run(() => AudioSpectrum.Read(bytes)); }
         catch (Exception error) when (error is IOException or InvalidDataException) { errorText = error.Message; }
         if (!timelineAudioTracks.Children.Contains(host)) return;
         host.Children.Clear();
         if (errorText is not null)
             host.Children.Add(new TextBlock { Text = layer.Name + " · " + errorText });
-        var samples = AudioSample.Resolve(layer, spectrum?.Duration ?? duration);
+        var samples = AudioSample.Resolve(layer, layer.Video?.Duration ?? spectrum?.Duration ?? duration);
         var tracks = samples.Select(item => item.Track).Distinct().Order().ToArray();
         if (tracks.Length == 0) tracks = [0];
         foreach (int track in tracks)
@@ -80,7 +82,7 @@ public partial class MainWindow
                 VerticalAlignment = VerticalAlignment.Center
             };
             DockPanel.SetDock(label, System.Windows.Controls.Dock.Left);
-            if (drop) row.Children.Add(label);
+            if (drop || layer.Kind == LayerKind.Video) row.Children.Add(label);
             else
             {
                 var header = new StackPanel { Width = 120 };
@@ -100,7 +102,7 @@ public partial class MainWindow
                 row.Children.Add(header);
             }
             var waveform = new TimelineSampleRow(layer.Id, track, duration, layer.AudioClip!, spectrum,
-                samples.Where(item => item.Track == track).ToArray()) { Height = drop ? 22 : 40 };
+                samples.Where(item => item.Track == track).ToArray(), video: layer.Kind == LayerKind.Video) { Height = drop ? 22 : 40 };
             row.Children.Add(waveform);
             host.Children.Add(row);
             sampleRows.Add(waveform);

@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace Chop.Core;
 
-public enum LayerKind { Raster, Text, Rectangle, Ellipse, Group, Fill, Effect, Chop, Path, Audio, QrCode }
+public enum LayerKind { Raster, Text, Rectangle, Ellipse, Group, Fill, Effect, Chop, Path, Audio, QrCode, Video }
 public sealed record LayerBatch(string[] Ids, ReorderArgs? Order = null, string[]? CopyIds = null);
 
 public enum Blend
@@ -97,7 +97,11 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
     public Blend Blend { get; init; }
     public bool PassThrough { get; init; }
     public bool InitiallyCollapsed { get; init; }
-    [JsonIgnore] public bool IsGeneratedArtwork => Kind is LayerKind.Audio or LayerKind.QrCode;
+    [JsonIgnore] public bool IsGeneratedArtwork => Kind is LayerKind.Audio or LayerKind.QrCode or LayerKind.Video;
+    [JsonIgnore] public double VideoGain { get; init; } = 1;
+    public string? VideoAudioId { get; init; }
+    public VideoSource? Video { get; init; }
+    [JsonIgnore] public byte[]? VideoData { get; init; }
     public AudioVisualizer? Visualizer { get; init; }
     public AudioSample[]? AudioSamples { get; init; }
     public AudioMix? AudioMix { get; init; }

@@ -128,7 +128,7 @@ public partial class MainWindow
                 Save([.. all.Where(item => !ids.Contains(item.Id)), AudioSample.Merge(selected)]);
             };
             menu.Items.Add(merge);
-            var remove = new MenuItem { Header = "Delete Audio Sample", IsEnabled = selected.Length != 0, InputGestureText = "Delete" };
+            var remove = new MenuItem { Header = "Delete Clip", IsEnabled = selected.Length != 0, InputGestureText = "Delete" };
             remove.Click += (_, _) => Delete();
             menu.Items.Add(remove);
             menu.PlacementTarget = row;

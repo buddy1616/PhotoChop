@@ -6,7 +6,7 @@ using Chop.Rendering;
 
 namespace PhotoChop;
 
-internal sealed class TimelineSampleRow(string layerId, int track, double duration, AudioClip clip, AudioSpectrum? spectrum, AudioSample[] samples)
+internal sealed class TimelineSampleRow(string layerId, int track, double duration, AudioClip clip, AudioSpectrum? spectrum, AudioSample[] samples, bool video = false)
     : FrameworkElement
 {
     private const double HandleSize = 7;
@@ -73,7 +73,7 @@ internal sealed class TimelineSampleRow(string layerId, int track, double durati
         if (left >= ActualWidth || left + width <= 0 || width <= 0) return;
         var box = new Rect(left, 1, width, ActualHeight - 2);
         var outline = ghost ? Brushes.Gold : IsSelected?.Invoke(sample.Id) == true ? Brushes.DeepSkyBlue : Brushes.SlateGray;
-        context.DrawRectangle(Brushes.MidnightBlue, new Pen(outline, 1), box);
+        context.DrawRectangle(video ? Brushes.DarkSlateBlue : Brushes.MidnightBlue, new Pen(outline, 1), box);
         if (spectrum is not null && !ghost)
         {
             if (!silhouettes.TryGetValue(sample.Id, out var geometry))

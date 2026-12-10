@@ -45,12 +45,12 @@ public sealed partial class SkiaRenderer
                 File.WriteAllBytes(name, audio[i].AudioData!);
                 Args("-i", name);
             }
-            if (audio.Length == 0) Args("-an");
+            if (BuildAudioFilter(document, audio, count / fps) is not { } mix) Args("-an");
             else
             {
-                string tracks = string.Concat(Enumerable.Range(1, audio.Length).Select(i => $"[{i}:a]"));
-                string mix = audio.Length == 1 ? "[1:a]apad[audio]" : $"{tracks}amix=inputs={audio.Length},apad[audio]";
-                Args("-filter_complex", mix, "-map", "0:v", "-map", "[audio]", "-c:a", "aac",
+                string filterPath = Path.Combine(audioDirectory!, "timeline-filters.txt");
+                File.WriteAllText(filterPath, mix);
+                Args("-filter_complex_script", filterPath, "-map", "0:v", "-map", "[audio]", "-c:a", "aac",
                     "-t", (count / fps).ToString("G", CultureInfo.InvariantCulture));
             }
             Args("-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",

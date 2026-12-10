@@ -75,6 +75,14 @@ public static class ProjectFile
                         using var audioEntry = archive.CreateEntry($"audio/{layer.Id}.bin").Open();
                         audioEntry.Write(audio);
                     }
+                    if (layer.Kind == LayerKind.Video)
+                    {
+                        VideoSource.ValidateData(layer.VideoData);
+                        rasterBytes += layer.VideoData!.Length;
+                        if (rasterBytes > MaxRasterBytes) throw new InvalidDataException("Project resources exceed the supported size.");
+                        using var video = archive.CreateEntry($"video/{layer.Id}.mp4", CompressionLevel.NoCompression).Open();
+                        video.Write(layer.VideoData);
+                    }
                     if (layer.Pixels is { } pixels)
                         resources.Add(layer.Id, WritePixels($"pixels/{layer.Id}", pixels));
                     if (layer.SourceChannels is { } source)
@@ -115,7 +123,7 @@ public static class ProjectFile
                     using var output = archive.CreateEntry(ProfilePath).Open();
                     output.Write(profile);
                 }
-                var json = JsonSerializer.SerializeToUtf8Bytes(new Manifest(16, document, resources, masks, shifts, layerChannels,
+                var json = JsonSerializer.SerializeToUtf8Bytes(new Manifest(document.AllLayers().Any(layer => layer.Kind == LayerKind.Video) ? 17 : 16, document, resources, masks, shifts, layerChannels,
                     extraChannels, document.IccProfile is not null), Format.Json);
                 if (json.Length > MaxManifestBytes) throw new InvalidDataException("CHOP manifest exceeds the supported size.");
                 using var manifest = archive.CreateEntry("manifest.json").Open();
@@ -143,7 +151,7 @@ public static class ProjectFile
         using var stream = entry.Open();
         var manifest = JsonSerializer.Deserialize<Manifest>(stream, Format.Json)
             ?? throw new InvalidDataException("Invalid CHOP manifest.");
-        if (manifest.Version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12 or 13 or 14 or 15 or 16)) throw new InvalidDataException($"Unsupported CHOP version {manifest.Version}.");
+        if (manifest.Version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12 or 13 or 14 or 15 or 16 or 17)) throw new InvalidDataException($"Unsupported CHOP version {manifest.Version}.");
         var doc = manifest.Document ?? throw new InvalidDataException("Missing document.");
         if (manifest.Resources is null || doc.Layers is null || doc.Metadata is null ||
             !Format.ValidId(doc.Id) || doc.ColorSpace != "sRGB" || doc.PixelsPerInch is < 1 or > 100000 ||
@@ -236,6 +244,15 @@ public static class ProjectFile
                 if (layer.AudioSamples is { } samples) AudioSample.Validate(samples);
                 if (!double.IsFinite(layer.AudioTime) || layer.AudioTime < 0)
                     throw new InvalidDataException("Invalid audio time.");
+            }
+            if (layer.Kind == LayerKind.Video)
+            {
+                (layer.Video ?? throw new InvalidDataException("Missing video metadata.")).Validate();
+                if (layer.Width != layer.Video.Width || layer.Height != layer.Video.Height ||
+                    !double.IsFinite(layer.AudioTime) || layer.AudioTime < 0 || layer.AudioTime > layer.Video.Duration)
+                    throw new InvalidDataException("Invalid video layer dimensions or time.");
+                layer.AudioClip?.Validate();
+                if (layer.AudioSamples is { } clips) AudioSample.Validate(clips);
             }
             if (layer.PassThrough && layer.Kind != LayerKind.Group)
                 throw new InvalidDataException("Only groups can use pass-through blending.");
@@ -363,7 +380,18 @@ public static class ProjectFile
                 audioStream.ReadExactly(audioData);
                 if (AudioLayer.Identify(audioData) != layer.AudioFormat) throw new InvalidDataException("Invalid embedded audio format.");
             }
-            var restored = layer with { Effects = layer.Effects.Select(effect => effect.NormalizeNoise()).ToArray(), AudioData = audioData, Pixels = pixels, Mask = mask, PixelShifts = shifts, SourceChannels = source,
+            byte[]? videoData = null;
+            if (layer.Kind == LayerKind.Video)
+            {
+                var video = archive.GetEntry($"video/{layer.Id}.mp4") ?? throw new InvalidDataException("Missing embedded video.");
+                if (video.Length is < 12 or > VideoSource.MaxBytes || (totalBytes += video.Length) > MaxRasterBytes)
+                    throw new InvalidDataException("Invalid embedded video size.");
+                videoData = new byte[(int)video.Length];
+                using var stream = video.Open();
+                stream.ReadExactly(videoData);
+                VideoSource.ValidateData(videoData);
+            }
+            var restored = layer with { VideoData = videoData, Effects = layer.Effects.Select(effect => effect.NormalizeNoise()).ToArray(), AudioData = audioData, Pixels = pixels, Mask = mask, PixelShifts = shifts, SourceChannels = source,
                 Children = layer.Children.Select(Restore).ToArray() };
             return restored.Puppet is not null ? PuppetRig.Synchronize(restored) : restored;
         }

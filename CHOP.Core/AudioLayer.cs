@@ -15,7 +15,7 @@ public static class AudioLayer
         throw new InvalidDataException("Choose an MP3 or WAV audio file.");
     }
 
-    internal static byte[] Read(string path)
+    public static byte[] Read(string path)
     {
         using var stream = File.OpenRead(path);
         if (stream.Length is < 12 or > MaxBytes) throw new InvalidDataException("Audio must be between 12 bytes and 128 MiB.");
