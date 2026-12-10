@@ -412,8 +412,10 @@ public partial class MainWindow
         session.TimelineDisplayFrame = frame;
         var keyed = session.Engine.Current!;
         var rendered = atKey && doc.Timeline?.Tracks is not { Length: > 0 }
-            ? AnimationTimeline.WithAudioTime(keyed, frame / settings.FramesPerSecond)
+            ? AnimationTimeline.WithAudioTime(keyed, frame / settings.FramesPerSecond, animateEmitters: true)
             : AnimationTimeline.AtFrame(doc, frame);
+        if (settings.Loop && rendered.AnimateEmitters && rendered.EmitterLoopSeconds is null)
+            rendered = rendered with { EmitterLoopSeconds = AnimationTimeline.FrameCount(settings) / settings.FramesPerSecond };
         session.TimelineTween = atKey && ReferenceEquals(keyed, rendered) ? null : rendered;
         seekingTimeline = true;
         try

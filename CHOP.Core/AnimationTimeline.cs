@@ -211,12 +211,14 @@ public sealed partial record AnimationTimeline(TimelineSettings Settings, Timeli
         return AtEditingFrame(doc, key, KeyPosition(timeline.Settings, key));
     }
 
-    public static Document AtFrame(Document doc, int frame)
+    public static Document AtFrame(Document doc, int frame, bool? loopEmitters = null)
     {
         if (doc.Timeline is not { } timeline)
             return frame == 0 ? WithAudioTime(doc, 0, animateEmitters: true) : throw new InvalidDataException("Choose an existing frame.");
         if (frame < 0 || frame >= FrameCount(timeline.Settings)) throw new InvalidDataException("Choose an existing frame.");
-        return WithAudioTime(AtFrameCore(doc, timeline, frame), frame / timeline.Settings.FramesPerSecond, animateEmitters: true);
+        var rendered = WithAudioTime(AtFrameCore(doc, timeline, frame), frame / timeline.Settings.FramesPerSecond, animateEmitters: true);
+        return rendered.AnimateEmitters && (loopEmitters ?? timeline.Settings.Loop)
+            ? rendered with { EmitterLoopSeconds = FrameCount(timeline.Settings) / timeline.Settings.FramesPerSecond } : rendered;
     }
 
     private static Document AtFrameCore(Document doc, AnimationTimeline timeline, int frame)
@@ -290,8 +292,8 @@ public sealed partial record AnimationTimeline(TimelineSettings Settings, Timeli
         var layers = Update(doc.Layers);
         bool animate = animatedEmitter && (animateEmitters || seconds > 0);
         double time = animate ? seconds : 0;
-        return ReferenceEquals(layers, doc.Layers) && doc.TimelineSeconds == time && doc.AnimateEmitters == animate ? doc :
-            doc with { Layers = layers, TimelineSeconds = time, AnimateEmitters = animate };
+        return ReferenceEquals(layers, doc.Layers) && doc.TimelineSeconds == time && doc.AnimateEmitters == animate && doc.EmitterLoopSeconds is null ? doc :
+            doc with { Layers = layers, TimelineSeconds = time, AnimateEmitters = animate, EmitterLoopSeconds = null };
     }
 
     private static Document Materialize(Document doc, TimelineKeyFrame first, TimelineKeyFrame? second, double t)

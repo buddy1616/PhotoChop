@@ -21,6 +21,10 @@ public sealed record ParticleAsset(string Id, string Name, string Extension, int
         {
             Data = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAkAAAAJCAYAAADgkQYQAAAAVklEQVR4nGM4cP4OAxJmBGImKA0XR1bACsTcQMwHpVnRFYEEBIFYAYjVobQgTCHMCm6ohDUQ+0BpBag4IwPUDXxQE0AKaqG0OlSciWiTiHIT0b7DG04AJuDJHWY1RUwAAAAASUVORK5CYII=")
         },
+        new("snowflake", "Snowflake", "png", 19, 19)
+        {
+            Data = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAABMAAAATCAYAAAByUDbMAAAAt0lEQVR4nGO49vonAxHYihh1xBr0ghgD6WqYHxAfghp2CMonyjBLJLY+EAdDDdmJRgdD5TH0wQQ0oQq3AXELlH0Kh8tOQfktUPUvoPpRXBYIxEehktOBeDEOly2Gyr+Aqg/EFWY1QPwAiJ9AFVegRUAFlP0Eqq4GXwTADNsFxIugGs+i0Yug8gQNA/k9FskwkGvWQQ1ZB+XDDIuFhRVdXEa1MKNabFI9nVEtB1A9bw6tIgjZQILqAKTVRit1sqipAAAAAElFTkSuQmCC")
+        },
         new("ember", "Ember", "png", 7, 7)
         {
             Data = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAcAAAAHCAYAAADEUlfTAAAAKElEQVR4nGP4tTicAQlzIfPRJcyRFaBL1CIrQJe4jqyAoE6CdmJ1LQA2GmSw6OBt1AAAAABJRU5ErkJggg==")

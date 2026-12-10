@@ -520,7 +520,11 @@ public sealed partial class SkiaRenderer : IRasterBackend
             frame = new(precision is null ? source : PixelBuffer.Convert(source, precision),
                 (fillArea?.X ?? raster?.X ?? layer.RasterX) - pad, (fillArea?.Y ?? raster?.Y ?? layer.RasterY) - pad);
         }
-        if (layer.TransformsEnabled && layer.Emitter is { } emitter) frame = Rain(frame, emitter.Options);
+        if (layer.Kind == LayerKind.ParticleEmitter && layer.Emitter is { } emitter)
+        {
+            if (emitter.Options.EmitterViewport is null || emitter.Options.EmitterVelocity is null) return null;
+            frame = EmitParticles(frame, emitter.Options);
+        }
         if (layer.MaskEnabled && layer.Mask is { } mask) frame = MaskedRaster(frame, mask);
         using var coverage = VectorCoverage(layer.VectorMask, new(frame.X, frame.Y, frame.Pixels.Width, frame.Pixels.Height), SKMatrix.Identity);
         if (coverage is not null)

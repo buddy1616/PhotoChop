@@ -7,7 +7,7 @@ public sealed partial class SkiaRenderer
 {
     private static Frame Replicate(Frame frame, Replication options, bool fixedBounds)
     {
-        if (options.Type == ReplicationType.ParticleEmitter) return Rain(frame, options);
+        if (options.Type == ReplicationType.ParticleEmitter) return EmitParticles(frame, options);
         var (left, right, top, bottom) = ReplicationGrid(options);
         bool empty = options.Type switch
         {

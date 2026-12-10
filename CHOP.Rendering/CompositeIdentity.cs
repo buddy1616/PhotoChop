@@ -8,7 +8,7 @@ public sealed partial class SkiaRenderer
     public static bool SameComposite(Document target, Document prior) => SameComposite(target, prior, ignoreNonVisualAudioTime: false);
 
     private static bool SameComposite(Document target, Document prior, bool ignoreNonVisualAudioTime) =>
-        target.TimelineSeconds == prior.TimelineSeconds && target.AnimateEmitters == prior.AnimateEmitters &&
+        target.TimelineSeconds == prior.TimelineSeconds && target.AnimateEmitters == prior.AnimateEmitters && target.EmitterLoopSeconds == prior.EmitterLoopSeconds &&
         ReferenceEquals(target.Particles, prior.Particles) && target.Width == prior.Width && target.Height == prior.Height && target.Color == prior.Color &&
         target.Floating == prior.Floating && target.Lighting == prior.Lighting &&
         target.GlobalLightAngle == prior.GlobalLightAngle && ReferenceEquals(target.IccProfile, prior.IccProfile) &&

@@ -1,7 +1,7 @@
 namespace Chop.Core;
 
 public enum ReplicationType { Linear, Grid, Radial, Random, Fractal, ParticleEmitter }
-public enum ParticleEmitterKind { Rain }
+public enum ParticleEmitterKind { Rain, Flame }
 public enum ReplicationAxis { Horizontal, Vertical }
 public enum ReplicationCenterDirection { Left, Right, Top, Bottom }
 
@@ -14,11 +14,14 @@ public sealed record Replication(ReplicationDirection Horizontal = ReplicationDi
     int RandomCopies = 12, int RandomSpread = 100, int Seed = 1,
     int FractalDepth = 3, int FractalDistance = 80, int FractalScalePercent = 50, double? CenterAngle = null,
     ParticleEmitterKind Emitter = ParticleEmitterKind.Rain, double RainDirection = 90, double Speed = 260,
-    bool PrefillCanvas = false, double Depth = .6, int Density = 24, int ParticleSizePercent = 100, double ParticleRotation = 0)
+    bool PrefillCanvas = false, double Depth = .6, int Density = 24, int ParticleSizePercent = 100, double ParticleRotation = 0,
+    double Wobble = 0, double WobbleRate = .65, double FlameWidth = 42, double FlameLifetime = 1.25,
+    double FlameFade = .8, double FlameFlicker = .65, double FlameFlickerRate = 5, double FlameSway = .35)
 {
     [System.Text.Json.Serialization.JsonIgnore] public Area? EmitterViewport { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public PointD? EmitterVelocity { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public double EmitterTime { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public double? EmitterLoopSeconds { get; init; }
 
     public double RadialAngle() => CenterAngle ?? CenterDirection switch
     {
@@ -30,6 +33,11 @@ public sealed record Replication(ReplicationDirection Horizontal = ReplicationDi
 
     public void Validate()
     {
+        static bool Within(double x, double min, double max) => double.IsFinite(x) && x >= min && x <= max;
+        if (!Within(Wobble, 0, 1) || !Within(WobbleRate, .1, 8) ||
+            !Within(FlameWidth, 0, 2048) || !Within(FlameLifetime, .1, 12) ||
+            !Within(FlameSway, 0, 1) || !Within(FlameFade, 0, 1) || !Within(FlameFlicker, 0, 1) || !Within(FlameFlickerRate, .1, 30))
+            throw new InvalidDataException("Invalid particle motion, lifetime, fade, or flicker settings.");
         if (!Enum.IsDefined(Emitter) || !double.IsFinite(RainDirection) || RainDirection is < 0 or > 360 ||
             !double.IsFinite(ParticleRotation) || ParticleRotation is < 0 or > 360 ||
             !double.IsFinite(Speed) || Speed is < 1 or > 10000 || !double.IsFinite(Depth) || Depth is < 0 or > 1 ||
