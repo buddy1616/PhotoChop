@@ -44,6 +44,21 @@ public partial class MainWindow
         var depth = Number(fractal, "Levels", initial.FractalDepth, 0, 5);
         var distance = Number(fractal, "Branch distance (px)", initial.FractalDistance, 0, Format.MaxDimension);
         var scale = Number(fractal, "Copy scale (%)", initial.FractalScalePercent, 10, 90);
+        var particle = new StackPanel();
+        panel.Children.Add(particle);
+        var emitter = Choice(particle, "Emitter", initial.Emitter);
+        var rainSeed = Number(particle, "Seed", effect.Replication?.Type != ReplicationType.ParticleEmitter ? Random.Shared.Next() : initial.Seed, 0, int.MaxValue);
+        var direction = new TextBox { Text = initial.RainDirection.ToString("0.###"), Width = 72, HorizontalAlignment = HorizontalAlignment.Left };
+        NumericWheel.Enable(direction, 0, 360);
+        particle.Children.Add(new Label { Content = "Direction (degrees)", Target = direction });
+        particle.Children.Add(AngleRow(direction));
+        var speed = Number(particle, "Speed (px/s)", (int)initial.Speed, 1, 10000);
+        var rainDepth = Number(particle, "Depth (%)", (int)Math.Round(initial.Depth * 100), 0, 100);
+        var density = Number(particle, "Density (particles/s)", initial.Density, 1, 250);
+        var prefill = new CheckBox { Content = "Prefill canvas", IsChecked = initial.PrefillCanvas };
+        particle.Children.Add(prefill);
+        direction.TextChanged += (_, _) => timer.Start();
+        prefill.Click += (_, _) => timer.Start();
         void ShowOptions()
         {
             var selected = (ReplicationType)type.SelectedItem;
@@ -53,6 +68,7 @@ public partial class MainWindow
                 ? Visibility.Visible : Visibility.Collapsed;
             vertical.Panel.Visibility = selected == ReplicationType.Grid || linear && (ReplicationAxis)axis.SelectedItem == ReplicationAxis.Vertical
                 ? Visibility.Visible : Visibility.Collapsed;
+            particle.Visibility = selected == ReplicationType.ParticleEmitter ? Visibility.Visible : Visibility.Collapsed;
             radial.Visibility = selected == ReplicationType.Radial ? Visibility.Visible : Visibility.Collapsed;
             random.Visibility = selected == ReplicationType.Random ? Visibility.Visible : Visibility.Collapsed;
             fractal.Visibility = selected == ReplicationType.Fractal ? Visibility.Visible : Visibility.Collapsed;
@@ -89,6 +105,10 @@ public partial class MainWindow
                 settings = settings with { RandomCopies = Int(randomCopies.Text), RandomSpread = Int(spread.Text), Seed = Int(seed.Text) };
             if (fractal.Visibility == Visibility.Visible)
                 settings = settings with { FractalDepth = Int(depth.Text), FractalDistance = Int(distance.Text), FractalScalePercent = Int(scale.Text) };
+            if (particle.Visibility == Visibility.Visible)
+                settings = settings with { Emitter = (ParticleEmitterKind)emitter.SelectedItem, Seed = Int(rainSeed.Text),
+                    RainDirection = double.Parse(direction.Text, System.Globalization.CultureInfo.CurrentCulture), Speed = Int(speed.Text), PrefillCanvas = prefill.IsChecked == true,
+                    Depth = Int(rainDepth.Text) / 100d, Density = Int(density.Text) };
             settings.Validate();
             return effect with { Replication = settings };
         }

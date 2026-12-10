@@ -7,6 +7,8 @@ public sealed record Command(string Name, string? Target, JsonElement Args)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? KeyFrame { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? EditFrame { get; init; }
 
     public static Command Of<T>(string name, T args, string? target = null) =>
         new(name, target, JsonSerializer.SerializeToElement(args, Format.Json));
@@ -25,7 +27,7 @@ public sealed record PathArgs(string Path);
 public readonly record struct VideoFrameRender(Pixels? Pixels, string Backend, bool Premultiplied = false, double? ReadbackMilliseconds = null);
 public readonly record struct ExportFrameProgress(int Completed, int Total, string? Backend = null,
     double RenderMillisecondsPerFrame = 0, double EncoderMillisecondsPerFrame = 0, double? ReadbackMillisecondsPerFrame = null);
-public enum ImageExportFormat { Png, Jpeg, WebP, Svg, Ico, Psd, AnimatedWebP, Gif, AnimatedGif, Mp4 }
+public enum ImageExportFormat { Png, Jpeg, WebP, Svg, Ico, Psd, AnimatedWebP, Gif, AnimatedGif, Mp4, Mp3, Wave, WebM }
 public sealed record ExportArgs(string Path, ImageExportFormat Format = ImageExportFormat.Png, bool FlattenLayers = true, bool KeepLayersSeparate = true, bool? Loop = null);
 public sealed record ImageImportArgs(string Id, string Name, byte[]? Data = null, string? Path = null,
     string? Parent = null, string? DocumentId = null);
@@ -61,20 +63,24 @@ public sealed class CommandEngine(IRasterBackend backend)
     private Document? cachedTimelineSource;
     private Document? cachedTimelineFrame;
     private int cachedKeyFrame;
+    private int? cachedEditFrame, editFrame;
     private Document? Stored => history.Count == 0 ? null : history[cursor].Document;
     public int KeyFrame => Math.Min(keyFrame, (Stored?.Timeline?.KeyFrames.Length ?? 1) - 1);
+    public int TimelineEditPosition => editFrame ?? AnimationTimeline.KeyPosition(Stored?.Timeline?.Settings ?? new(), KeyFrame);
     public Document? Current
     {
         get
         {
             var document = Stored;
             int key = KeyFrame;
-            if (document is null || key == 0) return document;
-            if (!ReferenceEquals(cachedTimelineSource, document) || cachedKeyFrame != key)
+            if (document is null || key == 0 && editFrame is null) return document;
+            if (!ReferenceEquals(cachedTimelineSource, document) || cachedKeyFrame != key || cachedEditFrame != editFrame)
             {
-                cachedTimelineFrame = AnimationTimeline.AtKeyFrame(document, key);
+                cachedTimelineFrame = editFrame is { } frame ? AnimationTimeline.AtEditingFrame(document, key, frame)
+                    : AnimationTimeline.AtKeyFrame(document, key);
                 cachedTimelineSource = document;
                 cachedKeyFrame = key;
+                cachedEditFrame = editFrame;
             }
             return cachedTimelineFrame;
         }
@@ -86,7 +92,16 @@ public sealed class CommandEngine(IRasterBackend backend)
             throw new InvalidDataException("Choose an existing keyframe.");
         if (doc.Floating is not null) throw new InvalidDataException("Commit floating pixels before changing keyframes.");
         keyFrame = index;
+        editFrame = null;
     }
+    public void SeekTimelineEditFrame(int frame)
+    {
+        var settings = Stored?.Timeline?.Settings ?? new();
+        frame = Math.Clamp(frame, 0, AnimationTimeline.FrameCount(settings) - 1);
+        SeekKeyFrame(AnimationTimeline.KeyAt(settings, frame));
+        if (Stored?.Timeline?.Tracks is { Length: > 0 }) editFrame = frame;
+    }
+
     public bool Dirty => Stored is { } doc && !ReferenceEquals(doc, savedFloating) && (saved is null || doc.Width != saved.Width ||
         doc.Height != saved.Height || doc.PixelsPerInch != saved.PixelsPerInch || !ReferenceEquals(doc.Layers, saved.Layers) ||
         !ReferenceEquals(doc.Metadata, saved.Metadata) || !ReferenceEquals(doc.Timeline, saved.Timeline) || doc.Lighting != saved.Lighting || doc.GlobalLightAngle != saved.GlobalLightAngle || !ReferenceEquals(doc.Guides, saved.Guides) || doc.GuidesLocked != saved.GuidesLocked || doc.Floating != saved.Floating || doc.ImageOrientation != saved.ImageOrientation ||
@@ -108,8 +123,8 @@ public sealed class CommandEngine(IRasterBackend backend)
         LastImportWarnings = [];
         try
         {
-            command = CaptureFileInputs(command) with { KeyFrame = command.KeyFrame };
-            if (command.KeyFrame is null && Stored?.Timeline is not null && IsTimelineEdit(command)) command = command with { KeyFrame = KeyFrame };
+            command = CaptureFileInputs(command) with { KeyFrame = command.KeyFrame, EditFrame = command.EditFrame };
+            if (command.KeyFrame is null && Stored?.Timeline is not null && IsTimelineEdit(command)) command = command with { KeyFrame = KeyFrame, EditFrame = editFrame };
             Dispatch(command);
         }
         catch (Exception error)
@@ -157,12 +172,12 @@ public sealed class CommandEngine(IRasterBackend backend)
     private async Task ExecuteEditAsync(Command command)
     {
         var snapshot = Current ?? throw new InvalidOperationException("Open a document first.");
-        if (Stored?.Timeline is not null) command = command with { KeyFrame = KeyFrame };
+        if (Stored?.Timeline is not null) command = command with { KeyFrame = KeyFrame, EditFrame = editFrame };
         try
         {
             var edit = await Task.Run(() =>
             {
-                var captured = CaptureFileInputs(command) with { KeyFrame = command.KeyFrame };
+                var captured = CaptureFileInputs(command) with { KeyFrame = command.KeyFrame, EditFrame = command.EditFrame };
                 return (Command: captured, Result: Apply(snapshot, captured));
             });
             command = edit.Command;
@@ -308,7 +323,7 @@ public sealed class CommandEngine(IRasterBackend backend)
             case "document.save":
                 var path = command.Read<PathArgs>().Path;
                 var committed = current.Floating is null ? Stored! :
-                    StoreFrame(backend.ResolveFloating(current), KeyFrame, "selection.commitFloating");
+                    StoreFrame(backend.ResolveFloating(current), KeyFrame, Command.Of("selection.commitFloating", 0) with { EditFrame = editFrame });
                 ProjectFile.Save(path, committed);
                 Path = path;
                 saved = committed;
@@ -330,7 +345,12 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return;
         }
 
-        if (command.KeyFrame is { } requested && requested != KeyFrame)
+        if (command.EditFrame is { } frame && editFrame != frame)
+        {
+            SeekTimelineEditFrame(frame);
+            current = Current!;
+        }
+        else if (command.KeyFrame is { } requested && requested != KeyFrame)
         {
             SeekKeyFrame(requested);
             current = Current!;
@@ -342,7 +362,7 @@ public sealed class CommandEngine(IRasterBackend backend)
     {
         if (ReferenceEquals(result, current)) return;
         history.RemoveRange(cursor + 1, history.Count - cursor - 1);
-        history.Add(new(HistoryLabel(command), StoreFrame(result, KeyFrame, command.Name), command));
+        history.Add(new(HistoryLabel(command), StoreFrame(result, KeyFrame, command), command));
         cursor = history.Count - 1;
         keyFrame = KeyFrame;
         TrimHistory();
@@ -353,10 +373,12 @@ public sealed class CommandEngine(IRasterBackend backend)
           command.Name is "timeline.seek" or "document.open" or "document.create" or "document.save" or
               "document.export" or "document.importPsd" or "document.importImage");
 
-    private static Document StoreFrame(Document document, int key, string command)
+    private static Document StoreFrame(Document document, int key, Command command)
     {
         if (document.Timeline is null) return document;
-        if (command is not ("timeline.configure" or "timeline.duration" or "timeline.insertKey" or "timeline.deleteKey" or "layer.pasteTransformAll")) document = AnimationTimeline.Record(document, key);
+        if (!command.Name.StartsWith("timeline.track", StringComparison.Ordinal) &&
+            command.Name is not ("timeline.configure" or "timeline.duration" or "timeline.insertKey" or "timeline.deleteKey" or "layer.pasteTransformAll"))
+            document = AnimationTimeline.Record(document, key, command.EditFrame);
         return AnimationTimeline.AtKeyFrame(document, 0);
     }
 
@@ -365,6 +387,13 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layer.pasteTransformAll" => "Paste Transform to All Keyframes",
         "automatrix.set" => "Edit AutoMatrix",
         "timeline.configure" => "Configure Timeline",
+        "timeline.trackAdd" => "Add Keyframe Track",
+        "timeline.trackRemove" => "Remove Keyframe Track",
+        "timeline.trackAssign" => "Assign Layers to Keyframe Track",
+        "timeline.trackInsert" => "Insert Keyframe",
+        "timeline.trackDelete" => "Delete Keyframe",
+        "timeline.trackInterpolation" => "Change Interpolation",
+        "timeline.trackConfigure" => "Configure Keyframe Track",
         "layout.createGroup" => "Create Layout Group",
         "layout.createObject" => "Create Layout Object",
         "layout.crop" => "Crop Canvas to Layout",
@@ -389,6 +418,7 @@ public sealed class CommandEngine(IRasterBackend backend)
             { Erase: true } => "Erase mask", _ => "Paint mask"
         },
         "layer.levels" or "mask.levels" => "Levels",
+        "layer.curves" or "mask.curves" => "Curves",
         "mask.warp" => "Transform mask",
         "mask.move" or "mask.align" => "Move mask",
         "mask.flip" => "Flip mask",
@@ -503,7 +533,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 backend.ExportPsd(document, stream, output.FlattenLayers, output.KeepLayersSeparate);
             else if (output.Format == ImageExportFormat.AnimatedWebP)
                 backend.ExportAnimatedWebP(document, stream, output.Loop ?? document.Timeline?.Settings.Loop ?? false);
-            else if (output.Format is ImageExportFormat.Gif or ImageExportFormat.AnimatedGif or ImageExportFormat.Mp4)
+            else if (output.Format is ImageExportFormat.Gif or ImageExportFormat.AnimatedGif or ImageExportFormat.Mp4 or ImageExportFormat.Mp3 or ImageExportFormat.Wave or ImageExportFormat.WebM)
                 backend.ExportTimelineMedia(document, stream, output.Format, output.Loop ?? document.Timeline?.Settings.Loop ?? false, progress, cancellation, renderVideoFrame);
             else stream.Write(backend.ExportImage(document, output.Format));
         }, cancellation);
@@ -666,6 +696,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         EffectKind.PathFill => "Fill",
         EffectKind.DropShadow => "Drop Shadow",
         EffectKind.BitCrush => "Bit Crush",
+        EffectKind.Sharpen => "Sharpen",
         EffectKind.Noise => "Noise",
         EffectKind.MonochromeNoise => "Monochromatic Noise",
         EffectKind.ColorNoise => "Color Noise",
@@ -694,7 +725,8 @@ public sealed class CommandEngine(IRasterBackend backend)
                 try
                 {
                     int key = command.KeyFrame ?? 0;
-                    doc = StoreFrame(Apply(AnimationTimeline.AtKeyFrame(doc, key), command), key, command.Name);
+                    var snapshot = command.EditFrame is { } frame ? AnimationTimeline.AtEditingFrame(doc, key, frame) : AnimationTimeline.AtKeyFrame(doc, key);
+                    doc = StoreFrame(Apply(snapshot, command), key, command);
                 }
                 catch (Exception failure) { error = failure.Message; }
             }
@@ -740,6 +772,7 @@ public sealed class CommandEngine(IRasterBackend backend)
     {
         history.Clear();
         keyFrame = 0;
+        editFrame = null;
         cachedTimelineFrame = cachedTimelineSource = null;
         history.Add(new(label ?? (path is null ? "New document" : "Opened document"), document));
         cursor = 0;
@@ -774,6 +807,8 @@ public sealed class CommandEngine(IRasterBackend backend)
         }
 
         if (doc.Floating is not null && command.Name != "layer.moveSelection" && !command.Name.StartsWith("guide.", StringComparison.Ordinal)) doc = backend.ResolveFloating(doc);
+        if (command.Name == "audio.mix" && doc.Timeline is { } existingTimeline)
+            doc = AnimationTimeline.InitializeMixerKeys(doc, existingTimeline);
         var layers = doc.Layers;
         Layer Wanted() => doc.AllLayers().FirstOrDefault(layer => layer.Id == command.Target)
             ?? throw new InvalidDataException("The target layer does not exist.");
@@ -1099,6 +1134,19 @@ public sealed class CommandEngine(IRasterBackend backend)
                 qr.Validate();
                 return Edit(layer => layer.Kind == LayerKind.QrCode ? layer with { QrCode = qr }
                     : throw new InvalidDataException("Select a QR code layer."));
+            case "timeline.trackAdd":
+                return AnimationTimeline.AddTrack(doc, command.Target ?? "", command.Read<string>());
+            case "timeline.trackRemove":
+                return AnimationTimeline.RemoveTrack(doc, command.Read<string>());
+            case "timeline.trackAssign":
+                return AnimationTimeline.AssignTrack(doc, command.Read<KeyframeTrackAssignment>());
+            case "timeline.trackInsert":
+            case "timeline.trackDelete":
+                return AnimationTimeline.EditTrackKey(doc, command.Read<KeyframeTrackEdit>(), command.Name == "timeline.trackInsert");
+            case "timeline.trackInterpolation":
+                return AnimationTimeline.CycleInterpolation(doc, command.Read<KeyframeTrackEdit>());
+            case "timeline.trackConfigure":
+                return AnimationTimeline.ConfigureTrack(doc, command.Target ?? "", command.Read<TimelineSettings>());
             case "timeline.insertKey":
             case "timeline.deleteKey":
                 return AnimationTimeline.EditKey(doc, command.Read<int>(), command.Name == "timeline.insertKey");
@@ -1790,7 +1838,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 if (layer.IsLayoutObject || layer.PuppetPart is not null)
                     return Apply(doc, Command.Of("layer.moveContent", delta, layer.Id));
                 var local = backend.ToParentSpace(doc, layer, PuppetRig.Translation(delta.X, delta.Y));
-                return Edit(item => item.TranslatePlacement(new(local.C / item.Placement.ScaleX, local.F / item.Placement.ScaleY)));
+                return DetachMovedClipping(Edit(item => item.TranslatePlacement(new(local.C / item.Placement.ScaleX, local.F / item.Placement.ScaleY))));
             }
             case "layer.move":
                 if (Wanted().Kind is LayerKind.Effect or LayerKind.Fill) throw new InvalidDataException("This layer type cannot be moved.");
@@ -1809,6 +1857,21 @@ public sealed class CommandEngine(IRasterBackend backend)
             {
                 var pasteKeyTransform = command with { Name = "layer.pasteTransform", KeyFrame = null };
                 if (doc.Timeline is not { } timeline) return Apply(doc, pasteKeyTransform);
+                if (timeline.Tracks?.FirstOrDefault(track => track.LayerIds.Contains(command.Target ?? "")) is { } assigned)
+                {
+                    var trackFrames = Enumerable.Range(0, assigned.KeyFrames.Length).Select(i =>
+                    {
+                        int frame = AnimationTimeline.KeyPosition(assigned.Settings, i);
+                        var materialized = AnimationTimeline.AtEditingFrame(doc, AnimationTimeline.KeyAt(timeline.Settings, frame), frame);
+                        var selected = assigned.LayerIds.ToHashSet();
+                        return new TimelineKeyFrame(AnimationTimeline.Capture(Apply(materialized, pasteKeyTransform)).Layers
+                            .Where(state => selected.Contains(state.Id)).ToArray());
+                    }).ToArray();
+                    return doc with { Timeline = timeline with
+                    {
+                        Tracks = timeline.Tracks.Select(track => track.Id == assigned.Id ? track with { KeyFrames = trackFrames } : track).ToArray()
+                    }};
+                }
                 var frames = Enumerable.Range(0, timeline.KeyFrames.Length).Select(i =>
                     AnimationTimeline.Capture(Apply(AnimationTimeline.AtKeyFrame(doc, i), pasteKeyTransform))).ToArray();
                 return doc with { Timeline = timeline with { KeyFrames = frames } };
@@ -1949,8 +2012,26 @@ public sealed class CommandEngine(IRasterBackend backend)
                     LayerAlignment.Middle => new PointD(0, maskViewport.Y + (maskViewport.Height - alignmentMaskBounds.Height) / 2d - alignmentMaskBounds.Y),
                     _ => new PointD(0, maskViewport.Y + maskViewport.Height - alignmentMaskBounds.Height - alignmentMaskBounds.Y)
                 };
-                return Edit(layer => SetPaintedMask(layer, backend.TransformMask(doc with { Selection = null, SelectionMask = null },
-                    layer, alignmentMaskBounds, PuppetRig.Translation(maskOffset.X, maskOffset.Y), antialias: false)));
+                if (maskOffset == default) return doc;
+                return DetachMovedClipping(Edit(layer => SetPaintedMask(layer, backend.TransformMask(doc with { Selection = null, SelectionMask = null },
+                    layer, alignmentMaskBounds, PuppetRig.Translation(maskOffset.X, maskOffset.Y), antialias: false))));
+            case "mask.curves":
+            case "layer.curves":
+            {
+                var curves = command.Read<CurvesArgs>();
+                var map = curves.Curve();
+                if (command.Name == "mask.curves")
+                {
+                    if (curves.Channel != LevelsChannel.Rgb) throw new InvalidDataException("Raster masks have one grayscale channel.");
+                    return Edit(layer =>
+                    {
+                        RequireMask(layer);
+                        return SetPaintedMask(layer, backend.AdjustMask(doc, layer, map));
+                    });
+                }
+                return Edit(layer => layer.Kind == LayerKind.Raster ? backend.AdjustCurve(doc, layer, curves.Channel, map)
+                    : throw new InvalidDataException("Select a raster layer to adjust Curves."));
+            }
             case "mask.levels":
             case "layer.levels":
                 var levels = command.Read<LevelsArgs>();
@@ -1971,7 +2052,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var maskFilter = command.Read<Effect>().NormalizeNoise();
                 if (maskFilter.Kind is not (EffectKind.BrightnessContrast or EffectKind.HueSaturation or EffectKind.Opacity or
                     EffectKind.Grayscale or EffectKind.Burn or EffectKind.Dodge or EffectKind.BitCrush or
-                    EffectKind.GaussianBlur or EffectKind.MotionBlur or EffectKind.Noise))
+                    EffectKind.GaussianBlur or EffectKind.MotionBlur or EffectKind.Noise or EffectKind.Sharpen))
                     throw new InvalidDataException("Choose a raster mask adjustment.");
                 CheckEffect(maskFilter);
                 return Edit(layer =>
@@ -2187,7 +2268,10 @@ public sealed class CommandEngine(IRasterBackend backend)
             case "mask.add":
                 return Edit(layer => layer.Mask is not null ? layer : layer with
                 {
-                    Mask = new AlphaMask(doc.Width, doc.Height, Enumerable.Repeat((byte)255, doc.Width * doc.Height).ToArray())
+                    Mask = doc.Selection is { } selectedMaskArea
+                        ? backend.PaintMaskArea(doc, layer with { Mask = new AlphaMask(1, 1, [0], Outside: 0) },
+                            selectedMaskArea, (_, _) => new PixelValue(1, 1, 1, 1))
+                        : new AlphaMask(doc.Width, doc.Height, Enumerable.Repeat((byte)255, doc.Width * doc.Height).ToArray())
                 });
             case "mask.remove": return Edit(layer => layer with { Mask = null, MaskEnabled = true });
             case "mask.enable": return Edit(layer => layer with { MaskEnabled = command.Read<bool>() });
@@ -2323,7 +2407,9 @@ public sealed class CommandEngine(IRasterBackend backend)
                 if (moving.Id == order.Before && ParentOf(layers, moving.Id) == order.Parent) return doc;
                 if (order.Parent == moving.Id || new Document("", 1, 1) { Layers = moving.Children }.AllLayers()
                     .Any(child => child.Id == order.Parent)) return doc;
-                return With(Insert(Remove(layers, moving.Id), order.Parent, order.Before, moving));
+                var released = DetachMovedClipping(doc, force: true);
+                var movingLayer = released.AllLayers().First(item => item.Id == moving.Id);
+                return With(Insert(Remove(released.Layers, moving.Id), order.Parent, order.Before, movingLayer));
             case "layer.group":
                 var group = command.Read<GroupArgs>();
                 NewId(group.Id);
@@ -2890,6 +2976,7 @@ public sealed class CommandEngine(IRasterBackend backend)
             case EffectKind.HueSaturation: Range(effect.A, -180, 180); Range(effect.B, -1, 1); break;
             case EffectKind.GaussianBlur: Range(effect.A, 0, 100); break;
             case EffectKind.MotionBlur: Range(effect.A, 0, 200); Range(effect.B, -180, 180); break;
+            case EffectKind.Sharpen: Range(effect.A, 0, 5); Range(effect.B, .1, 20); break;
             case EffectKind.BitCrush: Range(effect.A, 1, 512); break;
             case EffectKind.Noise:
                 if (!Enum.IsDefined(effect.NoiseType)) throw new InvalidDataException("Unknown noise type.");

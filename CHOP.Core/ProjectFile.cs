@@ -123,7 +123,14 @@ public static class ProjectFile
                     using var output = archive.CreateEntry(ProfilePath).Open();
                     output.Write(profile);
                 }
-                var json = JsonSerializer.SerializeToUtf8Bytes(new Manifest(document.AllLayers().Any(layer => layer.Kind == LayerKind.Video) ? 17 : 16, document, resources, masks, shifts, layerChannels,
+                bool modern = document.Timeline!.Tracks is { Length: > 0 } ||
+                    document.Timeline.Settings.Interpolation?.Any(mode => mode != TimelineInterpolation.Linear) == true ||
+                    (document.Timeline.Settings.KeyFrames > 1 && document.Timeline.KeyFrames.Any(frame =>
+                        frame.Layers.Any(state => state.Mix is { } mix && mix != new AudioMix() || state.TrackMixes is { Count: > 0 }))) ||
+                    document.AllLayers().Any(layer => layer.Visualizer is { Circular: true } or { Thickness: > 0 } ||
+                        layer.Effects.Any(effect => effect.Kind == EffectKind.Sharpen || effect.Replication?.Type == ReplicationType.ParticleEmitter));
+                int version = modern ? 18 : document.AllLayers().Any(layer => layer.Kind == LayerKind.Video) ? 17 : 16;
+                var json = JsonSerializer.SerializeToUtf8Bytes(new Manifest(version, document, resources, masks, shifts, layerChannels,
                     extraChannels, document.IccProfile is not null), Format.Json);
                 if (json.Length > MaxManifestBytes) throw new InvalidDataException("CHOP manifest exceeds the supported size.");
                 using var manifest = archive.CreateEntry("manifest.json").Open();
@@ -151,7 +158,7 @@ public static class ProjectFile
         using var stream = entry.Open();
         var manifest = JsonSerializer.Deserialize<Manifest>(stream, Format.Json)
             ?? throw new InvalidDataException("Invalid CHOP manifest.");
-        if (manifest.Version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12 or 13 or 14 or 15 or 16 or 17)) throw new InvalidDataException($"Unsupported CHOP version {manifest.Version}.");
+        if (manifest.Version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12 or 13 or 14 or 15 or 16 or 17 or 18)) throw new InvalidDataException($"Unsupported CHOP version {manifest.Version}.");
         var doc = manifest.Document ?? throw new InvalidDataException("Missing document.");
         if (manifest.Resources is null || doc.Layers is null || doc.Metadata is null ||
             !Format.ValidId(doc.Id) || doc.ColorSpace != "sRGB" || doc.PixelsPerInch is < 1 or > 100000 ||

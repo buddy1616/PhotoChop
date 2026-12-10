@@ -8,7 +8,7 @@ public sealed partial class SkiaRenderer
     public static bool SameComposite(Document target, Document prior) => SameComposite(target, prior, ignoreNonVisualAudioTime: false);
 
     private static bool SameComposite(Document target, Document prior, bool ignoreNonVisualAudioTime) =>
-        target.Width == prior.Width && target.Height == prior.Height && target.Color == prior.Color &&
+        target.TimelineSeconds == prior.TimelineSeconds && target.Width == prior.Width && target.Height == prior.Height && target.Color == prior.Color &&
         target.Floating == prior.Floating && target.Lighting == prior.Lighting &&
         target.GlobalLightAngle == prior.GlobalLightAngle && ReferenceEquals(target.IccProfile, prior.IccProfile) &&
         SameLayers(target.Layers, prior.Layers, ignoreNonVisualAudioTime);
@@ -27,6 +27,7 @@ public sealed partial class SkiaRenderer
         {
             AudioTime = ignoreNonVisualAudioTime && current.Kind == LayerKind.Audio && current.Visualizer is not { IsVisual: true }
                 ? previous.AudioTime : current.AudioTime,
+            AudioMix = previous.AudioMix, AudioTrackMixes = previous.AudioTrackMixes,
             Name = previous.Name,
             Locked = previous.Locked,
             InitiallyCollapsed = previous.InitiallyCollapsed,

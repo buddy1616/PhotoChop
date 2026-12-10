@@ -20,7 +20,7 @@ public sealed partial class SkiaRenderer
         if (!levels.Any(level => level > 0)) return;
         using var shader = SKShader.CreateLinearGradient(new(0, 0), new(width, 0),
             Enumerable.Range(0, 32).Select(index => VisualizerColor(ramp(index / 31d))).ToArray(), null, SKShaderTileMode.Clamp);
-        using var paint = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f, Shader = shader };
+        using var paint = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = (float)(settings.Thickness > 0 ? settings.Thickness : 1.5), Shader = shader };
         if (settings.Upper) Draw(-1);
         if (settings.Lower) Draw(1);
 
@@ -42,10 +42,60 @@ public sealed partial class SkiaRenderer
         }
     }
 
+    private static void DrawCircularAudio(SKCanvas canvas, int size, AudioSpectrum spectrum, double time,
+        AudioVisualizer settings, Func<double, PixelValue> ramp)
+    {
+        var levels = Enumerable.Range(0, settings.Bands).Select(i => settings.Style == AudioVisualizerStyle.CircularWaveform
+            ? spectrum.Peak(time - .12 + i * .24 / settings.Bands, time - .12 + (i + 1) * .24 / settings.Bands)
+            : spectrum.Value(time, i, settings.Bands, settings.HighPassHz, settings.LowPassHz)).ToArray();
+        if (!levels.Any(value => value > 0)) return;
+        float center = size / 2f;
+        var colors = Enumerable.Range(0, 33).Select(i => VisualizerColor(ramp(i / 32d))).ToArray();
+        using var shader = SKShader.CreateSweepGradient(new SKPoint(center, center), colors, null);
+        using var paint = new SKPaint { IsAntialias = true, StrokeCap = SKStrokeCap.Round, Style = SKPaintStyle.Stroke,
+            StrokeWidth = (float)(settings.Thickness > 0 ? settings.Thickness : 2), Shader = shader };
+        double angleStep = Math.Tau / settings.Bands;
+        SKPoint At(double angle, double radius) => new(center + (float)(Math.Cos(angle) * radius),
+            center + (float)(Math.Sin(angle) * radius));
+        if (settings.Upper) Draw(1);
+        if (settings.Lower) Draw(-1);
+
+        void Draw(int direction)
+        {
+            double Distance(int i)
+            {
+                double level = levels[i % levels.Length];
+                if (settings.Style == AudioVisualizerStyle.CircularSpectrum)
+                    level = Math.Round(level * settings.ValueSteps) / settings.ValueSteps;
+                return Math.Max(0, settings.Radius + direction * settings.Excursion * level);
+            }
+            if (settings.Style == AudioVisualizerStyle.CircularSpectrum)
+            {
+                for (int i = 0; i < levels.Length; i++)
+                    if (Distance(i) != settings.Radius)
+                        canvas.DrawLine(At(i * angleStep, settings.Radius), At(i * angleStep, Distance(i)), paint);
+                return;
+            }
+            using var path = new SKPath();
+            path.MoveTo(At(0, Distance(0)));
+            for (int i = 1; i <= levels.Length; i++)
+            {
+                double angle = i * angleStep;
+                if (settings.LineStyle == AudioLineStyle.Bezier)
+                    path.CubicTo(At(angle - angleStep * .67, Distance(i - 1)), At(angle - angleStep * .33, Distance(i)), At(angle, Distance(i)));
+                else path.LineTo(At(angle, Distance(i)));
+            }
+            path.Close();
+            canvas.DrawPath(path, paint);
+        }
+    }
+
     private static void DrawAudioVignette(SKCanvas canvas, int width, int height, AudioSpectrum spectrum, double time,
         AudioVisualizer settings, Func<double, PixelValue> ramp)
     {
-        if (settings.Coverage <= 0) return;
+        double coverage = settings.Thickness > 0
+            ? Math.Min(settings.Coverage, 2 * settings.Thickness / Math.Min(width, height)) : settings.Coverage;
+        if (coverage <= 0) return;
         const int steps = 48;
         var colors = new SKColor[steps + 1];
         var stops = new float[steps + 1];
@@ -63,7 +113,7 @@ public sealed partial class SkiaRenderer
             double level = outward < .5 ? treble + (mids - treble) * (outward * 2)
                 : mids + (bass - mids) * (outward * 2 - 1);
             colors[i] = VisualizerColor(ramp(1 - outward), Math.Min(1, 5 * outward) * level);
-            stops[i] = (float)(1 - settings.Coverage * (1 - outward));
+            stops[i] = (float)(1 - coverage * (1 - outward));
         }
         using var shader = SKShader.CreateRadialGradient(new(0, 0), 1, colors, stops, SKShaderTileMode.Clamp);
         using var paint = new SKPaint { Shader = shader };
@@ -74,7 +124,7 @@ public sealed partial class SkiaRenderer
         canvas.Restore();
     }
 
-    public Document ApplyAutoMatrix(Document frame) => AutoMatrix.Evaluate(frame, (layer, signal) =>
+    public Document ApplyAutoMatrix(Document frame) => PrepareEmitters(AutoMatrix.Evaluate(frame, (layer, signal) =>
     {
         if (layer.Kind != LayerKind.Audio || layer.AudioData is not { } bytes) return null;
         if (layer.AudioTime < 0) return 0;
@@ -119,5 +169,5 @@ public sealed partial class SkiaRenderer
         if (PrepareLayer(layer, []) is not { } artwork) return null;
         var bounds = ContentBounds(artwork.Pixels, artwork.X, artwork.Y);
         return EnclosingPixels(bounds);
-    });
+    }));
 }

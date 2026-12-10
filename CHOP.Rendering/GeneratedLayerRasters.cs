@@ -76,6 +76,12 @@ public sealed partial class SkiaRenderer
         using var paint = new SKPaint();
         float axis = settings.Upper && settings.Lower ? height / 2f : settings.Upper ? height : 0;
         const int cell = AudioVisualizer.PixelsPerStep;
+        if (settings.Circular)
+        {
+            DrawCircularAudio(canvas, width, spectrum, layer.AudioTime, settings, ramp);
+            canvas.Flush();
+            return Unpremultiply(bitmap);
+        }
         if (settings.Style == AudioVisualizerStyle.RadialVignette)
         {
             DrawAudioVignette(canvas, width, height, spectrum, layer.AudioTime, settings, ramp);
@@ -94,13 +100,14 @@ public sealed partial class SkiaRenderer
             var color = ramp(band / (double)(settings.Bands - 1));
             paint.Color = new SKColor(Byte(color.R), Byte(color.G), Byte(color.B), Byte(color.A));
             int x = band * AudioVisualizer.PixelsPerBand;
-            const int barWidth = AudioVisualizer.PixelsPerBand - 1;
+            float barWidth = (float)(settings.Thickness > 0 ? settings.Thickness : AudioVisualizer.PixelsPerBand - 1);
+            float barLeft = x + (AudioVisualizer.PixelsPerBand - barWidth) / 2;
             for (int step = 0; step < level; step++)
             {
                 float low = step * cell, high = (step + 1) * cell;
                 const int gap = 1;
-                if (settings.Upper) canvas.DrawRect(x, axis - high + gap, barWidth, cell - gap, paint);
-                if (settings.Lower) canvas.DrawRect(x, axis + low, barWidth, cell - gap, paint);
+                if (settings.Upper) canvas.DrawRect(barLeft, axis - high + gap, barWidth, cell - gap, paint);
+                if (settings.Lower) canvas.DrawRect(barLeft, axis + low, barWidth, cell - gap, paint);
             }
         }
         canvas.Flush();

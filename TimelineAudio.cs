@@ -14,6 +14,8 @@ public partial class MainWindow
     private readonly Dictionary<(string LayerId, int Track), AudioClipPlayer> timelineMixPlayers = [];
     private Layer[] displayedAudioTracks = [];
     private TimelineSettings? displayedAudioSettings;
+    private AnimationTimeline? displayedAudioTimeline;
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Session, Dictionary<(string, int), MixerEnvelopes>> mixerEnvelopes = new();
     private Session? audioSelectionSession;
     private string? audioSelectionLayer;
     private int audioSelectionTrack;
@@ -46,7 +48,7 @@ public partial class MainWindow
             (layer.AudioData is not null || layer.Kind == LayerKind.Video))
             .OrderBy(layer => layer.Kind == LayerKind.Video ? 0 : 1).ToArray() ?? [];
         double duration = AnimationTimeline.FrameCount(settings) / settings.FramesPerSecond;
-        if (settings != displayedAudioSettings || tracks.Length != displayedAudioTracks.Length ||
+        if (settings != displayedAudioSettings || !ReferenceEquals(document?.Timeline, displayedAudioTimeline) || tracks.Length != displayedAudioTracks.Length ||
             !tracks.Zip(displayedAudioTracks).All(pair => pair.First.Id == pair.Second.Id && pair.First.Name == pair.Second.Name &&
                 pair.First.AudioClip == pair.Second.AudioClip && ReferenceEquals(pair.First.AudioData, pair.Second.AudioData) &&
                 ReferenceEquals(pair.First.VideoData, pair.Second.VideoData) &&
@@ -56,15 +58,16 @@ public partial class MainWindow
             bool restoreFocus = System.Windows.Input.Keyboard.FocusedElement is TimelineSampleRow;
             displayedAudioTracks = tracks;
             displayedAudioSettings = settings;
+            displayedAudioTimeline = document?.Timeline;
             timelineAudioTracks.Children.Clear();
             sampleRows.Clear();
             foreach (var layer in tracks)
-                _ = AddTimelineSampleRows(layer, duration, restoreFocus);
+                _ = AddTimelineSampleRows(layer, duration, restoreFocus, document);
         }
         foreach (var row in sampleRows) row.SetPlayhead(frame / settings.FramesPerSecond);
     }
 
-    private async Task AddTimelineSampleRows(Layer layer, double duration, bool restoreFocus)
+    private async Task AddTimelineSampleRows(Layer layer, double duration, bool restoreFocus, Document? document)
     {
         bool video = layer.Kind == LayerKind.Video;
         string title = video ? $"Video · {layer.Name}" : layer.Name;
@@ -117,6 +120,13 @@ public partial class MainWindow
             }
             var waveform = new TimelineSampleRow(layer.Id, track, duration, layer.AudioClip!, spectrum,
                 samples.Where(item => item.Track == track).ToArray(), video && !drop ? layer : null) { Height = drop ? 22 : 40 };
+            if (!video && !drop && document is not null && active is { } session)
+            {
+                var choices = mixerEnvelopes.GetOrCreateValue(session);
+                waveform.Envelopes = choices.GetValueOrDefault((layer.Id, track), MixerEnvelopes.Volume);
+                waveform.MixAt = time => AnimationTimeline.AudioMixAt(document, layer, track, time);
+                waveform.ChangeEnvelopes = flags => choices[(layer.Id, track)] = flags;
+            }
             row.Children.Add(waveform);
             host.Children.Add(row);
             sampleRows.Add(waveform);
@@ -160,11 +170,13 @@ public partial class MainWindow
         }
     }
 
-    private void UpdateTimelineMix(Document document)
+    private void UpdateTimelineMix(Document document, double? time = null)
     {
-        var tracks = AudioPlaybackTracks(document).ToArray();
+        var tracks = AudioPlaybackTracks(document).Select(track =>
+            (track.Layer, track.Track, Mix: time is { } seconds
+                ? AnimationTimeline.AudioMixAt(document, track.Layer, track.Track, seconds) : track.Mix)).ToArray();
         bool solo = tracks.Any(track => track.Mix.Solo && !track.Mix.Mute);
-        foreach (var (layer, track, _, mix) in tracks)
+        foreach (var (layer, track, mix) in tracks)
             if (timelineMixPlayers.TryGetValue((layer.Id, track), out var player))
                 player.SetMix(mix, !mix.Mute && (!solo || mix.Solo));
     }

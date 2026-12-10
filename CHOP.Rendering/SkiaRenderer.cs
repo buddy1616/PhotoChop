@@ -140,6 +140,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     public Pixels Composite(Document document)
     {
+        document = PrepareEmitters(document);
         using var timing = Diagnostics?.Measure("CPU document composite");
         document = ResolveDocumentLighting(ResolveFloating(document));
         if (document.IccProfile is { } profile && CompositeCmyk(document) is { Native: { } native } ink)
@@ -544,6 +545,9 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     public RasterEdit RasterizeLayer(Document document, Layer layer)
     {
+        if (layer.Effects.Any(effect => effect.Enabled && effect.Replication?.Type == ReplicationType.ParticleEmitter))
+            layer = PrepareEmitters(document.ReplaceLayer(layer.Id, layer)).AllLayers()
+                .FirstOrDefault(item => item.Id == layer.Id) ?? layer;
         if (document.Lighting is not { Kind: GlobalLightKind.Directional, Altitude: 45 })
             layer = ResolveDocumentLighting(document.ReplaceLayer(layer.Id, layer)).AllLayers()
                 .FirstOrDefault(item => item.Id == layer.Id) ?? layer;
@@ -898,6 +902,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         }
         if (effect.Kind is EffectKind.Glow or EffectKind.InnerShadow or EffectKind.BevelEmboss or
             EffectKind.GradientOverlay or EffectKind.PatternOverlay) return RenderLayerStyle(frame, effect, silhouette);
+        if (effect.Kind == EffectKind.Sharpen) return Sharpen(frame, effect.A, effect.B);
         if (effect.Kind == EffectKind.GaussianBlur) return Blur(frame, effect.A);
         if (effect.Kind == EffectKind.MotionBlur) return MotionBlur(frame, effect.A, effect.B);
         if (effect.Kind == EffectKind.Stroke) return StrokeEffect(frame, effect, silhouette);

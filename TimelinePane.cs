@@ -14,6 +14,12 @@ namespace PhotoChop;
 public partial class MainWindow
 {
     private const string TimelinePaneName = "Timeline";
+    private readonly ComboBox keyframeTrackPicker = new() { Width = 130, DisplayMemberPath = "Name" };
+    private sealed record TrackChoice(string Id, string Name);
+    private string SelectedKeyframeTrack => (keyframeTrackPicker.SelectedItem as TrackChoice)?.Id ?? "";
+    private TimelineSettings TrackSettings(Document doc) => doc.Timeline?.Tracks?.FirstOrDefault(track =>
+        track.Id == SelectedKeyframeTrack)?.Settings ?? doc.Timeline?.Settings ?? new();
+
     private readonly TextBox timelineKeys = new() { Width = 60 };
     private readonly TextBox timelineDuration = new() { Width = 100 };
     private readonly ComboBox timelineDurationUnit = new() { ItemsSource = new[] { "Seconds", "Minutes", "Frames" }, SelectedIndex = 0 };
@@ -40,6 +46,7 @@ public partial class MainWindow
     private Session? lastTimelineSession;
     private double exactDurationField;
     private string? formattedDurationField;
+    private TimelineSettings? lastTrackSettings;
 
     private FrameworkElement BuildTimelinePane()
     {
@@ -51,6 +58,25 @@ public partial class MainWindow
             NumericWheel.Enable(box);
             settings.Children.Add(box);
         }
+        settings.Children.Add(keyframeTrackPicker);
+        settings.Children.Add(Button("+ Track", AddKeyframeTrack));
+        settings.Children.Add(Button("Remove Track", () =>
+        {
+            if (SelectedKeyframeTrack is { Length: > 0 } id) Run("timeline.trackRemove", id);
+        }));
+        settings.Children.Add(Button("Assign Layers", () =>
+        {
+            var chosen = SelectedLayers();
+            if (chosen.Length == 0 && active?.ActiveId is { } id) chosen = [id];
+            if (chosen.Length > 0) Run("timeline.trackAssign", new KeyframeTrackAssignment(
+                SelectedKeyframeTrack is { Length: > 0 } target ? target : null, chosen));
+        }, "Assign the selected layers to the current keyframe track"));
+        keyframeTrackPicker.SelectionChanged += (_, _) =>
+        {
+            if (updatingTimeline || active?.Engine.Current is not { } doc) return;
+            UpdateKeyframeTrackFields(doc);
+            RefreshTimeline();
+        };
         Field("Keyframes", timelineKeys);
         Field("FPS", timelineFps);
         Field("Duration", timelineDuration);
@@ -102,16 +128,27 @@ public partial class MainWindow
         timelineGraph.MouseLeftButtonDown += (_, e) =>
         {
             if (active?.Engine.Current is not { } doc || !timelineSlider.IsEnabled) return;
-            var settings = doc.Timeline?.Settings ?? new();
+            var settings = TrackSettings(doc);
             double x = e.GetPosition(timelineGraph).X;
             int key = timelineGraph.HitKey(x);
+            if (key < 0 && Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) && timelineGraph.HitInterpolation(x) is { } segment)
+            {
+                Run("timeline.trackInterpolation", new KeyframeTrackEdit(SelectedKeyframeTrack, AnimationTimeline.KeyPosition(settings, segment)));
+                e.Handled = true;
+                return;
+            }
             SeekTimelineFromControls(key >= 0 ? AnimationTimeline.KeyPosition(settings, key) : timelineGraph.FrameAt(x));
             e.Handled = true;
+        };
+        timelineGraph.MouseMove += (_, e) =>
+        {
+            string? tip = timelineGraph.InterpolationToolTip(e.GetPosition(timelineGraph).X);
+            if ((string?)timelineGraph.ToolTip != tip) timelineGraph.ToolTip = tip;
         };
         timelineGraph.MouseRightButtonUp += (_, e) =>
         {
             if (active?.Engine.Current is not { } doc) return;
-            var settings = doc.Timeline?.Settings ?? new();
+            var settings = TrackSettings(doc);
             double x = e.GetPosition(timelineGraph).X;
             int frame = timelineGraph.FrameAt(x);
             int key = timelineGraph.HitKey(x);
@@ -203,9 +240,29 @@ public partial class MainWindow
         RefreshTimeline();
     }
 
+    private void AddKeyframeTrack()
+    {
+        if (active?.Engine.Current is not { } doc) return;
+        var value = Form("New Keyframe Track", ("Name", $"Track {(doc.Timeline?.Tracks?.Length ?? 0) + 1}"));
+        if (value is null) return;
+        string id = Format.Id();
+        if (Run("timeline.trackAdd", value[0], id))
+            keyframeTrackPicker.SelectedItem = ((TrackChoice[])keyframeTrackPicker.ItemsSource).First(item => item.Id == id);
+    }
+
     private void EditTimelineKey(int frame, bool insert)
     {
-        if (Run(insert ? "timeline.insertKey" : "timeline.deleteKey", frame)) SeekTimeline(frame, refresh: true);
+        string track = SelectedKeyframeTrack;
+        bool changed = track.Length == 0 ? Run(insert ? "timeline.insertKey" : "timeline.deleteKey", frame)
+            : Run(insert ? "timeline.trackInsert" : "timeline.trackDelete", new KeyframeTrackEdit(track, frame));
+        if (changed) SeekTimelineFromControls(frame);
+    }
+
+    private void UpdateKeyframeTrackFields(Document doc)
+    {
+        var settings = TrackSettings(doc);
+        timelineKeys.Text = settings.KeyFrames.ToString(CultureInfo.CurrentCulture);
+        timelineFps.IsEnabled = timelineDuration.IsEnabled = timelineDurationUnit.IsEnabled = SelectedKeyframeTrack.Length == 0;
     }
 
     private void UpdateTimelineExtent(TimelineSettings settings, double? time = null, double anchor = 0)
@@ -232,12 +289,23 @@ public partial class MainWindow
         Guard(() =>
         {
             int keys = int.Parse(timelineKeys.Text, CultureInfo.CurrentCulture);
+            if (SelectedKeyframeTrack is { Length: > 0 } track)
+            {
+                var current = TrackSettings(doc);
+                if (keys < current.KeyFrames && !Confirm("Reduce the keyframe count on this track?")) return;
+                Run("timeline.trackConfigure", AnimationTimeline.EvenlySpaced(keys, current.FramesPerSecond,
+                    AnimationTimeline.FrameCount(current), current.Loop), track);
+                return;
+            }
             double fps = double.Parse(timelineFps.Text, CultureInfo.CurrentCulture);
             double duration = timelineDuration.Text == formattedDurationField ? exactDurationField
                 : double.Parse(timelineDuration.Text, CultureInfo.CurrentCulture);
             double frames = timelineDurationUnit.SelectedIndex == 2 ? duration
                 : Math.Round(duration * DurationUnitScale(fps) * fps, MidpointRounding.AwayFromZero);
             var settings = AnimationTimeline.EvenlySpaced(keys, fps, frames, timelineLoop.IsChecked == true);
+            if (doc.Timeline?.Settings is { } old)
+                settings = settings with { Interpolation = Enumerable.Range(0, keys - 1)
+                    .Select(i => AnimationTimeline.InterpolationAt(old, i)).ToArray() };
             if (settings.KeyFrames < (doc.Timeline?.Settings.KeyFrames ?? 1) && !Confirm("Remove the keyframes beyond the new count?")) return;
             Run("timeline.configure", settings);
         });
@@ -262,17 +330,30 @@ public partial class MainWindow
 
     private void RefreshTimeline()
     {
-        var settings = active?.Engine.Current?.Timeline?.Settings ?? new();
+        var document = active?.Engine.Current;
+        var settings = document?.Timeline?.Settings ?? new();
         int frame = active is { } session && (ReferenceEquals(timelinePlaying, session) || session.TimelineTween is not null)
             ? Math.Min(session.TimelineDisplayFrame, AnimationTimeline.FrameCount(settings) - 1)
-            : AnimationTimeline.KeyPosition(settings, active?.Engine.KeyFrame ?? 0);
-        int key = AnimationTimeline.KeyAt(settings, frame);
+            : Math.Min(active?.Engine.TimelineEditPosition ?? 0, AnimationTimeline.FrameCount(settings) - 1);
         updatingTimeline = true;
         try
         {
+            TrackChoice[] choices = [new("", "Global"), .. (document?.Timeline?.Tracks ?? []).Select(track => new TrackChoice(track.Id, track.Name))];
+            if (keyframeTrackPicker.ItemsSource is not TrackChoice[] oldChoices || !oldChoices.SequenceEqual(choices) ||
+                !ReferenceEquals(lastTimelineSession, active))
+            {
+                string selected = ReferenceEquals(lastTimelineSession, active) ? SelectedKeyframeTrack : "";
+                keyframeTrackPicker.ItemsSource = choices;
+                keyframeTrackPicker.SelectedItem = choices.FirstOrDefault(choice => choice.Id == selected) ?? choices[0];
+            }
+            var selectedSettings = document is null ? settings : TrackSettings(document);
+            if (selectedSettings != lastTrackSettings || !ReferenceEquals(lastTimelineSession, active))
+            {
+                if (document is not null) UpdateKeyframeTrackFields(document);
+                lastTrackSettings = selectedSettings;
+            }
             if (!ReferenceEquals(lastTimelineSession, active) || settings != lastTimelineSettings)
             {
-                timelineKeys.Text = settings.KeyFrames.ToString(CultureInfo.CurrentCulture);
                 timelineFps.Text = settings.FramesPerSecond.ToString(CultureInfo.CurrentCulture);
                 UpdateDurationField(settings);
                 if (!ReferenceEquals(lastTimelineSession, active))
@@ -289,10 +370,11 @@ public partial class MainWindow
             timelineSlider.IsEnabled = active is not null && total > 1;
             timelineSlider.Maximum = total - 1;
             timelineSlider.Value = frame;
-            timelinePosition.Text = active is null ? "" : frame == AnimationTimeline.KeyPosition(settings, key)
+            int key = AnimationTimeline.KeyAt(selectedSettings, frame);
+            timelinePosition.Text = active is null ? "" : frame == AnimationTimeline.KeyPosition(selectedSettings, key)
                 ? $"Frame {frame + 1} / {total}  ·  Keyframe {key + 1}"
                 : $"Frame {frame + 1} / {total}  ·  Transition";
-            timelineGraph.Refresh(settings, frame);
+            timelineGraph.Refresh(selectedSettings, frame);
             RefreshTimelineAudio(active?.Engine.Current, settings, frame);
         }
         finally { updatingTimeline = false; }
@@ -320,10 +402,10 @@ public partial class MainWindow
         frame = Math.Clamp(frame, 0, AnimationTimeline.FrameCount(settings) - 1);
         int key = AnimationTimeline.KeyAt(settings, frame);
         bool atKey = AnimationTimeline.KeyPosition(settings, key) == frame;
-        if (session.Engine.KeyFrame != key) session.Engine.SeekKeyFrame(key);
+        session.Engine.SeekTimelineEditFrame(frame);
         session.TimelineDisplayFrame = frame;
         var keyed = session.Engine.Current!;
-        var rendered = atKey
+        var rendered = atKey && doc.Timeline?.Tracks is not { Length: > 0 }
             ? AnimationTimeline.WithAudioTime(keyed, frame / settings.FramesPerSecond)
             : AnimationTimeline.AtFrame(doc, frame);
         session.TimelineTween = atKey && ReferenceEquals(keyed, rendered) ? null : rendered;
@@ -339,7 +421,7 @@ public partial class MainWindow
     private static double KeyPlaybackTime(Session session, Document document)
     {
         var settings = document.Timeline?.Settings ?? new();
-        return AnimationTimeline.KeyPosition(settings, session.Engine.KeyFrame) / settings.FramesPerSecond;
+        return Math.Min(session.Engine.TimelineEditPosition, AnimationTimeline.FrameCount(settings) - 1) / settings.FramesPerSecond;
     }
 
     // Transition frames are playback samples. Editing starts on the preceding keyframe.
@@ -359,9 +441,9 @@ public partial class MainWindow
 
     private void StepTimelineKey(int direction)
     {
-        if (active?.Engine.Current?.Timeline is not { } timeline) return;
+        if (active?.Engine.Current is not { Timeline: not null } doc) return;
         int frame = (int)timelineSlider.Value;
-        var settings = timeline.Settings;
+        var settings = TrackSettings(doc);
         int key = AnimationTimeline.KeyAt(settings, frame);
         int at = AnimationTimeline.KeyPosition(settings, key);
         int next = direction > 0
@@ -383,6 +465,7 @@ public partial class MainWindow
             frame = Math.Clamp(frame, 0, AnimationTimeline.FrameCount(settings) - 1);
             timelineStart = Stopwatch.GetTimestamp();
             lastAudioPosition = timelineStartOffset = frame / settings.FramesPerSecond;
+            UpdateTimelineMix(doc, lastAudioPosition);
             foreach (var player in timelinePlayers) player.Sync(lastAudioPosition, seek: true);
         }
         SeekTimeline(frame, refresh: true);
@@ -405,6 +488,7 @@ public partial class MainWindow
         lastAudioPosition = timelineStartOffset = frame / settings.FramesPerSecond;
         timelineStart = Stopwatch.GetTimestamp();
         _ = StartTimelineAudio(session.Engine.Current!);
+        UpdateTimelineMix(session.Engine.Current!, lastAudioPosition);
         foreach (var player in timelinePlayers) player.Sync(lastAudioPosition);
         SetPlaybackFrame(session, session.Engine.Current!, frame);
         RefreshTimeline();
@@ -436,6 +520,7 @@ public partial class MainWindow
             return;
         }
         double position = elapsed % duration;
+        if (timelinePlayers.Count != 0) UpdateTimelineMix(document, position);
         foreach (var player in timelinePlayers) player.Sync(position, seek: position < lastAudioPosition);
         lastAudioPosition = position;
         int frame = Math.Min(total - 1, (int)(position * settings.FramesPerSecond));
@@ -524,6 +609,18 @@ internal sealed class TimelineGraph : FrameworkElement
         return match;
     }
 
+    public int? HitInterpolation(double x)
+    {
+        if (HitKey(x) >= 0 || settings.KeyFrames < 2) return null;
+        int frame = Math.Min(AnimationTimeline.FrameCount(settings) - 1, (int)Math.Floor(TimeAt(x) * settings.FramesPerSecond));
+        int key = AnimationTimeline.KeyAt(settings, frame);
+        return key < settings.KeyFrames - 1 && x > At(AnimationTimeline.KeyPosition(settings, key)) &&
+            x < At(AnimationTimeline.KeyPosition(settings, key + 1)) ? key : null;
+    }
+
+    public string? InterpolationToolTip(double x) => HitInterpolation(x) is { } key
+        ? $"{AnimationTimeline.InterpolationAt(settings, key)} · Alt+click to change" : null;
+
     protected override void OnRender(DrawingContext context)
     {
         double width = ActualWidth;
@@ -531,6 +628,25 @@ internal sealed class TimelineGraph : FrameworkElement
         context.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, width, ActualHeight));
         double middle = ActualHeight / 2;
         context.DrawLine(new Pen(Track, 1), new Point(0, middle), new Point(width, middle));
+        context.PushClip(new RectangleGeometry(new Rect(0, 0, width, ActualHeight)));
+        for (int key = 0; key < settings.KeyFrames - 1; key++)
+        {
+            double left = At(AnimationTimeline.KeyPosition(settings, key)), right = At(AnimationTimeline.KeyPosition(settings, key + 1));
+            if (right < 0 || left > width) continue;
+            var mode = AnimationTimeline.InterpolationAt(settings, key);
+            double height = Math.Min(12, (right - left) / 3);
+            var pen = new Pen(Brushes.Gold, 1);
+            var prior = new Point(left, middle + height / 2);
+            for (int step = 1; step <= 24; step++)
+            {
+                double t = step / 24d;
+                var point = new Point(left + (right - left) * t,
+                    middle + height * (.5 - AnimationTimeline.Interpolate(mode, t)));
+                context.DrawLine(pen, prior, point);
+                prior = point;
+            }
+        }
+        context.Pop();
         int first = FrameAt(0), end = FrameAt(width);
         if (end - first <= 160)
             for (int frame = first; frame <= end; frame++)

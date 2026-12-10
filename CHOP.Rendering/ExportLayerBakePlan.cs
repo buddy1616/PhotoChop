@@ -24,7 +24,8 @@ public sealed partial class SkiaRenderer
                 .Select(link => link.Target.LayerId).ToHashSet(StringComparer.Ordinal);
             var automatedPlacement = document.AutoMatrixLinks.Where(link => link.Enabled && PlacementOnly(link.Target) &&
                 link.Target.Path != "Opacity").Select(link => link.Target.LayerId).ToHashSet(StringComparer.Ordinal);
-            var states = (document.Timeline?.KeyFrames ?? []).SelectMany(frame => frame.Layers).ToLookup(state => state.Id);
+            var timeline = document.Timeline;
+            var states = (timeline?.KeyFrames ?? []).Concat((timeline?.Tracks ?? []).SelectMany(track => track.KeyFrames)).SelectMany(frame => frame.Layers).ToLookup(state => state.Id);
             bool customLighting = document.Lighting.Kind != GlobalLightKind.Directional || document.Lighting.Altitude != 45;
 
             void AddCandidates(Layer[] layers, bool root)
@@ -38,7 +39,8 @@ public sealed partial class SkiaRenderer
                         AddCandidates(layer.Children, root: false);
                         continue;
                     }
-                    if (layer.Kind is LayerKind.Effect or LayerKind.Video || layer.Layout is not null || animatedPixels.Contains(layer.Id)) continue;
+                    if (layer.Kind is LayerKind.Effect or LayerKind.Video || layer.Layout is not null || animatedPixels.Contains(layer.Id) ||
+                        layer.Effects.Any(effect => effect.Replication?.Type == ReplicationType.ParticleEmitter)) continue;
                     var keys = states[layer.Id].ToArray();
                     var first = keys.FirstOrDefault();
                     if (keys.Any(state =>

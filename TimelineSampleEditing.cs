@@ -165,6 +165,17 @@ public partial class MainWindow
                 }
             }
             AddSliceAllMenu(menu, cursor);
+            if (row.MixAt is not null)
+            {
+                var envelopes = new MenuItem { Header = "Mix Envelopes" };
+                foreach (var flag in Enum.GetValues<MixerEnvelopes>())
+                {
+                    var option = Item(envelopes, flag.ToString(), () => row.ToggleEnvelope(flag));
+                    option.IsCheckable = true;
+                    option.IsChecked = row.Envelopes.HasFlag(flag);
+                }
+                menu.Items.Add(envelopes);
+            }
             var selected = Selected();
             Item(menu, "Copy Samples", Copy, "Ctrl+C").IsEnabled = selected.Length > 0;
             Item(menu, "Paste Samples", () => Paste(sample, cursor), "Ctrl+V").IsEnabled = CanPaste();

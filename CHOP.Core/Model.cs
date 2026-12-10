@@ -11,7 +11,7 @@ public enum Blend
     Normal, Multiply, Screen, Overlay, Add, Darken, Lighten, ColorBurn, ColorDodge, HardLight, SoftLight,
     Difference, Exclusion, Hue, Saturation, Color, Luminosity, LinearBurn, LinearLight, VividLight, PinLight, HardMix, Subtract, Divide
 }
-public enum EffectKind { BrightnessContrast, HueSaturation, Grayscale, GaussianBlur, Transform, Opacity, BlendMode, MotionBlur, Stroke, DropShadow, BitCrush, PathFill, ColorOverlay, Glow, InnerShadow, BevelEmboss, GradientOverlay, PatternOverlay, Burn, Dodge, MonochromeNoise, ColorNoise, FilmGrain, Extrude, Noise, Replicator }
+public enum EffectKind { BrightnessContrast, HueSaturation, Grayscale, GaussianBlur, Transform, Opacity, BlendMode, MotionBlur, Stroke, DropShadow, BitCrush, PathFill, ColorOverlay, Glow, InnerShadow, BevelEmboss, GradientOverlay, PatternOverlay, Burn, Dodge, MonochromeNoise, ColorNoise, FilmGrain, Extrude, Noise, Replicator, Sharpen }
 public enum GradientOverlayShape { Linear, Radial }
 public enum NoiseType { Monochromatic, Color, FilmGrain }
 
@@ -160,6 +160,7 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
 
 public sealed record Document(string Id, int Width, int Height)
 {
+    [JsonIgnore] public double TimelineSeconds { get; init; }
     public AutoMatrixLink[] AutoMatrixLinks { get; init; } = [];
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public AnimationTimeline? Timeline { get; init; }
     public GlobalLighting Lighting { get; init; } = new();
@@ -260,6 +261,7 @@ public interface IRasterBackend
     RasterEdit ClearSelection(Document document, Layer layer);
     Layer InvertPixels(Document document, Layer layer);
     AlphaMask InvertMask(Document document, Layer layer);
+    Layer AdjustCurve(Document document, Layer layer, LevelsChannel channel, Func<double, double> curve);
     Layer AdjustLevels(Document document, Layer layer, LevelsArgs levels);
     Area MaskTransformBounds(Document document, Layer layer);
     AlphaMask TransformMask(Document document, Layer layer, Area area, Projective transform, bool antialias);

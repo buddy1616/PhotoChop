@@ -7,6 +7,7 @@ public sealed partial class SkiaRenderer
 {
     private static Frame Replicate(Frame frame, Replication options, bool fixedBounds)
     {
+        if (options.Type == ReplicationType.ParticleEmitter) return Rain(frame, options);
         var (left, right, top, bottom) = ReplicationGrid(options);
         bool empty = options.Type switch
         {
@@ -66,6 +67,7 @@ public sealed partial class SkiaRenderer
 
     private static Area ReplicatedBounds(Area area, Replication options)
     {
+        if (options.Type == ReplicationType.ParticleEmitter) return options.EmitterViewport ?? area;
         var source = SKRect.Create(area.Width, area.Height);
         if (ReplicationPlacements(source, options) is { } placements)
         {

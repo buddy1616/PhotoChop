@@ -1393,6 +1393,7 @@ public partial class MainWindow
         Action? action = control ? e.Key switch
         {
             Key.C when !shift => CopyPixels, Key.V when !shift => () => PastePixels(),
+            Key.N when shift => () => { if (SelectedLayoutGroup() is not null) CreateLayoutObject(); else CreateLayer(LayerKind.Raster); },
             Key.N => NewDocument, Key.O => OpenDocument, Key.S => () => Save(active, shift),
             Key.E when shift => ExportPng, Key.E => MergeDown, Key.W => () => CloseSession(active),
             Key.Z => () => Run("history.undo", 0), Key.Y => () => Run("history.redo", 0),

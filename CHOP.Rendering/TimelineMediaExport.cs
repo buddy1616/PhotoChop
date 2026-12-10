@@ -9,21 +9,26 @@ public sealed partial class SkiaRenderer
     public void ExportTimelineMedia(Document document, Stream output, ImageExportFormat format, bool loop, IProgress<ExportFrameProgress>? progress = null, CancellationToken cancellation = default,
         Func<Document, VideoFrameRender>? renderVideoFrame = null)
     {
+        if (format is ImageExportFormat.Mp3 or ImageExportFormat.Wave)
+        {
+            ExportAudioMixdown(document, output, format, cancellation);
+            return;
+        }
         document = ResolveFloating(document);
         var settings = document.Timeline?.Settings ?? new();
         AnimationTimeline.ValidateSettings(settings);
-        bool video = format == ImageExportFormat.Mp4;
+        bool video = format is ImageExportFormat.Mp4 or ImageExportFormat.WebM;
         bool still = format == ImageExportFormat.Gif;
         int count = still ? 1 : AnimationTimeline.FrameCount(settings);
         double fps = settings.FramesPerSecond;
         var audio = video ? AnimationTimeline.AtKeyFrame(document, 0).AllLayers()
             .Where(layer => layer.Kind == LayerKind.Audio && layer.Visible && layer.AudioData is not null).ToArray() : [];
         var temporary = audio.Length == 0 ? null : Directory.CreateTempSubdirectory("chop-audio-");
-        try { EncodeTimeline(document, output, loop, video, still, count, fps, audio, temporary?.FullName, progress, cancellation, renderVideoFrame); }
+        try { EncodeTimeline(document, output, loop, video, format == ImageExportFormat.WebM, still, count, fps, audio, temporary?.FullName, progress, cancellation, renderVideoFrame); }
         finally { temporary?.Delete(recursive: true); }
     }
 
-    private void EncodeTimeline(Document document, Stream output, bool loop, bool video, bool still, int count,
+    private void EncodeTimeline(Document document, Stream output, bool loop, bool video, bool webm, bool still, int count,
         double fps, Layer[] audio, string? audioDirectory, IProgress<ExportFrameProgress>? progress, CancellationToken cancellation,
         Func<Document, VideoFrameRender>? renderVideoFrame)
     {
@@ -50,11 +55,14 @@ public sealed partial class SkiaRenderer
             {
                 string filterPath = Path.Combine(audioDirectory!, "timeline-filters.txt");
                 File.WriteAllText(filterPath, mix);
-                Args("-filter_complex_script", filterPath, "-map", "0:v", "-map", "[audio]", "-c:a", "aac",
+                Args("-filter_complex_script", filterPath, "-map", "0:v", "-map", "[audio]", "-c:a", webm ? "libopus" : "aac",
                     "-t", (count / fps).ToString("G", CultureInfo.InvariantCulture));
             }
-            Args("-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-                "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1");
+            Args("-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p");
+            if (webm)
+                Args("-c:v", "libvpx-vp9", "-deadline", "good", "-cpu-used", "4", "-crf", "30", "-b:v", "0", "-f", "webm", "pipe:1");
+            else
+                Args("-c:v", "libx264", "-preset", "veryfast", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1");
         }
         else
         {
@@ -67,7 +75,7 @@ public sealed partial class SkiaRenderer
         using var encoder = new Process { StartInfo = start };
         try { encoder.Start(); }
         catch (System.ComponentModel.Win32Exception error)
-        { throw new InvalidDataException("GIF and MP4 export require FFmpeg on your PATH.", error); }
+        { throw new InvalidDataException("GIF and video export require FFmpeg on your PATH.", error); }
 
         using var cancelEncoder = cancellation.Register(() => StopTimelineEncoder(encoder));
         var diagnostics = encoder.StandardError.ReadToEndAsync();

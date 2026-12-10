@@ -469,10 +469,19 @@ public partial class MainWindow : Window
         Item(export, "PNG", ExportPng, "Ctrl+Shift+Alt+S").ToolTip = "Also available with Ctrl+Shift+E";
         Item(export, "JPEG", () => ExportImage("JPEG", ".jpg", "*.jpg;*.jpeg", ImageExportFormat.Jpeg));
         Item(export, "WebP", () => ExportImage("WebP", ".webp", "*.webp", ImageExportFormat.WebP));
-        Item(export, "Animated WebP…", () => ExportTimelineMedia("Animated WebP", "webp", ImageExportFormat.AnimatedWebP));
         Item(export, "GIF…", () => ExportTimelineMedia("GIF", "gif", ImageExportFormat.Gif));
-        Item(export, "Animated GIF…", () => ExportTimelineMedia("Animated GIF", "gif", ImageExportFormat.AnimatedGif));
-        Item(export, "MP4…", () => ExportTimelineMedia("MP4", "mp4", ImageExportFormat.Mp4));
+        var animationExport = new MenuItem { Header = "Animation" };
+        var videoExport = new MenuItem { Header = "Video" };
+        var audioExport = new MenuItem { Header = "Audio" };
+        export.Items.Add(animationExport);
+        export.Items.Add(videoExport);
+        export.Items.Add(audioExport);
+        Item(animationExport, "Animated WebP…", () => ExportTimelineMedia("Animated WebP", "webp", ImageExportFormat.AnimatedWebP));
+        Item(animationExport, "Animated GIF…", () => ExportTimelineMedia("Animated GIF", "gif", ImageExportFormat.AnimatedGif));
+        Item(videoExport, "MP4…", () => ExportTimelineMedia("MP4", "mp4", ImageExportFormat.Mp4));
+        Item(videoExport, "WebM…", () => ExportTimelineMedia("WebM", "webm", ImageExportFormat.WebM));
+        Item(audioExport, "MP3 Mixdown…", () => ExportTimelineMedia("MP3", "mp3", ImageExportFormat.Mp3));
+        Item(audioExport, "WAV Mixdown…", () => ExportTimelineMedia("WAV", "wav", ImageExportFormat.Wave));
         Item(export, "ICO", () => ExportImage("Windows Icon", ".ico", "*.ico", ImageExportFormat.Ico));
         Item(export, "PSD…", ExportPsd);
         Item(export, "SVG", () => ExportImage("SVG", ".svg", "*.svg", ImageExportFormat.Svg));
@@ -518,10 +527,11 @@ public partial class MainWindow : Window
         image.Items.Add(adjustments);
         var invertPixels = Item(adjustments, "Invert", InvertPixelsOrMask, "Ctrl+I");
         var levelsAdjustment = Item(adjustments, "Levels…", EditLevels, "Ctrl+L");
+        var curvesAdjustment = Item(adjustments, "Curves…", EditCurves);
         adjustments.SubmenuOpened += (_, _) =>
         {
             invertPixels.IsEnabled = InvertTarget() is not null;
-            levelsAdjustment.IsEnabled = CanEditLevels();
+            levelsAdjustment.IsEnabled = curvesAdjustment.IsEnabled = CanEditLevels();
         };
         foreach (var kind in new[] { EffectKind.BrightnessContrast, EffectKind.HueSaturation, EffectKind.Opacity, EffectKind.Burn, EffectKind.Dodge })
             Item(adjustments, EffectName(kind), () => AddEffect(kind, rasterAdjustment: true));
@@ -567,7 +577,7 @@ public partial class MainWindow : Window
         Item(newLayer, "Audio…", ImportAudioLayer);
         Item(newLayer, "Video…", ImportVideoLayer);
         Item(newLayer, "QR Code…", CreateQrLayer);
-        Item(newLayer, "Raster Layer", () => CreateLayer(LayerKind.Raster));
+        Item(newLayer, "Raster Layer", () => CreateLayer(LayerKind.Raster), "Ctrl+Shift+N");
         Item(newLayer, "Fill Layer…", () => CreateLayer(LayerKind.Fill));
         Item(newLayer, "Effect Layer", () => CreateLayer(LayerKind.Effect));
         Item(newLayer, "Text Layer", () =>
@@ -613,7 +623,7 @@ public partial class MainWindow : Window
         Item(filter, EffectName(EffectKind.Grayscale), () => AddEffect(EffectKind.Grayscale, rasterAdjustment: true));
         var blur = new MenuItem { Header = "Blur" };
         filter.Items.Add(blur);
-        foreach (var kind in new[] { EffectKind.GaussianBlur, EffectKind.MotionBlur })
+        foreach (var kind in new[] { EffectKind.GaussianBlur, EffectKind.MotionBlur, EffectKind.Sharpen })
             Item(blur, EffectName(kind), () => AddEffect(kind, rasterAdjustment: true));
         var view = Menu("View");
         UpdateGpuPreference();
@@ -860,7 +870,8 @@ public partial class MainWindow : Window
         pane.Children.Add(session.Tab);
         if (workspace?.Parent is { } parent) parent.RemoveChild(workspace);
         SelectTab(session);
-        ShowTimeline(session.Engine.Current?.Timeline?.Settings.KeyFrames > 1);
+        var animation = session.Engine.Current?.Timeline;
+        ShowTimeline(animation?.Settings.KeyFrames > 1 || animation?.Tracks is { Length: > 0 });
     }
 
     private void SelectTab(Session session)
@@ -1043,9 +1054,9 @@ public partial class MainWindow : Window
         Run("layer.importAudio", new AudioImport(id, Path.GetFileNameWithoutExtension(open.FileName), open.FileName), selectId: id);
     }
 
-    private void ExportMp4WithProgress(Session session, string path)
+    private void ExportVideoWithProgress(Session session, string path, string label, ImageExportFormat format)
     {
-        var dialog = new Window { Owner = EditorOwner, Title = "Exporting MP4", Width = 390,
+        var dialog = new Window { Owner = EditorOwner, Title = $"Exporting {label}", Width = 390,
             SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
         var panel = new StackPanel { Margin = new Thickness(18) };
@@ -1098,7 +1109,7 @@ public partial class MainWindow : Window
             });
             try
             {
-                await session.Engine.ExportMediaAsync(path, ImageExportFormat.Mp4, progress, cancellation.Token,
+                await session.Engine.ExportMediaAsync(path, format, progress, cancellation.Token,
                     accelerator is null ? null : frame => accelerator.TryCompositeVideo(renderer, frame, session.GpuResources));
             }
             catch (Exception error) { failure = error; }
@@ -1123,7 +1134,7 @@ public partial class MainWindow : Window
         try
         {
             Say($"Exporting {label}…");
-            if (format == ImageExportFormat.Mp4) ExportMp4WithProgress(session, picker.FileName);
+            if (format is ImageExportFormat.Mp4 or ImageExportFormat.WebM) ExportVideoWithProgress(session, picker.FileName, label, format);
             else await session.Engine.ExportMediaAsync(picker.FileName, format);
             Say($"{label} exported.");
         }
@@ -1232,7 +1243,7 @@ public partial class MainWindow : Window
                     _ = StartTimelineAudio(edited);
                     foreach (var player in timelinePlayers) player.Sync(lastAudioPosition, seek: true);
                 }
-                else if (liveMix || action.StartsWith("history.", StringComparison.Ordinal)) UpdateTimelineMix(edited);
+                else if (liveMix || action.StartsWith("history.", StringComparison.Ordinal)) UpdateTimelineMix(edited, lastAudioPosition);
 
                 if (!liveMix)
                 {
