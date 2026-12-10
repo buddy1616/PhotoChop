@@ -73,6 +73,9 @@ public sealed class VideoLayerTests
             string streams = Run("ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", output);
             Assert.Contains("video", streams);
             Assert.Contains("audio", streams);
+            string webm = Path.Combine(directory.FullName, "output.webm");
+            await export.ExportMediaAsync(webm, ImageExportFormat.WebM);
+            Assert.Contains("vp9", Run("ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", webm));
         }
         finally { directory.Delete(recursive: true); }
     }

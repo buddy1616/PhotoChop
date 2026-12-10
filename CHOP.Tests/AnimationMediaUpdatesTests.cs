@@ -1,0 +1,147 @@
+using System.Diagnostics;
+using Chop.Core;
+using Chop.Rendering;
+using Xunit;
+
+namespace Chop.Tests;
+
+public sealed class AnimationMediaUpdatesTests
+{
+    [Fact]
+    public void AssignedTrackKeepsIndependentKeysAndHoldAcrossSave()
+    {
+        var engine = new CommandEngine(new SkiaRenderer());
+        engine.Execute(Command.Of("document.create", new NewArgs("project", 24, 24)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("a", "A", LayerKind.Fill)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("b", "B", LayerKind.Fill)));
+        engine.Execute(Command.Of("timeline.configure", AnimationTimeline.EvenlySpaced(2, 10, 11, false)));
+        engine.Execute(Command.Of("timeline.trackAdd", "Independent", "track"));
+        engine.Execute(Command.Of("timeline.trackAssign", new KeyframeTrackAssignment("track", ["a"])));
+        engine.Execute(Command.Of("timeline.trackInsert", new KeyframeTrackEdit("track", 5)));
+        engine.SeekTimelineEditFrame(5);
+        engine.Execute(Command.Of("layer.opacity", .2, "a"));
+        engine.SeekKeyFrame(1);
+        engine.Execute(Command.Of("layer.opacity", 0, "b"));
+        for (int i = 0; i < 4; i++)
+            engine.Execute(Command.Of("timeline.trackInterpolation", new KeyframeTrackEdit("track", 1)));
+        var mid = AnimationTimeline.AtFrame(engine.Current!, 4);
+        Assert.Equal(1, mid.AllLayers().Single(layer => layer.Id == "a").Opacity);
+        Assert.Equal(.6, mid.AllLayers().Single(layer => layer.Id == "b").Opacity, 8);
+        var atKey = AnimationTimeline.AtFrame(engine.Current!, 5);
+        Assert.Equal(.2, atKey.AllLayers().Single(layer => layer.Id == "a").Opacity);
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".chop");
+        try
+        {
+            ProjectFile.Save(path, engine.Current!);
+            var loaded = ProjectFile.Open(path);
+            Assert.Equal("track", Assert.Single(loaded.Timeline!.Tracks!).Id);
+            Assert.Equal(.2, AnimationTimeline.AtFrame(loaded, 5).AllLayers().Single(layer => layer.Id == "a").Opacity);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void ReorderingAClippingLayerClearsTheClippingFlag()
+    {
+        var engine = new CommandEngine(new SkiaRenderer());
+        var basis = new Layer("base", "Base", LayerKind.Raster);
+        var clipped = new Layer("clip", "Clip", LayerKind.Raster) { Clipped = true };
+        var destination = new Layer("group", "Group", LayerKind.Group);
+        var document = new Document("test", 32, 32) { Layers = [basis, clipped, destination] };
+        var moved = engine.Preview(document, Command.Of("layer.reorder", new ReorderArgs("group", null), "clip"));
+        Assert.False(moved.Layers[1].Children.Single().Clipped);
+        Assert.True(clipped.Clipped);
+    }
+
+    [Fact]
+    public void NewRasterMaskUsesFeatheredCoverageAndBlackOutside()
+    {
+        var engine = new CommandEngine(new SkiaRenderer());
+        engine.Execute(Command.Of("document.create", new NewArgs("project", 20, 20)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("a", "A", LayerKind.Fill)));
+        engine.Execute(Command.Of("document.selection", new Area(4, 4, 12, 12)));
+        engine.Execute(Command.Of("selection.feather", 2));
+        var selected = engine.Current!;
+        engine.Execute(Command.Of("mask.add", 0, "a"));
+        var mask = engine.Current!.Layers.Single().Mask!;
+        Assert.Equal(0, mask.Outside);
+        for (int y = 0; y < selected.Height; y++)
+        for (int x = 0; x < selected.Width; x++)
+            Assert.Equal(selected.SelectionAmount(x, y), mask.At(x, y));
+    }
+
+    [Fact]
+    public void RainIsDeterministicAndMovesWithTimelineTime()
+    {
+        var renderer = new SkiaRenderer();
+        var layer = new Layer("art", "Art", LayerKind.Raster) { Pixels = new(3, 3, Enumerable.Repeat((byte)255, 36).ToArray()),
+            Effects = [new Effect("rain", EffectKind.Replicator) { Replication =
+                new(Type: ReplicationType.ParticleEmitter, Density: 100, Speed: 70, PrefillCanvas: true) }] };
+        var document = new Document("test", 96, 64) { Layers = [layer], Color = PixelBuffer.Rgba8 };
+        var first = renderer.Composite(AnimationTimeline.WithAudioTime(document, .7));
+        Assert.Contains(first.Rgba, value => value != 0);
+        Assert.Equal(first.Rgba, renderer.Composite(AnimationTimeline.WithAudioTime(document, .7)).Rgba);
+        Assert.False(first.Rgba.SequenceEqual(renderer.Composite(AnimationTimeline.WithAudioTime(document, .9)).Rgba));
+    }
+
+    [Fact]
+    public void CurvesAdjustAChosenChannelAndSharpenPreservesAlpha()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        byte[] rgba = [40, 80, 120, 255, 200, 160, 120, 255, 90, 90, 90, 200];
+        var layer = new Layer("art", "Art", LayerKind.Raster) { Pixels = new(3, 1, rgba) };
+        var document = new Document("test", 3, 1) { Layers = [layer], Color = PixelBuffer.Rgba8 };
+        var edit = new CurvesArgs([new(0, 0), new(.5, .8), new(1, 1)], LevelsChannel.Green);
+        var curved = engine.Preview(document, Command.Of("layer.curves", edit, layer.Id));
+        Assert.Equal((byte)40, curved.Layers[0].Pixels!.Rgba[0]);
+        Assert.True(curved.Layers[0].Pixels!.Rgba[1] > 80);
+        var sharpened = renderer.RasterizeLayer(document, layer with
+            { Effects = [new("sharp", EffectKind.Sharpen, A: 1, B: 1)] });
+        Assert.Equal(3, sharpened.Pixels.Width);
+        Assert.Equal((byte)200, sharpened.Pixels.Rgba[11]);
+        Assert.NotEqual(rgba, sharpened.Pixels.Rgba);
+    }
+
+    [Fact]
+    public async Task AnimatedMixSupportsWaveAndMp3Export()
+    {
+        try
+        {
+            using var probe = Process.Start(new ProcessStartInfo("ffmpeg", "-version") { RedirectStandardOutput = true });
+            probe!.StandardOutput.ReadToEnd();
+            probe.WaitForExit();
+            if (probe.ExitCode != 0) return;
+        }
+        catch (System.ComponentModel.Win32Exception) { return; }
+
+        var directory = Directory.CreateTempSubdirectory("chop-mix-test-");
+        try
+        {
+            var source = Path.Combine(directory.FullName, "tone.wav");
+            using (var generator = Process.Start("ffmpeg", $"-v error -f lavfi -i sine=frequency=440:duration=1 {source}"))
+            {
+                generator!.WaitForExit();
+                Assert.Equal(0, generator.ExitCode);
+            }
+            var engine = new CommandEngine(new SkiaRenderer());
+            engine.Execute(Command.Of("document.create", new NewArgs("test", 32, 32)));
+            engine.Execute(Command.Of("layer.importAudio", new AudioImport("sound", "Sound", source)));
+            engine.Execute(Command.Of("audio.clip", new AudioClip(true), "sound"));
+            engine.Execute(Command.Of("timeline.configure", AnimationTimeline.EvenlySpaced(3, 10, 10, false)));
+            engine.SeekKeyFrame(1);
+            engine.Execute(Command.Of("audio.mix", new AudioMixEdit(new(.5, .5, 6), 0), "sound"));
+            var doc = engine.Current!;
+            Assert.Equal(.8, AnimationTimeline.AudioMixAt(doc, doc.Layers.Single(), 0, .2).Volume, 8);
+            Assert.Equal(6, AnimationTimeline.AudioMixAt(doc, doc.Layers.Single(), 0, .5).BassDb, 8);
+            foreach (var format in new[] { ImageExportFormat.Wave, ImageExportFormat.Mp3 })
+            {
+                string output = Path.Combine(directory.FullName, format.ToString());
+                await engine.ExportMediaAsync(output, format);
+                Assert.Equal(format == ImageExportFormat.Wave ? AudioFormat.Wave : AudioFormat.Mp3,
+                    AudioLayer.Identify(File.ReadAllBytes(output)));
+            }
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+}

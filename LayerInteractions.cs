@@ -85,6 +85,22 @@ public partial class MainWindow
                     _ = InitializeAudioTimeline(session, layer);
                 }).IsEnabled = Editable(active!.Engine.Current!, layer.Id);
             }
+            if (active?.Engine.Current?.Timeline?.Tracks is { Length: > 0 } keyframeTracks)
+            {
+                var assignment = new MenuItem { Header = "Keyframe Track" };
+                var currentTrack = keyframeTracks.FirstOrDefault(track => track.LayerIds.Contains(layer.Id));
+                var global = Item(assignment, "Global", () => Run("timeline.trackAssign", new KeyframeTrackAssignment(null, [layer.Id])));
+                global.IsCheckable = true;
+                global.IsChecked = currentTrack is null;
+                foreach (var track in keyframeTracks)
+                {
+                    var item = Item(assignment, track.Name,
+                        () => Run("timeline.trackAssign", new KeyframeTrackAssignment(track.Id, [layer.Id])));
+                    item.IsCheckable = true;
+                    item.IsChecked = track.Id == currentTrack?.Id;
+                }
+                menu.Items.Add(assignment);
+            }
             if (layer.Kind == LayerKind.Text) Item(menu, "Edit Text…", () => EditText(layer));
             Item(menu, "Copy Effects", () => Guard(() =>
                 Clipboard.SetData(EffectsClipboardFormat, JsonSerializer.Serialize(layer.Effects, Format.Json))))

@@ -171,6 +171,14 @@ public sealed class GeneratedLayerTests
         Assert.False(curve.Pixels.Rgba.SequenceEqual(angular.Pixels.Rgba));
         var waveform = renderer.RasterizeLayer(active, plot with { Visualizer = plot.Visualizer! with { Style = AudioVisualizerStyle.Waveform } });
         Assert.Contains(waveform.Pixels.Rgba, sample => sample > 0);
+        foreach (var style in new[] { AudioVisualizerStyle.CircularSpectrum, AudioVisualizerStyle.CircularLine, AudioVisualizerStyle.CircularWaveform })
+        {
+            var ring = renderer.RasterizeLayer(active, plot with { Visualizer = plot.Visualizer! with
+                { Style = style, Radius = 24, Excursion = 12, Thickness = 3 } });
+            Assert.Equal((80, 80), (ring.Pixels.Width, ring.Pixels.Height));
+            Assert.Contains(ring.Pixels.Rgba, sample => sample > 0);
+            Assert.Equal(0, ring.Pixels.Rgba[(40 * 80 + 40) * 4 + 3]);
+        }
         var edge = renderer.RasterizeLayer(active, plot with { Visualizer = plot.Visualizer! with
             { Style = AudioVisualizerStyle.RadialVignette, Coverage = .5 } });
         Assert.Equal(0, edge.Pixels.Rgba[((edge.Pixels.Height / 2) * edge.Pixels.Width + edge.Pixels.Width / 2) * 4 + 3]);

@@ -36,11 +36,13 @@ public sealed partial class SkiaRenderer
     }
 
     public Layer AdjustLevels(Document doc, Layer layer, LevelsArgs levels)
+        => levels == new LevelsArgs(Channel: levels.Channel) ? layer : AdjustCurve(doc, layer, levels.Channel, levels.Curve());
+
+    public Layer AdjustCurve(Document doc, Layer layer, LevelsChannel channel, Func<double, double> curve)
     {
-        if (levels == new LevelsArgs(Channel: levels.Channel) || ResolveRaster(layer) is not { } raster) return layer;
+        if (ResolveRaster(layer) is not { } raster) return layer;
         var source = raster.Pixels;
         var world = WorldMatrix(doc.Layers, layer.Id, SKMatrix.Identity) ?? SKMatrix.Identity;
-        var curve = levels.Curve();
         var output = new PixelBuffer(source.Width, source.Height, PixelBuffer.Settings(source));
         output.Copy(source, 0, 0, source.Width * source.Height);
         bool changed = false;
@@ -60,9 +62,9 @@ public sealed partial class SkiaRenderer
             double Map(double value) => value + (curve(value) - value) * weight;
             var after = before with
             {
-                R = levels.Channel is LevelsChannel.Rgb or LevelsChannel.Red ? Map(before.R) : before.R,
-                G = levels.Channel is LevelsChannel.Rgb or LevelsChannel.Green ? Map(before.G) : before.G,
-                B = levels.Channel is LevelsChannel.Rgb or LevelsChannel.Blue ? Map(before.B) : before.B
+                R = channel is LevelsChannel.Rgb or LevelsChannel.Red ? Map(before.R) : before.R,
+                G = channel is LevelsChannel.Rgb or LevelsChannel.Green ? Map(before.G) : before.G,
+                B = channel is LevelsChannel.Rgb or LevelsChannel.Blue ? Map(before.B) : before.B
             };
             if (before == after) continue;
             output.Set(index, after);

@@ -126,6 +126,11 @@ public partial class MainWindow
         linePanel.Children.Add(new Label { Content = "Line interpolation", Target = line });
         linePanel.Children.Add(line);
         panel.Children.Add(linePanel);
+        var thickness = AudioNumber(frequency, "Thickness (px, 0 = auto)", (int)Math.Round(settings.Thickness), 0, 64);
+        var ring = new WrapPanel();
+        var radius = AudioNumber(ring, "Radius (px)", (int)Math.Round(settings.Radius), 1, 2048);
+        var excursion = AudioNumber(ring, "Excursion (px)", (int)Math.Round(settings.Excursion), 1, 1024);
+        panel.Children.Add(ring);
         var vignette = new StackPanel();
         var direction = new ComboBox { ItemsSource = Enum.GetValues<VignetteDirection>(), SelectedItem = settings.Direction };
         var coverage = StyleFields.Range(settings.Coverage * 100, 0, 100);
@@ -137,7 +142,10 @@ public partial class MainWindow
         void Options()
         {
             var selected = (AudioVisualizerStyle)style.SelectedItem;
-            linePanel.Visibility = selected is AudioVisualizerStyle.Line or AudioVisualizerStyle.Waveform ? Visibility.Visible : Visibility.Collapsed;
+            linePanel.Visibility = selected is AudioVisualizerStyle.Line or AudioVisualizerStyle.Waveform or
+                AudioVisualizerStyle.CircularLine or AudioVisualizerStyle.CircularWaveform ? Visibility.Visible : Visibility.Collapsed;
+            ring.Visibility = selected is AudioVisualizerStyle.CircularSpectrum or AudioVisualizerStyle.CircularLine or
+                AudioVisualizerStyle.CircularWaveform ? Visibility.Visible : Visibility.Collapsed;
             vignette.Visibility = selected == AudioVisualizerStyle.RadialVignette ? Visibility.Visible : Visibility.Collapsed;
             sides.Visibility = selected == AudioVisualizerStyle.RadialVignette ? Visibility.Collapsed : Visibility.Visible;
         }
@@ -155,7 +163,8 @@ public partial class MainWindow
                 int.Parse(bands.Text, CultureInfo.CurrentCulture), int.Parse(values.Text, CultureInfo.CurrentCulture),
                 upper.IsChecked == true, lower.IsChecked == true, colors,
                 Int(highPass.Text), Int(lowPass.Text), (AudioLineStyle)line.SelectedItem,
-                (VignetteDirection)direction.SelectedItem, coverage.Slider.Value / 100);
+                (VignetteDirection)direction.SelectedItem, coverage.Slider.Value / 100,
+                Int(thickness.Text), Int(radius.Text), Int(excursion.Text));
             visualizer.Validate();
             if (Run("audio.visualizer", new AudioVisualizerEdit(visualizer,
                 ready && timeChanged ? time.Slider.Value : null), layer.Id))
@@ -168,7 +177,7 @@ public partial class MainWindow
             autosave.Queue();
         }));
         panel.Children.Add(validation);
-        autosave.Watch(style, bands, values, upper, lower, highPass, lowPass, line, direction, coverage.Slider);
+        autosave.Watch(style, bands, values, upper, lower, highPass, lowPass, line, direction, coverage.Slider, thickness, radius, excursion);
         dialog.Closed += (_, _) => closed = true;
         dialog.Loaded += async (_, _) =>
         {
