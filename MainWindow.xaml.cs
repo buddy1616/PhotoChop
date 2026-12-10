@@ -1115,9 +1115,9 @@ public partial class MainWindow : Window
     private async void ExportTimelineMedia(string label, string extension, ImageExportFormat format)
     {
         if (active is not { } session || session.Engine.Current is null) return;
-        StopTimeline();
         var picker = new SaveFileDialog { Filter = $"{label} (*.{extension})|*.{extension}", DefaultExt = $".{extension}", AddExtension = true };
         if (picker.ShowDialog(EditorOwner) != true) return;
+        StopTimeline();
         FinishTextEdit();
         StartWaiting();
         try
@@ -1196,10 +1196,10 @@ public partial class MainWindow : Window
     {
         if (active is not { } session) return false;
         bool liveMix = action == "audio.mix";
+        var before = session.Engine.Current;
         if (!liveMix)
         {
-            StopTimeline();
-            SnapTimelineToKey();
+            if (!ReferenceEquals(timelinePlaying, session)) SnapTimelineToKey();
             if (interactiveTransform is not null) CancelTransform();
         }
         var ok = Guard(() =>
@@ -1220,8 +1220,28 @@ public partial class MainWindow : Window
         if (ok)
         {
             beforeRefresh?.Invoke(session);
-            if (liveMix && ReferenceEquals(timelinePlaying, session) && session.Engine.Current is { } mixed)
-                UpdateTimelineMix(mixed);
+            if (ReferenceEquals(timelinePlaying, session) && session.Engine.Current?.Floating is not null)
+            {
+                StopTimeline();
+                SnapTimelineToKey();
+            }
+            if (ReferenceEquals(timelinePlaying, session) && session.Engine.Current is { } edited)
+            {
+                if (!TimelineAudioScheduleMatches(before, edited))
+                {
+                    _ = StartTimelineAudio(edited);
+                    foreach (var player in timelinePlayers) player.Sync(lastAudioPosition, seek: true);
+                }
+                else if (liveMix || action.StartsWith("history.", StringComparison.Ordinal)) UpdateTimelineMix(edited);
+
+                if (!liveMix)
+                {
+                    var settings = edited.Timeline?.Settings ?? new();
+                    int frame = Math.Clamp((int)(lastAudioPosition * settings.FramesPerSecond), 0,
+                        AnimationTimeline.FrameCount(settings) - 1);
+                    SetPlaybackFrame(session, edited, frame);
+                }
+            }
         }
         Refresh(updateCanvas: !liveMix, updateProperties: updateProperties);
         return ok;

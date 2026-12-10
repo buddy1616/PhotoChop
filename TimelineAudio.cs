@@ -23,6 +23,16 @@ public partial class MainWindow
     private static Layer[] TimelineAudioLayers(Document? document) => document?.AllLayers()
         .Where(layer => layer.AudioClip?.OnTimeline == true && layer.AudioData is not null).ToArray() ?? [];
 
+    private static bool TimelineAudioScheduleMatches(Document? before, Document after)
+    {
+        var previous = TimelineAudioLayers(before);
+        var next = TimelineAudioLayers(after);
+        return previous.Length == next.Length && previous.Zip(next).All(pair =>
+            pair.First.Id == pair.Second.Id && pair.First.AudioClip == pair.Second.AudioClip &&
+            ReferenceEquals(pair.First.AudioData, pair.Second.AudioData) &&
+            ReferenceEquals(pair.First.AudioSamples, pair.Second.AudioSamples));
+    }
+
     private void RefreshTimelineAudio(Document? document, TimelineSettings settings, int frame)
     {
         if (!ReferenceEquals(active, audioSelectionSession))

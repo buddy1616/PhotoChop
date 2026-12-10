@@ -109,8 +109,7 @@ public partial class MainWindow
     private void CanvasDown(object sender, MouseButtonEventArgs e)
     {
         if (active?.Engine.Current is not { } doc || gesture is not null || guideDrag is not null) return;
-        StopTimeline();
-        SnapTimelineToKey();
+        if (timelinePlaying is null && e.ChangedButton == MouseButton.Left && !Keyboard.IsKeyDown(Key.Space)) SnapTimelineToKey();
         var view = e.GetPosition(canvas);
         var point = canvas.FromView(view);
         canvas.Focus();
@@ -230,6 +229,8 @@ public partial class MainWindow
                     if (targets.Length == 1 && UsesSelectionMove(doc, targets[0]) && doc.Selection is { } selected)
                     {
                         if (!doc.Selected((int)Math.Floor(point.X), (int)Math.Floor(point.Y))) return;
+                        StopTimeline();
+                        SnapTimelineToKey();
                         selectionOrigin = selected;
                         moveId = targets[0].Id;
                         gesture = "Move selection";

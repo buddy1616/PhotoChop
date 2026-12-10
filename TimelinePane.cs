@@ -31,8 +31,8 @@ public partial class MainWindow
     private LayoutAnchorable? timelineDock;
     private Session? timelinePlaying;
     private long timelineStart;
-    private int timelinePlaybackRequest;
-    private int timelineStartFrame;
+    private double timelineStartOffset;
+    private int timelineRenderedFrame = -1;
     private double lastAudioPosition;
     private bool updatingTimeline;
     private bool seekingTimeline;
@@ -76,11 +76,11 @@ public partial class MainWindow
         var playback = new WrapPanel();
         playback.Children.Add(Button("◀ Key", () => StepTimelineKey(-1), "Previous keyframe"));
         playback.Children.Add(Button("Key ▶", () => StepTimelineKey(1), "Next keyframe"));
-        playback.Children.Add(Button("|<", () => JumpTimeline(false), "First frame"));
+        playback.Children.Add(Button("|<", () => SeekTimelineFromControls(0), "First frame"));
         playback.Children.Add(Button("Play", PlayTimeline));
         playback.Children.Add(Button("Pause", PauseTimeline));
-        playback.Children.Add(Button("Stop", () => JumpTimeline(false)));
-        playback.Children.Add(Button(">|", () => JumpTimeline(true), "Last frame"));
+        playback.Children.Add(Button("Stop", StopTimelineAndRewind));
+        playback.Children.Add(Button(">|", () => SeekTimelineFromControls((int)timelineSlider.Maximum), "Last frame"));
         playback.Children.Add(timelineLoop);
         timelineLoop.Click += (_, _) =>
         {
@@ -94,8 +94,7 @@ public partial class MainWindow
         timelineSlider.ValueChanged += (_, _) =>
         {
             if (updatingTimeline) return;
-            StopTimeline();
-            SeekTimeline((int)timelineSlider.Value, refresh: true);
+            SeekTimelineFromControls((int)timelineSlider.Value);
         };
         timelineGraph.MouseLeftButtonDown += (_, e) =>
         {
@@ -103,8 +102,7 @@ public partial class MainWindow
             var settings = doc.Timeline?.Settings ?? new();
             double x = e.GetPosition(timelineGraph).X;
             int key = timelineGraph.HitKey(x);
-            StopTimeline();
-            SeekTimeline(key >= 0 ? AnimationTimeline.KeyPosition(settings, key) : timelineGraph.FrameAt(x), refresh: true);
+            SeekTimelineFromControls(key >= 0 ? AnimationTimeline.KeyPosition(settings, key) : timelineGraph.FrameAt(x));
             e.Handled = true;
         };
         timelineGraph.MouseRightButtonUp += (_, e) =>
@@ -178,8 +176,6 @@ public partial class MainWindow
     {
         if (!show)
         {
-            StopTimeline();
-            SnapTimelineToKey();
             timelineDock?.Hide();
             return;
         }
@@ -191,7 +187,6 @@ public partial class MainWindow
             if (center is null) return;
             var bottom = new LayoutAnchorablePane { DockHeight = new GridLength(226), DockMinHeight = 180 };
             timelineDock = NewPanel(TimelinePaneName);
-            timelineDock.Hiding += (_, _) => { StopTimeline(); SnapTimelineToKey(); };
             bottom.Children.Add(timelineDock);
             int index = root.Children.IndexOf(center);
             root.Children.Remove(center);
@@ -239,7 +234,6 @@ public partial class MainWindow
                 : Math.Round(duration * DurationUnitScale(fps) * fps, MidpointRounding.AwayFromZero);
             var settings = AnimationTimeline.EvenlySpaced(keys, fps, frames, timelineLoop.IsChecked == true);
             if (settings.KeyFrames < (doc.Timeline?.Settings.KeyFrames ?? 1) && !Confirm("Remove the keyframes beyond the new count?")) return;
-            StopTimeline();
             Run("timeline.configure", settings);
         });
     }
@@ -257,7 +251,9 @@ public partial class MainWindow
     private void RefreshTimeline()
     {
         var settings = active?.Engine.Current?.Timeline?.Settings ?? new();
-        int frame = active?.TimelineTween is null ? AnimationTimeline.KeyPosition(settings, active?.Engine.KeyFrame ?? 0) : active.TimelineDisplayFrame;
+        int frame = active is { } session && (ReferenceEquals(timelinePlaying, session) || session.TimelineTween is not null)
+            ? Math.Min(session.TimelineDisplayFrame, AnimationTimeline.FrameCount(settings) - 1)
+            : AnimationTimeline.KeyPosition(settings, active?.Engine.KeyFrame ?? 0);
         int key = AnimationTimeline.KeyAt(settings, frame);
         updatingTimeline = true;
         try
@@ -343,10 +339,10 @@ public partial class MainWindow
         UpdateCanvas();
     }
 
-    private void JumpTimeline(bool last)
+    private void StopTimelineAndRewind()
     {
         StopTimeline();
-        SeekTimeline(last ? (int)timelineSlider.Maximum : 0, refresh: true);
+        SeekTimeline(0, refresh: true);
     }
 
     private void StepTimelineKey(int direction)
@@ -360,16 +356,30 @@ public partial class MainWindow
             ? (at > frame ? key : Math.Min(key + 1, settings.KeyFrames - 1))
             : (at < frame ? key : Math.Max(key - 1, 0));
         int target = AnimationTimeline.KeyPosition(settings, next);
-        StopTimeline();
         double time = target / settings.FramesPerSecond;
         if (time < timelineScroll.Value || time > timelineScroll.Value + timelineViewLength)
             UpdateTimelineExtent(settings, time, .5);
-        SeekTimeline(target, refresh: true);
+        SeekTimelineFromControls(target);
     }
 
-    private async void PlayTimeline()
+    private void SeekTimelineFromControls(int frame)
     {
-        if (active is not { } session || session.Engine.Current is not { } doc) return;
+        if (timelinePlaying is { } session && ReferenceEquals(active, session) &&
+            session.Engine.Current is { Floating: null } doc)
+        {
+            var settings = doc.Timeline?.Settings ?? new();
+            frame = Math.Clamp(frame, 0, AnimationTimeline.FrameCount(settings) - 1);
+            timelineStart = Stopwatch.GetTimestamp();
+            lastAudioPosition = timelineStartOffset = frame / settings.FramesPerSecond;
+            foreach (var player in timelinePlayers) player.Sync(lastAudioPosition, seek: true);
+        }
+        SeekTimeline(frame, refresh: true);
+        timelineRenderedFrame = frame;
+    }
+
+    private void PlayTimeline()
+    {
+        if (active is not { } session || session.Engine.Current is not { } doc || ReferenceEquals(timelinePlaying, session)) return;
         var settings = doc.Timeline?.Settings ?? new();
         if (AnimationTimeline.FrameCount(settings) <= 1 && TimelineAudioLayers(doc).Length == 0) return;
         if (doc.Floating is not null) { Say("Deselect to commit floating pixels before playing."); return; }
@@ -377,18 +387,25 @@ public partial class MainWindow
         CancelTransform();
         CancelPathEditing();
         CancelGesture();
-        StopTimeline();
         timelinePlaying = session;
-        int request = ++timelinePlaybackRequest;
         int frame = (int)timelineSlider.Value;
-        await StartTimelineAudio(doc);
-        if (request != timelinePlaybackRequest || !ReferenceEquals(active, session)) return;
-        timelineStartFrame = frame == AnimationTimeline.FrameCount(settings) - 1 ? 0 : frame;
+        if (frame == AnimationTimeline.FrameCount(settings) - 1) frame = 0;
+        lastAudioPosition = timelineStartOffset = frame / settings.FramesPerSecond;
         timelineStart = Stopwatch.GetTimestamp();
-        SeekTimeline(timelineStartFrame, refresh: false);
-        timelineClock.Start();
-        lastAudioPosition = timelineStartFrame / settings.FramesPerSecond;
+        _ = StartTimelineAudio(session.Engine.Current!);
         foreach (var player in timelinePlayers) player.Sync(lastAudioPosition);
+        SetPlaybackFrame(session, session.Engine.Current!, frame);
+        RefreshTimeline();
+        UpdateCanvas();
+        timelineClock.Start();
+    }
+
+    private void SetPlaybackFrame(Session session, Document document, int frame)
+    {
+        // The playhead samples the animation without changing the keyframe targeted by edits.
+        timelineRenderedFrame = frame;
+        session.TimelineDisplayFrame = frame;
+        session.TimelineTween = AnimationTimeline.AtFrame(document, frame);
     }
 
     private void AdvanceTimeline()
@@ -397,19 +414,29 @@ public partial class MainWindow
         { StopTimeline(); return; }
         var settings = document.Timeline?.Settings ?? new();
         int total = AnimationTimeline.FrameCount(settings);
-        double elapsed = Stopwatch.GetElapsedTime(timelineStart).TotalSeconds + timelineStartFrame / settings.FramesPerSecond;
+        double elapsed = Stopwatch.GetElapsedTime(timelineStart).TotalSeconds + timelineStartOffset;
         double duration = total / settings.FramesPerSecond;
         if (elapsed >= duration && !settings.Loop)
         {
             StopTimeline();
-            SeekTimeline(total - 1, refresh: false);
+            if (gesture is null or "Pan" && !committingPaintStroke && !committingTransform)
+                SeekTimeline(total - 1, refresh: false);
             return;
         }
         double position = elapsed % duration;
         foreach (var player in timelinePlayers) player.Sync(position, seek: position < lastAudioPosition);
         lastAudioPosition = position;
         int frame = Math.Min(total - 1, (int)(position * settings.FramesPerSecond));
-        if (!rendering && frame != timelinePlaying.TimelineDisplayFrame) SeekTimeline(frame, refresh: false);
+        if (frame != timelinePlaying.TimelineDisplayFrame)
+        {
+            timelinePlaying.TimelineDisplayFrame = frame;
+            RefreshTimeline();
+        }
+        // Keep the playhead and audio moving while a gesture owns the viewport preview.
+        if (frame == timelineRenderedFrame || rendering || committingTransform || committingPaintStroke ||
+            gesture is not (null or "Pan") || preview is not null) return;
+        SetPlaybackFrame(timelinePlaying, document, frame);
+        UpdateCanvas();
     }
 
     private void PauseTimeline()
@@ -424,7 +451,6 @@ public partial class MainWindow
 
     private void StopTimeline()
     {
-        timelinePlaybackRequest++;
         timelineClock.Stop();
         StopTimelineAudio();
         if (timelinePlaying is { } session)
