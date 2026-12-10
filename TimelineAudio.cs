@@ -16,6 +16,8 @@ public partial class MainWindow
     private TimelineSettings? displayedAudioSettings;
     private AnimationTimeline? displayedAudioTimeline;
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Session, Dictionary<(string, int), MixerEnvelopes>> mixerEnvelopes = new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Session, HashSet<(string, int)>> allMixerKeys = new();
+    private string? displayedKeyframeTrack;
     private Session? audioSelectionSession;
     private string? audioSelectionLayer;
     private int audioSelectionTrack;
@@ -44,11 +46,12 @@ public partial class MainWindow
             audioSelection.Clear();
         }
         // Show picture tracks above their companion audio, even in a short dock.
-        var tracks = document?.AllLayers().Where(layer => layer.AudioClip?.OnTimeline == true &&
+        string keyframeTrack = SelectedKeyframeTrack;
+        var tracks = (document is null ? [] : AnimationTimeline.LayersOnTrack(document, keyframeTrack)).Where(layer => layer.AudioClip?.OnTimeline == true &&
             (layer.AudioData is not null || layer.Kind == LayerKind.Video))
-            .OrderBy(layer => layer.Kind == LayerKind.Video ? 0 : 1).ToArray() ?? [];
+            .OrderBy(layer => layer.Kind == LayerKind.Video ? 0 : 1).ToArray();
         double duration = AnimationTimeline.FrameCount(settings) / settings.FramesPerSecond;
-        if (settings != displayedAudioSettings || !ReferenceEquals(document?.Timeline, displayedAudioTimeline) || tracks.Length != displayedAudioTracks.Length ||
+        if (keyframeTrack != displayedKeyframeTrack || settings != displayedAudioSettings || !ReferenceEquals(document?.Timeline, displayedAudioTimeline) || tracks.Length != displayedAudioTracks.Length ||
             !tracks.Zip(displayedAudioTracks).All(pair => pair.First.Id == pair.Second.Id && pair.First.Name == pair.Second.Name &&
                 pair.First.AudioClip == pair.Second.AudioClip && ReferenceEquals(pair.First.AudioData, pair.Second.AudioData) &&
                 ReferenceEquals(pair.First.VideoData, pair.Second.VideoData) &&
@@ -56,11 +59,17 @@ public partial class MainWindow
                 ReferenceEquals(pair.First.AudioTrackMixes, pair.Second.AudioTrackMixes)))
         {
             bool restoreFocus = System.Windows.Input.Keyboard.FocusedElement is TimelineSampleRow;
+            displayedKeyframeTrack = keyframeTrack;
             displayedAudioTracks = tracks;
             displayedAudioSettings = settings;
             displayedAudioTimeline = document?.Timeline;
             timelineAudioTracks.Children.Clear();
             sampleRows.Clear();
+            if (audioSelectionLayer is { } selected && tracks.All(layer => layer.Id != selected))
+            {
+                audioSelectionLayer = null;
+                audioSelection.Clear();
+            }
             foreach (var layer in tracks)
                 _ = AddTimelineSampleRows(layer, duration, restoreFocus, document);
         }
@@ -107,13 +116,21 @@ public partial class MainWindow
                 header.Children.Add(label);
                 var controls = new WrapPanel();
                 var mix = layer.AudioTrackMixes?.GetValueOrDefault(track) ?? new AudioMix();
+                var allKeys = active is { } mixerSession ? allMixerKeys.GetOrCreateValue(mixerSession) : [];
+                var mixerKey = (layer.Id, track);
+                bool ApplyToAll() => allKeys.Contains(mixerKey);
                 controls.Children.Add(TrackToggle("M", "Mute", mix.Mute,
-                    () => ChangeAudioMix(layer.Id, track, current => current with { Mute = !current.Mute })));
+                    () => ChangeAudioMix(layer.Id, track, current => current with { Mute = !current.Mute }, ApplyToAll())));
                 controls.Children.Add(TrackToggle("S", "Solo", mix.Solo,
-                    () => ChangeAudioMix(layer.Id, track, current => current with { Solo = !current.Solo })));
-                var mixer = Button("Mix…", () => EditAudioMix(layer.Id, track), "Track volume, pan, and EQ");
+                    () => ChangeAudioMix(layer.Id, track, current => current with { Solo = !current.Solo }, ApplyToAll())));
+                var mixer = Button("Mix…", () => EditAudioMix(layer.Id, track, allKeyframes: ApplyToAll()), "Track volume, pan, and EQ");
                 mixer.Margin = new Thickness(1, 0, 0, 0);
                 controls.Children.Add(mixer);
+                var all = new CheckBox { IsChecked = ApplyToAll(), ToolTip = "All Keyframes", MinWidth = 0,
+                    VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 0, 0) };
+                System.Windows.Automation.AutomationProperties.SetName(all, "All Keyframes");
+                all.Click += (_, _) => { if (all.IsChecked == true) allKeys.Add(mixerKey); else allKeys.Remove(mixerKey); };
+                controls.Children.Add(all);
                 header.Children.Add(controls);
                 DockPanel.SetDock(header, System.Windows.Controls.Dock.Left);
                 row.Children.Add(header);

@@ -43,8 +43,9 @@ public sealed partial class SkiaRenderer
         double dx = Math.Cos(angle), dy = Math.Sin(angle);
         double along = Math.Abs(dx) * area.Width / 2 + Math.Abs(dy) * area.Height / 2;
         double across = Math.Abs(dy) * area.Width / 2 + Math.Abs(dx) * area.Height / 2;
-        double padding = Math.Sqrt((double)source.Width * source.Width + (double)source.Height * source.Height);
-        double lifetime = (along + padding) * 2 / options.Speed;
+        double size = options.ParticleSizePercent / 100d;
+        double extent = size * (Math.Abs(dx) * source.Width + Math.Abs(dy) * source.Height) / 2;
+        double lifetime = 2 * (along + extent * (1 + options.Depth * .8)) / options.Speed;
         long last = (long)Math.Floor(options.EmitterTime * options.Density);
         long first = Math.Max(options.PrefillCanvas ? long.MinValue : 0,
             (long)Math.Ceiling((options.EmitterTime - lifetime) * options.Density));
@@ -54,10 +55,10 @@ public sealed partial class SkiaRenderer
         for (long birth = first; birth <= last; birth++)
         {
             var random = new Random(unchecked((int)(birth * 1664525 + options.Seed)));
-            double side = (random.NextDouble() * 2 - 1) * (across + padding);
-            double distance = (options.EmitterTime - birth / (double)options.Density) * options.Speed - along - padding;
+            double side = (random.NextDouble() * 2 - 1) * across;
             double depth = 1 + (random.NextDouble() * 2 - 1) * options.Depth * .8;
-            float width = (float)(source.Width * depth), height = (float)(source.Height * depth);
+            double distance = (options.EmitterTime - birth / (double)options.Density) * options.Speed - along - extent * depth;
+            float width = (float)(source.Width * size * depth), height = (float)(source.Height * size * depth);
             float x = (float)(area.Width / 2d + distance * dx - side * dy) - width / 2;
             float y = (float)(area.Height / 2d + distance * dy + side * dx) - height / 2;
             var target = SKRect.Create(x, y, width, height);

@@ -153,7 +153,9 @@ public sealed partial class SkiaRenderer
                 $"adelay={Math.Round(position * 48000).ToString(CultureInfo.InvariantCulture)}S:all=1[clip{i}]");
         }
         string clips = string.Concat(Enumerable.Range(0, segments.Count).Select(i => $"[clip{i}]"));
-        filters.Add(segments.Count == 1 ? $"{clips}apad[audio]" : $"{clips}amix=inputs={segments.Count}:normalize=0,apad[audio]");
+        string length = Math.Round(outputDuration * 48000).ToString(CultureInfo.InvariantCulture);
+        string trim = $"apad=whole_len={length},atrim=end_sample={length},asetpts=N/SR/TB[audio]";
+        filters.Add(segments.Count == 1 ? $"{clips}{trim}" : $"{clips}amix=inputs={segments.Count}:normalize=0,{trim}");
         return string.Join(";", filters);
     }
 }

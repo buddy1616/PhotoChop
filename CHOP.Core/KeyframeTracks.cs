@@ -51,6 +51,50 @@ public sealed partial record AnimationTimeline
         }};
     }
 
+    internal static Document ApplyMixToAllKeys(Document document, Layer original, AudioMixEdit edit)
+    {
+        if (document.Timeline is not { } timeline) return document;
+        bool rowEdit = edit.Track is not null;
+        var before = (edit.Track is { } track ? original.AudioTrackMixes?.GetValueOrDefault(track) : original.AudioMix) ?? DefaultMix;
+        var requested = edit.Mix;
+        AudioMix Apply(AudioMix prior) => prior with
+        {
+            Volume = requested.Volume == before.Volume ? prior.Volume : requested.Volume,
+            Pan = requested.Pan == before.Pan ? prior.Pan : requested.Pan,
+            BassDb = requested.BassDb == before.BassDb ? prior.BassDb : requested.BassDb,
+            MidDb = requested.MidDb == before.MidDb ? prior.MidDb : requested.MidDb,
+            TrebleDb = requested.TrebleDb == before.TrebleDb ? prior.TrebleDb : requested.TrebleDb,
+            Mute = rowEdit && requested.Mute != before.Mute ? requested.Mute : prior.Mute,
+            Solo = rowEdit && requested.Solo != before.Solo ? requested.Solo : prior.Solo
+        };
+        TimelineKeyFrame[] Update(TimelineKeyFrame[] frames) => frames.Select(frame => new TimelineKeyFrame(
+            frame.Layers.Select(state =>
+            {
+                if (state.Id != original.Id) return state;
+                if (edit.Track is not { } row) return state with { Mix = Apply(state.Mix ?? before) };
+                var mixes = new Dictionary<int, AudioMix>(state.TrackMixes ?? original.AudioTrackMixes ?? []);
+                mixes[row] = Apply(mixes.GetValueOrDefault(row) ?? DefaultMix);
+                return state with { TrackMixes = mixes };
+            }).ToArray())).ToArray();
+
+        var assigned = timeline.Tracks?.FirstOrDefault(track => track.LayerIds.Contains(original.Id));
+        return document with { Timeline = assigned is null ? timeline with { KeyFrames = Update(timeline.KeyFrames) } :
+            timeline with { Tracks = timeline.Tracks!.Select(track => track.Id == assigned.Id
+                ? track with { KeyFrames = Update(track.KeyFrames) } : track).ToArray() } };
+    }
+
+    public static IEnumerable<Layer> LayersOnTrack(Document document, string trackId)
+    {
+        var tracks = document.Timeline?.Tracks ?? [];
+        if (trackId.Length == 0)
+        {
+            var assigned = tracks.SelectMany(track => track.LayerIds).ToHashSet();
+            return document.AllLayers().Where(layer => !assigned.Contains(layer.Id));
+        }
+        var members = tracks.FirstOrDefault(track => track.Id == trackId)?.LayerIds.ToHashSet() ?? [];
+        return document.AllLayers().Where(layer => members.Contains(layer.Id));
+    }
+
     private static AudioMix? TweenMix(AudioMix? a, AudioMix? b, double t)
     {
         if (a == b) return a;

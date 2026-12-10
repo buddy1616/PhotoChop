@@ -7,6 +7,8 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
+    private double? emitterTestTime;
+
     private Effect? EditReplicator(Effect effect)
     {
         var layer = ActiveLayer();
@@ -16,7 +18,8 @@ public partial class MainWindow
         var panel = new StackPanel { Margin = new Thickness(14) };
         var dialog = new Window { Title = "Replicator", Owner = effectDialog ?? EditorOwner, Width = 358,
             SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            ShowInTaskbar = false, Content = panel };
+            ShowInTaskbar = false, MaxHeight = SystemParameters.WorkArea.Height * .88,
+            Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } };
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         var type = Choice(panel, "Type", initial.Type);
         var axisPanel = new StackPanel();
@@ -54,6 +57,7 @@ public partial class MainWindow
         particle.Children.Add(AngleRow(direction));
         var speed = Number(particle, "Speed (px/s)", (int)initial.Speed, 1, 10000);
         var rainDepth = Number(particle, "Depth (%)", (int)Math.Round(initial.Depth * 100), 0, 100);
+        var particleSize = Number(particle, "Size (% of raster content)", initial.ParticleSizePercent, 1, 400);
         var density = Number(particle, "Density (particles/s)", initial.Density, 1, 250);
         var prefill = new CheckBox { Content = "Prefill canvas", IsChecked = initial.PrefillCanvas };
         particle.Children.Add(prefill);
@@ -108,7 +112,7 @@ public partial class MainWindow
             if (particle.Visibility == Visibility.Visible)
                 settings = settings with { Emitter = (ParticleEmitterKind)emitter.SelectedItem, Seed = Int(rainSeed.Text),
                     RainDirection = double.Parse(direction.Text, System.Globalization.CultureInfo.CurrentCulture), Speed = Int(speed.Text), PrefillCanvas = prefill.IsChecked == true,
-                    Depth = Int(rainDepth.Text) / 100d, Density = Int(density.Text) };
+                    Depth = Int(rainDepth.Text) / 100d, Density = Int(density.Text), ParticleSizePercent = Int(particleSize.Text) };
             settings.Validate();
             return effect with { Replication = settings };
         }
@@ -117,7 +121,7 @@ public partial class MainWindow
             timer.Stop();
             try
             {
-                if (live.IsChecked == true)
+                if (live.IsChecked == true || emitterTestTime.HasValue)
                 {
                     var next = Read();
                     string action = layer.Effects.Any(item => item.Id == effect.Id) ? "effect.update" : "effect.add";
@@ -130,12 +134,51 @@ public partial class MainWindow
             catch (Exception failure) when (failure is FormatException or OverflowException or System.IO.InvalidDataException)
             { error.Text = failure.Message; }
         }
+        var animation = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        var elapsed = new System.Diagnostics.Stopwatch();
+        long lastTestFrame = 0;
+        var test = new Button { Content = "Test Animation", Margin = new Thickness(2, 6, 2, 2),
+            HorizontalAlignment = HorizontalAlignment.Left };
+        void StopAnimation()
+        {
+            animation.Stop();
+            emitterTestTime = null;
+            test.Content = "Test Animation";
+        }
+        test.Click += (_, _) =>
+        {
+            if (animation.IsEnabled) StopAnimation();
+            else
+            {
+                elapsed.Restart();
+                lastTestFrame = 0;
+                emitterTestTime = 0;
+                test.Content = "Stop Test";
+                animation.Start();
+            }
+            UpdatePreview();
+        };
+        animation.Tick += (_, _) =>
+        {
+            if (rendering) return;
+            long frame = (long)(elapsed.Elapsed.TotalSeconds * 20);
+            if (frame == lastTestFrame) return;
+            lastTestFrame = frame;
+            emitterTestTime = (frame % 160) / 20d;
+            UpdateCanvas();
+        };
+        particle.Children.Add(test);
+        type.SelectionChanged += (_, _) =>
+        {
+            if ((ReplicationType)type.SelectedItem != ReplicationType.ParticleEmitter) StopAnimation();
+        };
         timer.Tick += (_, _) => UpdatePreview();
         live.Click += (_, _) => UpdatePreview();
         dialog.Loaded += (_, _) => UpdatePreview();
         dialog.Closed += (_, _) =>
         {
             timer.Stop();
+            StopAnimation();
             if (draft is null || !ReferenceEquals(preview, draft)) return;
             preview = null;
             if (result is null) UpdateCanvas();

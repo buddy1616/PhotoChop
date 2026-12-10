@@ -837,9 +837,9 @@ public sealed class CommandEngine(IRasterBackend backend)
             if (checkLock) EnsureEditable(layers, layer.Id);
             return With(Update(layers, layer.Id, edit));
         }
-        Document DetachMovedClipping(Document result, bool force = false)
+        Document DetachMovedClipping(Document result, bool force = false, Layer? movedLayer = null)
         {
-            var target = Wanted();
+            var target = movedLayer ?? Wanted();
             var updated = result.AllLayers().First(item => item.Id == target.Id);
             if (!force && ReferenceEquals(target, updated)) return result;
             var parentId = ParentOf(layers, target.Id);
@@ -1089,7 +1089,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 if (editMix.Mix is null || editMix.Track is < 0 or > 4095)
                     throw new InvalidDataException("Choose valid audio mix settings.");
                 editMix.Mix.Validate();
-                return Edit(layer =>
+                var changedMix = Edit(layer =>
                 {
                     if (layer.Kind != LayerKind.Audio) throw new InvalidDataException("Select an audio layer.");
                     if (editMix.Track is not { } track)
@@ -1098,6 +1098,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                     mixes[track] = editMix.Mix;
                     return layer with { AudioTrackMixes = mixes };
                 });
+                return editMix.AllKeyframes ? AnimationTimeline.ApplyMixToAllKeys(changedMix, Wanted(), editMix) : changedMix;
             }
             case "timeline.sliceAll":
             {
@@ -1697,9 +1698,12 @@ public sealed class CommandEngine(IRasterBackend backend)
                         if (new Document("", 1, 1) { Layers = [root] }.AllLayers().Any(item =>
                             item.Id == dropOrder.Parent || item.Id == dropOrder.Before)) return doc;
                     }
-                    var moved = layers;
+                    foreach (var root in roots)
+                        updatedBatch = DetachMovedClipping(updatedBatch, force: true, movedLayer: root);
+                    var detached = updatedBatch.AllLayers().ToDictionary(layer => layer.Id);
+                    var moved = updatedBatch.Layers;
                     foreach (var root in roots) moved = Remove(moved, root.Id);
-                    foreach (var root in roots) moved = Insert(moved, dropOrder.Parent, dropOrder.Before, root);
+                    foreach (var root in roots) moved = Insert(moved, dropOrder.Parent, dropOrder.Before, detached[root.Id]);
                     return With(moved);
                 }
                 if (command.Name == "layers.delete")

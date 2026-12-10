@@ -1362,6 +1362,8 @@ public partial class MainWindow : Window
                 double keyedTime = KeyPlaybackTime(session, snapshot);
                 if (!ReferenceEquals(target, session.TimelineTween))
                     target = AnimationTimeline.WithAudioTime(target, keyedTime);
+                if (preview is not null && emitterTestTime is { } testTime)
+                    target = target with { TimelineSeconds = testTime };
                 var renderedVisual = session.Rendered is { } saved ? session.RenderedVisual ?? saved : null;
                 var move = gesture == "Move" ? moveOriginal : null;
                 var shift = selectionDragDelta;

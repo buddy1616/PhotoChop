@@ -14,7 +14,7 @@ namespace PhotoChop;
 public partial class MainWindow
 {
     private const string TimelinePaneName = "Timeline";
-    private readonly ComboBox keyframeTrackPicker = new() { Width = 130, DisplayMemberPath = "Name" };
+    private readonly ComboBox keyframeTrackPicker = new() { MinWidth = 160, MaxWidth = 275, DisplayMemberPath = "Name" };
     private sealed record TrackChoice(string Id, string Name);
     private string SelectedKeyframeTrack => (keyframeTrackPicker.SelectedItem as TrackChoice)?.Id ?? "";
     private TimelineSettings TrackSettings(Document doc) => doc.Timeline?.Tracks?.FirstOrDefault(track =>
@@ -338,7 +338,13 @@ public partial class MainWindow
         updatingTimeline = true;
         try
         {
-            TrackChoice[] choices = [new("", "Global"), .. (document?.Timeline?.Tracks ?? []).Select(track => new TrackChoice(track.Id, track.Name))];
+            static TrackChoice Choice(string id, string name, int count) =>
+                new(id, $"{name} ({count} {(count == 1 ? "layer" : "layers")})");
+            var layerIds = document?.AllLayers().Select(layer => layer.Id).ToHashSet() ?? [];
+            var customChoices = (document?.Timeline?.Tracks ?? [])
+                .Select(track => (Track: track, Count: track.LayerIds.Count(layerIds.Contains))).ToArray();
+            TrackChoice[] choices = [Choice("", "Global", layerIds.Count - customChoices.Sum(choice => choice.Count)),
+                .. customChoices.Select(choice => Choice(choice.Track.Id, choice.Track.Name, choice.Count))];
             if (keyframeTrackPicker.ItemsSource is not TrackChoice[] oldChoices || !oldChoices.SequenceEqual(choices) ||
                 !ReferenceEquals(lastTimelineSession, active))
             {
