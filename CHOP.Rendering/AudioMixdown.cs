@@ -29,9 +29,8 @@ public sealed partial class SkiaRenderer
             }
             if (BuildAudioFilter(document, sources, duration, firstInput: 0) is { } filter)
             {
-                string script = Path.Combine(temp.FullName, "mix.txt");
-                File.WriteAllText(script, filter);
-                Args("-filter_complex_script", script, "-map", "[audio]");
+                AddAudioFilterGraph(info, filter, temp.FullName, cancellation);
+                Args("-map", "[audio]");
             }
             else Args("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", $"{sources.Length}:a");
             string result = Path.Combine(temp.FullName, format == ImageExportFormat.Mp3 ? "mix.mp3" : "mix.wav");

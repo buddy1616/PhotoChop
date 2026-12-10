@@ -14,14 +14,33 @@ public sealed partial class SkiaRenderer
                 layer = layer with { Children = children };
             if (!layer.TransformsEnabled || !layer.Effects.Any(effect => effect.Enabled &&
                 effect.Replication?.Type == ReplicationType.ParticleEmitter) ||
-                WorldMatrix(document.Layers, layer.Id, SKMatrix.Identity) is not { } world || !world.TryInvert(out var inverse))
+                FindMatrix(document.Layers, layer.Id, SKMatrix.Identity, SKMatrix.Identity, includeTargetEffects: false) is not { } world)
                 return layer;
-            var rect = inverse.MapRect(SKRect.Create(document.Width, document.Height));
-            var viewport = EnclosingPixels(rect);
-            return layer with { Effects = layer.Effects.Select(effect => effect.Enabled &&
-                effect.Replication is { Type: ReplicationType.ParticleEmitter } emitter
-                ? effect with { Replication = emitter with { EmitterViewport = viewport, EmitterTime = document.TimelineSeconds } }
-                : effect).ToArray() };
+
+            Effect Prepare(Effect effect, int index)
+            {
+                if (!effect.Enabled || effect.Replication is not { Type: ReplicationType.ParticleEmitter } emitter)
+                    return effect;
+
+                // The emitter receives the sprite after earlier effects. Only later transformations affect its output.
+                var output = world;
+                foreach (var later in layer.Effects.Skip(index + 1).Where(later => later.Enabled && later.Kind == EffectKind.Transform))
+                    output = SKMatrix.Concat(output, Matrix(later.Spatial!));
+                if (!output.TryInvert(out var inverse)) return effect;
+                var rect = inverse.MapRect(SKRect.Create(document.Width, document.Height));
+                var viewport = EnclosingPixels(rect);
+                double angle = emitter.RainDirection * Math.PI / 180;
+                var center = new SKPoint(document.Width / 2f, document.Height / 2f);
+                var next = new SKPoint(center.X + (float)(Math.Cos(angle) * emitter.Speed),
+                    center.Y + (float)(Math.Sin(angle) * emitter.Speed));
+                var velocity = inverse.MapPoint(next) - inverse.MapPoint(center);
+                return effect with { Replication = emitter with
+                {
+                    EmitterViewport = viewport, EmitterTime = document.TimelineSeconds, EmitterVelocity = new(velocity.X, velocity.Y)
+                }};
+            }
+
+            return layer with { Effects = layer.Effects.Select(Prepare).ToArray() };
         }
         if (!document.AllLayers().Any(layer => layer.Effects.Any(effect =>
             effect.Enabled && effect.Replication?.Type == ReplicationType.ParticleEmitter))) return document;
@@ -30,7 +49,10 @@ public sealed partial class SkiaRenderer
 
     private static Frame Rain(Frame frame, Replication options)
     {
-        if (options.EmitterViewport is not { } area || area.Width <= 0 || area.Height <= 0) return frame;
+        if (options.EmitterViewport is not { } area || area.Width <= 0 || area.Height <= 0 ||
+            options.EmitterVelocity is not { } motion) return frame;
+        double speed = Math.Sqrt(motion.X * motion.X + motion.Y * motion.Y);
+        if (!(speed > 0) || !double.IsFinite(speed)) return frame;
         Format.Dimensions(area.Width, area.Height);
         var crop = styleSourceCrops.GetValue(frame.Pixels, CropStyleSource);
         if (crop.Pixels is not { } source) return frame;
@@ -39,32 +61,46 @@ public sealed partial class SkiaRenderer
         using var canvas = new SKCanvas(output);
         using var bitmap = RasterBitmap(source, precision);
         canvas.Clear(SKColors.Transparent);
-        double angle = options.RainDirection * Math.PI / 180;
-        double dx = Math.Cos(angle), dy = Math.Sin(angle);
+        double dx = motion.X / speed, dy = motion.Y / speed;
         double along = Math.Abs(dx) * area.Width / 2 + Math.Abs(dy) * area.Height / 2;
         double across = Math.Abs(dy) * area.Width / 2 + Math.Abs(dx) * area.Height / 2;
         double size = options.ParticleSizePercent / 100d;
-        double extent = size * (Math.Abs(dx) * source.Width + Math.Abs(dy) * source.Height) / 2;
-        double lifetime = 2 * (along + extent * (1 + options.Depth * .8)) / options.Speed;
+        double radius = size * Math.Sqrt((double)source.Width * source.Width + (double)source.Height * source.Height) / 2;
+        double lifetime = 2 * (along + radius) / speed;
         long last = (long)Math.Floor(options.EmitterTime * options.Density);
-        long first = Math.Max(options.PrefillCanvas ? long.MinValue : 0,
-            (long)Math.Ceiling((options.EmitterTime - lifetime) * options.Density));
-        // Bound very slow, dense emitters to a predictable amount of work per canvas frame.
-        first = Math.Max(first, last - 16383);
+        double firstVisible = (options.EmitterTime - lifetime) * options.Density;
+        long first = (long)Math.Ceiling(Math.Max(last - 16383, firstVisible));
+        if (!options.PrefillCanvas) first = Math.Max(0, first);
         var bounds = SKRect.Create(area.Width, area.Height);
         for (long birth = first; birth <= last; birth++)
         {
-            var random = new Random(unchecked((int)(birth * 1664525 + options.Seed)));
-            double side = (random.NextDouble() * 2 - 1) * across;
-            double depth = 1 + (random.NextDouble() * 2 - 1) * options.Depth * .8;
-            double distance = (options.EmitterTime - birth / (double)options.Density) * options.Speed - along - extent * depth;
+            uint key = unchecked((uint)birth * 0x9e3779b9u + (uint)options.Seed);
+            double side = (RandomFraction(key) * 2 - 1) * across;
+            double depth = 1 - RandomFraction(key ^ 0x85ebca6bu) * options.Depth * .8;
+            double distance = (options.EmitterTime - birth / (double)options.Density) * speed - along - radius * depth;
             float width = (float)(source.Width * size * depth), height = (float)(source.Height * size * depth);
-            float x = (float)(area.Width / 2d + distance * dx - side * dy) - width / 2;
-            float y = (float)(area.Height / 2d + distance * dy + side * dx) - height / 2;
-            var target = SKRect.Create(x, y, width, height);
-            if (target.IntersectsWith(bounds)) canvas.DrawBitmap(bitmap, target);
+            float x = (float)(area.Width / 2d + distance * dx - side * dy);
+            float y = (float)(area.Height / 2d + distance * dy + side * dx);
+            var target = SKRect.Create(x - width / 2, y - height / 2, width, height);
+            var extent = SKRect.Create(x - (float)radius, y - (float)radius, (float)(2 * radius), (float)(2 * radius));
+            if (!extent.IntersectsWith(bounds)) continue;
+            canvas.Save();
+            canvas.RotateDegrees((float)options.ParticleRotation, x, y);
+            canvas.DrawBitmap(bitmap, target);
+            canvas.Restore();
         }
         canvas.Flush();
         return new(Unpremultiply(output, precision), area.X, area.Y);
+    }
+
+    private static double RandomFraction(uint bits)
+    {
+        // Mix each birth independently so adjacent particles do not follow a repeating diagonal.
+        bits ^= bits >> 16;
+        bits = unchecked(bits * 0x7feb352du);
+        bits ^= bits >> 15;
+        bits = unchecked(bits * 0x846ca68bu);
+        bits ^= bits >> 16;
+        return bits / 4294967296d;
     }
 }

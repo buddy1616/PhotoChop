@@ -14,9 +14,10 @@ public sealed record Replication(ReplicationDirection Horizontal = ReplicationDi
     int RandomCopies = 12, int RandomSpread = 100, int Seed = 1,
     int FractalDepth = 3, int FractalDistance = 80, int FractalScalePercent = 50, double? CenterAngle = null,
     ParticleEmitterKind Emitter = ParticleEmitterKind.Rain, double RainDirection = 90, double Speed = 260,
-    bool PrefillCanvas = false, double Depth = .6, int Density = 24, int ParticleSizePercent = 100)
+    bool PrefillCanvas = false, double Depth = .6, int Density = 24, int ParticleSizePercent = 100, double ParticleRotation = 0)
 {
     [System.Text.Json.Serialization.JsonIgnore] public Area? EmitterViewport { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public PointD? EmitterVelocity { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public double EmitterTime { get; init; }
 
     public double RadialAngle() => CenterAngle ?? CenterDirection switch
@@ -30,9 +31,10 @@ public sealed record Replication(ReplicationDirection Horizontal = ReplicationDi
     public void Validate()
     {
         if (!Enum.IsDefined(Emitter) || !double.IsFinite(RainDirection) || RainDirection is < 0 or > 360 ||
+            !double.IsFinite(ParticleRotation) || ParticleRotation is < 0 or > 360 ||
             !double.IsFinite(Speed) || Speed is < 1 or > 10000 || !double.IsFinite(Depth) || Depth is < 0 or > 1 ||
             Density is < 1 or > 250 || ParticleSizePercent is < 1 or > 400)
-            throw new InvalidDataException("Use a 0–360° rain direction, 1–10,000 px/s speed, 0–100% depth, 1–250 particles/s and 1–400% size.");
+            throw new InvalidDataException("Use 0–360° travel and rotation angles, 1–10,000 px/s speed, 0–100% depth, 1–250 particles/s and 1–400% size.");
         if (!Enum.IsDefined(Type) || !Enum.IsDefined(Axis) || !Enum.IsDefined(CenterDirection))
             throw new InvalidDataException("Choose a valid replication type, axis, and center direction.");
         if (CenterAngle is { } angle && (!double.IsFinite(angle) || angle is < 0 or > 360))

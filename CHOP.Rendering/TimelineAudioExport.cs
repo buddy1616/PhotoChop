@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using Chop.Core;
 
@@ -5,6 +6,38 @@ namespace Chop.Rendering;
 
 public sealed partial class SkiaRenderer
 {
+    private static void AddAudioFilterGraph(ProcessStartInfo arguments, string graph, string directory, CancellationToken cancellation)
+    {
+        // The inline option works across FFmpeg versions. Keep large graphs below Windows' command-line limit.
+        int commandSize = arguments.ArgumentList.Sum(argument => argument.Length + 3);
+        if (graph.Length + commandSize < 24000)
+        {
+            arguments.ArgumentList.Add("-filter_complex");
+            arguments.ArgumentList.Add(graph);
+            return;
+        }
+
+        cancellation.ThrowIfCancellationRequested();
+        using var probe = new Process { StartInfo = new(arguments.FileName, "-hide_banner -h full")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        }};
+        try { probe.Start(); }
+        catch (System.ComponentModel.Win32Exception error)
+        { throw new InvalidDataException("Media export requires FFmpeg on your PATH.", error); }
+        using var stop = cancellation.Register(() => StopTimelineEncoder(probe));
+        var errors = probe.StandardError.ReadToEndAsync();
+        string help = probe.StandardOutput.ReadToEnd();
+        probe.WaitForExit();
+        cancellation.ThrowIfCancellationRequested();
+        if (probe.ExitCode != 0) throw new InvalidDataException(errors.GetAwaiter().GetResult().Trim());
+        string path = Path.Combine(directory, "audio-filtergraph.txt");
+        File.WriteAllText(path, graph);
+        arguments.ArgumentList.Add(!help.Contains("-/filter_complex", StringComparison.Ordinal) &&
+            help.Contains("-filter_complex_script ", StringComparison.Ordinal) ? "-filter_complex_script" : "-/filter_complex");
+        arguments.ArgumentList.Add(path);
+    }
+
     private static string? BuildAudioFilter(Document document, Layer[] audio, double outputDuration, int firstInput = 1)
     {
         if (audio.Length == 0) return null;
