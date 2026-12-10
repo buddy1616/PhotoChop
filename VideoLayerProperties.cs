@@ -36,6 +36,12 @@ public partial class MainWindow
             var duration = clip.Position + clip.End(video.Duration) - clip.TrimStart;
             if (duration >= 2d / 240 && duration <= 1002) Run("timeline.duration", duration);
         }
+        var session = active;
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (ReferenceEquals(active, session))
+                sampleRows.FirstOrDefault(row => row.LayerId == layer.Id)?.BringIntoView();
+        }, DispatcherPriority.Loaded);
     }
 
     private void AddVideoProperties(Window dialog, Layer layer, StackPanel panel)

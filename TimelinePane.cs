@@ -173,7 +173,7 @@ public partial class MainWindow
             var center = root.Children.FirstOrDefault(child => child == documentPane ||
                 child is ILayoutContainer branch && branch.Descendents().OfType<LayoutDocumentPane>().Any());
             if (center is null) return;
-            var bottom = new LayoutAnchorablePane { DockHeight = new GridLength(226), DockMinHeight = 135 };
+            var bottom = new LayoutAnchorablePane { DockHeight = new GridLength(226), DockMinHeight = 180 };
             timelineDock = NewPanel(TimelinePaneName);
             timelineDock.Hiding += (_, _) => { StopTimeline(); SnapTimelineToKey(); };
             bottom.Children.Add(timelineDock);
