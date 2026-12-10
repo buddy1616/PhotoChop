@@ -53,8 +53,13 @@ public partial class MainWindow
         var rainSeed = Number(particle, "Seed", effect.Replication?.Type != ReplicationType.ParticleEmitter ? Random.Shared.Next() : initial.Seed, 0, int.MaxValue);
         var direction = new TextBox { Text = initial.RainDirection.ToString("0.###"), Width = 72, HorizontalAlignment = HorizontalAlignment.Left };
         NumericWheel.Enable(direction, 0, 360);
-        particle.Children.Add(new Label { Content = "Direction (degrees)", Target = direction });
+        particle.Children.Add(new Label { Content = "Travel direction (degrees)", Target = direction });
         particle.Children.Add(AngleRow(direction));
+        var rotation = new TextBox { Text = initial.ParticleRotation.ToString("0.###"), Width = 72, HorizontalAlignment = HorizontalAlignment.Left };
+        NumericWheel.Enable(rotation, 0, 360);
+        particle.Children.Add(new Label { Content = "Particle rotation (degrees)", Target = rotation });
+        particle.Children.Add(AngleRow(rotation));
+        rotation.TextChanged += (_, _) => timer.Start();
         var speed = Number(particle, "Speed (px/s)", (int)initial.Speed, 1, 10000);
         var rainDepth = Number(particle, "Depth (%)", (int)Math.Round(initial.Depth * 100), 0, 100);
         var particleSize = Number(particle, "Size (% of raster content)", initial.ParticleSizePercent, 1, 400);
@@ -112,7 +117,8 @@ public partial class MainWindow
             if (particle.Visibility == Visibility.Visible)
                 settings = settings with { Emitter = (ParticleEmitterKind)emitter.SelectedItem, Seed = Int(rainSeed.Text),
                     RainDirection = double.Parse(direction.Text, System.Globalization.CultureInfo.CurrentCulture), Speed = Int(speed.Text), PrefillCanvas = prefill.IsChecked == true,
-                    Depth = Int(rainDepth.Text) / 100d, Density = Int(density.Text), ParticleSizePercent = Int(particleSize.Text) };
+                    Depth = Int(rainDepth.Text) / 100d, Density = Int(density.Text), ParticleSizePercent = Int(particleSize.Text),
+                    ParticleRotation = double.Parse(rotation.Text, System.Globalization.CultureInfo.CurrentCulture) };
             settings.Validate();
             return effect with { Replication = settings };
         }

@@ -142,6 +142,42 @@ public sealed class AnimationMediaUpdatesTests
     }
 
     [Fact]
+    public void RainUsesSpriteSizeAndRotatesSeparatelyFromItsTravel()
+    {
+        var renderer = new SkiaRenderer();
+        var settings = new Replication(Type: ReplicationType.ParticleEmitter, Seed: 1, Speed: 100, Density: 1, Depth: 0);
+        var sprite = new Layer("art", "Art", LayerKind.Raster)
+        {
+            Pixels = new(4, 16, Enumerable.Repeat((byte)255, 4 * 16 * 4).ToArray()),
+            Effects = [new Effect("rain", EffectKind.Replicator) { Replication = settings }]
+        };
+        var document = new Document("test", 100, 80) { Color = PixelBuffer.Rgba8 };
+        Area Bounds(Replication options, double time, double sourceRotation = 0)
+        {
+            var layer = sprite with { Transform = new(Rotation: sourceRotation),
+                Effects = [sprite.Effects[0] with { Replication = options }] };
+            var pixels = renderer.Composite(AnimationTimeline.WithAudioTime(document with { Layers = [layer] }, time));
+            var occupied = Enumerable.Range(0, pixels.Width * pixels.Height)
+                .Where(i => pixels.Rgba[i * 4 + 3] > 127).ToArray();
+            Assert.NotEmpty(occupied);
+            int x = occupied.Min(i => i % pixels.Width), y = occupied.Min(i => i / pixels.Width);
+            return new(x, y, occupied.Max(i => i % pixels.Width) - x + 1, occupied.Max(i => i / pixels.Width) - y + 1);
+        }
+        var ordinary = Bounds(settings, .4);
+        var rotated = Bounds(settings with { ParticleRotation = 90 }, .4);
+        Assert.Equal((4, 16), (ordinary.Width, ordinary.Height));
+        Assert.Equal((16, 4), (rotated.Width, rotated.Height));
+        Assert.Equal((ordinary.X + ordinary.Width / 2, ordinary.Y + ordinary.Height / 2),
+            (rotated.X + rotated.Width / 2, rotated.Y + rotated.Height / 2));
+        var horizontal = Bounds(settings with { RainDirection = 0 }, .4);
+        Assert.Equal((4, 16), (horizontal.Width, horizontal.Height));
+        var transformed = Bounds(settings, .4, sourceRotation: 90);
+        var later = Bounds(settings, .5, sourceRotation: 90);
+        Assert.Equal(transformed.X, later.X);
+        Assert.Equal(10, later.Y - transformed.Y);
+    }
+
+    [Fact]
     public void CurvesAdjustAChosenChannelAndSharpenPreservesAlpha()
     {
         var renderer = new SkiaRenderer();
@@ -198,6 +234,11 @@ public sealed class AnimationMediaUpdatesTests
                 Assert.Equal(format == ImageExportFormat.Wave ? AudioFormat.Wave : AudioFormat.Mp3,
                     AudioLayer.Identify(File.ReadAllBytes(output)));
             }
+            var spans = Enumerable.Range(0, 140).Select(i => new AudioSpan(i / 160d, i / 160d + .004)).ToArray();
+            engine.Execute(Command.Of("audio.samples", new[] { new AudioSample("many", 0, 0, spans) }, "sound"));
+            string longGraphOutput = Path.Combine(directory.FullName, "many-spans.wav");
+            await engine.ExportMediaAsync(longGraphOutput, ImageExportFormat.Wave);
+            Assert.Equal(AudioFormat.Wave, AudioLayer.Identify(File.ReadAllBytes(longGraphOutput)));
         }
         finally { directory.Delete(recursive: true); }
     }

@@ -54,12 +54,11 @@ public sealed partial class SkiaRenderer
             if (BuildAudioFilter(document, audio, count / fps) is not { } mix) Args("-an");
             else
             {
-                string filterPath = Path.Combine(audioDirectory!, "timeline-filters.txt");
-                File.WriteAllText(filterPath, mix);
                 string audioCodec = !webm ? "aac" : codecs!.Contains("libopus") ? "libopus" :
                     codecs.Contains("libvorbis") ? "libvorbis" :
                     throw new InvalidDataException("This FFmpeg build needs an Opus or Vorbis encoder to export WebM audio.");
-                Args("-filter_complex_script", filterPath, "-map", "0:v", "-map", "[audio]", "-c:a", audioCodec);
+                AddAudioFilterGraph(start, mix, audioDirectory!, cancellation);
+                Args("-map", "0:v", "-map", "[audio]", "-c:a", audioCodec);
             }
             Args("-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p");
             if (webm)
