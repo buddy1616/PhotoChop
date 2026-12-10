@@ -51,8 +51,7 @@ public partial class MainWindow
 
     private void EditPuppet(Layer selected)
     {
-        StopTimeline();
-        SnapTimelineToKey();
+        if (timelinePlaying is null) SnapTimelineToKey();
         if (active is not { } session || session.Engine.Current is not { } doc) return;
         var group = selected.Puppet is not null ? selected :
             doc.AllLayers().FirstOrDefault(item => item.Puppet is not null && item.Children.Any(part => part.Id == selected.Id));
