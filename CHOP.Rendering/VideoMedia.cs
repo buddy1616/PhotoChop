@@ -60,6 +60,23 @@ public static class VideoMedia
 
     public static Pixels? Preview(Layer layer, double seconds) => Frame(layer with { AudioTime = seconds });
 
+    // Decode small timeline frames without seeking or locking the interactive playback stream.
+    public static Pixels? Thumbnail(VideoSource source, byte[] data, int frame)
+    {
+        const int maxWidth = 144, maxHeight = 72;
+        double scale = Math.Min(maxWidth / (double)source.Width, maxHeight / (double)source.Height);
+        int width = Math.Max(1, (int)Math.Round(source.Width * scale));
+        int height = Math.Max(1, (int)Math.Round(source.Height * scale));
+        var decoder = decoders.GetValue(data, bytes => new Decoder(bytes));
+        int size = width * height * 4;
+        byte[] rgba = ReadProcess("ffmpeg", size, "-nostdin", "-v", "error", "-threads", "1",
+            "-ss", Number(frame / source.FramesPerSecond), "-i", decoder.PathOnDisk, "-map", "0:V:0",
+            "-an", "-frames:v", "1", "-vf", $"scale={width}:{height}", "-threads", "1",
+            "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1");
+        GC.KeepAlive(decoder);
+        return rgba.Length == size ? new(width, height, rgba) : null;
+    }
+
     private static string Number(double value) => value.ToString("G17", CultureInfo.InvariantCulture);
 
     private static double MetadataNumber(JsonElement item, string key) =>
@@ -102,6 +119,7 @@ public static class VideoMedia
     {
         private readonly object gate = new();
         private readonly string path = Path.Combine(Path.GetTempPath(), $"photochop-video-{Guid.NewGuid():N}.mp4");
+        public string PathOnDisk => path;
         private readonly Timer idle;
         private Process? process;
         private Task<string>? errors;

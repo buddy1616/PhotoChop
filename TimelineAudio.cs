@@ -106,7 +106,7 @@ public partial class MainWindow
                 row.Children.Add(header);
             }
             var waveform = new TimelineSampleRow(layer.Id, track, duration, layer.AudioClip!, spectrum,
-                samples.Where(item => item.Track == track).ToArray(), video: video) { Height = drop ? 22 : 40 };
+                samples.Where(item => item.Track == track).ToArray(), video && !drop ? layer : null) { Height = drop ? 22 : 40 };
             row.Children.Add(waveform);
             host.Children.Add(row);
             sampleRows.Add(waveform);

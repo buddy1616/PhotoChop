@@ -132,6 +132,22 @@ public partial class MainWindow
         DockPanel.SetDock(panel, System.Windows.Controls.Dock.Top);
         dock.Children.Add(panel);
         timelineTrackScroll = new ScrollViewer { Content = timelineAudioTracks, Margin = new Thickness(8, 0, 8, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var moreTracks = Button("More tracks ↓", () =>
+        {
+            if (timelineTrackScroll.VerticalOffset < timelineTrackScroll.ScrollableHeight - 1) timelineTrackScroll.PageDown();
+            else timelineTrackScroll.PageUp();
+        }, "Scroll through the timeline tracks");
+        moreTracks.HorizontalAlignment = HorizontalAlignment.Right;
+        moreTracks.Margin = new Thickness(0, 0, 8, 0);
+        moreTracks.Visibility = Visibility.Hidden;
+        timelineTrackScroll.ScrollChanged += (_, _) =>
+        {
+            moreTracks.Content = timelineTrackScroll.VerticalOffset < timelineTrackScroll.ScrollableHeight - 1
+                ? "More tracks ↓" : "More tracks ↑";
+            moreTracks.Visibility = timelineTrackScroll.ScrollableHeight > 1 ? Visibility.Visible : Visibility.Hidden;
+        };
+        DockPanel.SetDock(moreTracks, System.Windows.Controls.Dock.Bottom);
+        dock.Children.Add(moreTracks);
         dock.Children.Add(timelineTrackScroll);
         dock.PreviewMouseWheel += (_, e) =>
         {

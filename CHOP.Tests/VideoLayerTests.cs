@@ -31,6 +31,11 @@ public sealed class VideoLayerTests
             Assert.True(renderer.Composite(engine.Current).Rgba[0] > 200);
             engine.Execute(Command.Of("audio.time", .75, "video"));
             Assert.True(renderer.Composite(engine.Current!).Rgba[2] > 200);
+            var earlyThumbnail = Assert.IsType<Pixels>(VideoMedia.Thumbnail(imported.Source, imported.Video, 1));
+            var lateThumbnail = Assert.IsType<Pixels>(VideoMedia.Thumbnail(imported.Source, imported.Video, 6));
+            Assert.True(earlyThumbnail.Rgba[0] > 200);
+            Assert.True(lateThumbnail.Rgba[2] > 200);
+            Assert.True(renderer.Composite(engine.Current!).Rgba[2] > 200);
 
             engine.Execute(Command.Of("mask.add", 0, "video"));
             engine.Execute(Command.Of("effect.add", new Effect("gray", EffectKind.Grayscale), "video"));
