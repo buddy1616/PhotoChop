@@ -16,6 +16,7 @@ public partial class MainWindow
         public BitmapSource? Content { get; set; }
         public Area Area { get; set; }
         public bool Failed { get; set; }
+        public Area? ContentSelection { get; set; }
     }
 
     private void BeginFloatingGesture(Session session, Document doc, string id)
@@ -42,13 +43,13 @@ public partial class MainWindow
             var rendered = await Task.Run(() =>
             {
                 if (renderer.PrepareFloatingMove(state.Source, state.Id, backdrop => accelerator?.TryComposite(renderer, backdrop).Pixels) is not { } preview)
-                    return (Underlay: (BitmapSource?)null, Content: (BitmapSource?)null, Area: default(Area));
+                    return (Underlay: (BitmapSource?)null, Content: (BitmapSource?)null, Area: default(Area), Selection: (Area?)null);
                 using var conversion = renderer.Diagnostics?.Measure("Interactive move bitmap conversion");
                 return (Underlay: (BitmapSource?)EditorCanvas.Bitmap(preview.Background),
-                    Content: (BitmapSource?)EditorCanvas.Bitmap(preview.Content), Area: preview.Source);
+                    Content: (BitmapSource?)EditorCanvas.Bitmap(preview.Content), Area: preview.Source, Selection: preview.ContentSelection);
             });
             if (!ReferenceEquals(session.FloatingGesture, state)) return;
-            (state.Underlay, state.Content, state.Area) = rendered;
+            (state.Underlay, state.Content, state.Area, state.ContentSelection) = rendered;
             state.Failed = state.Content is null;
         }
         catch (Exception error) when (error is InvalidDataException or InvalidOperationException or OverflowException)
@@ -76,7 +77,8 @@ public partial class MainWindow
             overlay.Delta = new Vector((floated?.X ?? 0) + delta.X, (floated?.Y ?? 0) + delta.Y);
             if (overlay.Delta.LengthSquared == 0) session.View.FloatingMoveImage = null;
         }
-        var selection = floated?.Source ?? state.Source.Selection;
+        var selection = floated?.Source ?? (state.Source.SelectionMask is null ? state.ContentSelection : null) ??
+            state.Source.Selection;
         if (selection is { } area)
             session.View.Selection = area with { X = area.X + (floated?.X ?? 0) + (int)delta.X,
                 Y = area.Y + (floated?.Y ?? 0) + (int)delta.Y };

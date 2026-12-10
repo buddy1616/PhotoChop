@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using Chop.Core;
+using Chop.Rendering;
 
 namespace PhotoChop;
 
@@ -23,6 +24,51 @@ public partial class MainWindow
             sampleRows.FirstOrDefault(item => item.LayerId == copiedAudioLayer);
         row?.KeyboardShortcut?.Invoke(e);
         e.Handled = true;
+    }
+
+    private void AddSliceAllMenu(ContextMenu menu, double cursor)
+    {
+        var item = new MenuItem { Header = "Slice All Tracks at Cursor",
+            IsEnabled = sampleRows.Any(row => row.Samples.Any(sample => CanSlice(sample, cursor))) };
+        item.Click += async (_, _) => await SliceAllTracks(cursor);
+        menu.Items.Add(item);
+    }
+
+    private static bool CanSlice(AudioSample sample, double time) =>
+        time > sample.Position + .000001 && time < sample.End - .000001;
+
+    private async Task SliceAllTracks(double cursor)
+    {
+        if (active is not { } session || session.Engine.Current is not { } document) return;
+        try
+        {
+            var changes = new Dictionary<string, AudioSample[]>();
+            foreach (var layer in document.AllLayers().Where(layer => layer.AudioClip?.OnTimeline == true))
+            {
+                var samples = layer.AudioSamples;
+                if (samples is null)
+                {
+                    double duration;
+                    if (layer.Video is { } video) duration = video.Duration;
+                    else if (layer.AudioData is { } audio) duration = await Task.Run(() => AudioSpectrum.Read(audio).Duration);
+                    else continue;
+                    samples = AudioSample.Resolve(layer, duration);
+                }
+                if (!samples.Any(sample => CanSlice(sample, cursor))) continue;
+                var sliced = new List<AudioSample>();
+                foreach (var sample in samples)
+                {
+                    if (!CanSlice(sample, cursor)) { sliced.Add(sample); continue; }
+                    var (left, right) = sample.Slice(cursor, Format.Id());
+                    sliced.Add(left);
+                    sliced.Add(right);
+                }
+                changes.Add(layer.Id, sliced.ToArray());
+            }
+            if (ReferenceEquals(active, session) && ReferenceEquals(session.Engine.Current, document) && changes.Count > 0)
+                Run("timeline.sliceAll", changes);
+        }
+        catch (Exception error) { Guard(() => throw error); }
     }
 
     private void HookSampleRow(TimelineSampleRow row, AudioSample[] all)
@@ -104,7 +150,7 @@ public partial class MainWindow
                 {
                     var (left, right) = sample.Slice(cursor, Format.Id());
                     Save([.. all.Where(item => item.Id != sample.Id), left, right]);
-                })).IsEnabled = cursor > sample.Position + .000001 && cursor < sample.End - .000001;
+                })).IsEnabled = CanSlice(sample, cursor);
                 AddFade(true);
                 AddFade(false);
                 void AddFade(bool incoming)
@@ -118,6 +164,7 @@ public partial class MainWindow
                     });
                 }
             }
+            AddSliceAllMenu(menu, cursor);
             var selected = Selected();
             Item(menu, "Copy Samples", Copy, "Ctrl+C").IsEnabled = selected.Length > 0;
             Item(menu, "Paste Samples", () => Paste(sample, cursor), "Ctrl+V").IsEnabled = CanPaste();

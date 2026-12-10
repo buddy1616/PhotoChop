@@ -48,6 +48,9 @@ public sealed class VideoLayerTests
 
             var initial = new AudioSample("source", 0, 0, [new(0, 1)]);
             var (left, right) = initial.Slice(.5, "right");
+            var sliced = engine.Preview(engine.Current!, Command.Of("timeline.sliceAll",
+                new Dictionary<string, AudioSample[]> { ["video"] = [left, right], ["sound"] = [left, right] }));
+            Assert.All(sliced.Layers, layer => Assert.Equal(new[] { .5, .5 }, layer.AudioSamples!.Select(sample => sample.Duration)));
             engine.Execute(Command.Of("audio.samples", new[] { right with { Position = 0, FadeIn = new(.25) },
                 left with { Position = .5, Track = 1 } }, "video"));
             engine.Execute(Command.Of("audio.samples", new[] { right with { Position = .25 }, left with { Position = .75 } }, "sound"));

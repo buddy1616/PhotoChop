@@ -3,10 +3,36 @@ using SkiaSharp;
 
 namespace Chop.Rendering;
 
-public sealed record FloatingMovePreview(Pixels Background, Pixels Content, Area Source);
+public sealed record FloatingMovePreview(Pixels Background, Pixels Content, Area Source, Area? ContentSelection);
 
 public sealed partial class SkiaRenderer
 {
+    public Area? SelectedContentBounds(Document doc, Layer layer, Area selection)
+    {
+        if (ResolveRaster(layer) is not { } raster ||
+            WorldMatrix(doc.Layers, layer.Id, SKMatrix.Identity) is not { } world ||
+            !world.TryInvert(out var inverse)) return null;
+        var worldBounds = world.MapRect(SKRect.Create(raster.X, raster.Y, raster.Pixels.Width, raster.Pixels.Height));
+        var overlap = SKRect.Create(selection.X, selection.Y, selection.Width, selection.Height);
+        if (!overlap.IntersectsWith(worldBounds)) return null;
+        overlap.Intersect(worldBounds);
+        int left = int.MaxValue, top = int.MaxValue, right = int.MinValue, bottom = int.MinValue;
+        for (int y = (int)MathF.Floor(overlap.Top); y < MathF.Ceiling(overlap.Bottom); y++)
+        for (int x = (int)MathF.Floor(overlap.Left); x < MathF.Ceiling(overlap.Right); x++)
+        {
+            if (!doc.Selected(x, y)) continue;
+            var local = inverse.MapPoint(x + .5f, y + .5f);
+            int col = (int)MathF.Floor(local.X) - raster.X, row = (int)MathF.Floor(local.Y) - raster.Y;
+            if ((uint)col >= raster.Pixels.Width || (uint)row >= raster.Pixels.Height ||
+                PixelBuffer.Alpha(raster.Pixels, row * raster.Pixels.Width + col) <= 0) continue;
+            left = Math.Min(left, x);
+            top = Math.Min(top, y);
+            right = Math.Max(right, x);
+            bottom = Math.Max(bottom, y);
+        }
+        return left <= right ? new(left, top, right - left + 1, bottom - top + 1) : null;
+    }
+
     public bool CanOverlayFloatingMove(Document doc, string id)
     {
         if (doc.Color != PixelBuffer.Rgba8 || doc.IccProfile is not null ||
@@ -68,7 +94,9 @@ public sealed partial class SkiaRenderer
         {
             Pixels = cut.Remaining.Pixels, RasterX = cut.Remaining.X, RasterY = cut.Remaining.Y, PixelShifts = []
         });
-        return new(accelerate?.Invoke(underlay) ?? Composite(underlay), cut.Content, cut.Source);
+        var bounds = ContentBounds(cut.Content, cut.Source.X, cut.Source.Y, emptyIfTransparent: true);
+        Area? selection = bounds.IsEmpty ? null : new((int)bounds.Left, (int)bounds.Top, (int)bounds.Width, (int)bounds.Height);
+        return new(accelerate?.Invoke(underlay) ?? Composite(underlay), cut.Content, cut.Source, selection);
     }
 
     private Layer? CommitCachedMove(Document original, Layer layer, FloatingPixels floating)

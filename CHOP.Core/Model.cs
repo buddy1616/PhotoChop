@@ -255,6 +255,7 @@ public interface IRasterBackend
     Layer PrepareRasterEditing(Document document, Layer layer);
     Document TrimCanvasPadding(Document document);
     PixelSelection? BucketRegion(Document document, Layer layer, BucketArgs options, bool clipToSelection = true, bool sealMatchingEdges = false, bool sampleMask = false);
+    Area? SelectedContentBounds(Document document, Layer layer, Area selection);
     Layer? MoveSelection(Document document, Layer layer, Area selection, int dx, int dy);
     RasterEdit ClearSelection(Document document, Layer layer);
     Layer InvertPixels(Document document, Layer layer);

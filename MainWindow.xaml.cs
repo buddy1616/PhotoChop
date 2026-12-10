@@ -1532,6 +1532,11 @@ public partial class MainWindow : Window
                         channel is null && frame.Pixels is not null && frame.Bitmap is not null &&
                         frame.Backend?.StartsWith("CPU", StringComparison.Ordinal) == true ? frame : null;
                 }
+                if (gesture != "Move" && session.KeepMoveFrame && session.View.MovingText is not null)
+                {
+                    session.KeepMoveFrame = false;
+                    ClearTextMovePreview(session);
+                }
                 if (!isPreview)
                 {
                     session.KeepTextFrame = false;
