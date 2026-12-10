@@ -69,6 +69,65 @@ public sealed class VideoLayerTests
         finally { directory.Delete(recursive: true); }
     }
 
+    [Fact]
+    public void ReplacingSourcesPreservesTimelineAndLayerSettings()
+    {
+        if (!Available("ffmpeg") || !Available("ffprobe")) return;
+        var directory = Directory.CreateTempSubdirectory("chop-replace-media-test-");
+        try
+        {
+            string oldPath = Path.Combine(directory.FullName, "old.mp4");
+            string nextPath = Path.Combine(directory.FullName, "next.mp4");
+            string wavePath = Path.Combine(directory.FullName, "next.wav");
+            Run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=32x24:r=8:d=1",
+                "-c:v", "libx264", "-threads", "1", oldPath);
+            Run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=48x32:r=8:d=0.5",
+                "-c:v", "libx264", "-threads", "1", nextPath);
+            Run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=880:duration=0.5", wavePath);
+            var original = VideoMedia.Import(oldPath, "video", "sound");
+            var replacement = VideoMedia.ReadSource(nextPath);
+            byte[] wave = AudioLayer.Read(wavePath);
+            var renderer = new SkiaRenderer();
+            var engine = new CommandEngine(renderer);
+            engine.Execute(Command.Of("document.create", new NewArgs("test", 48, 32)));
+            engine.Execute(Command.Of("layer.importVideo", original));
+            engine.Execute(Command.Of("mask.add", 0, "video"));
+            engine.Execute(Command.Of("effect.add", new Effect("gray", EffectKind.Grayscale), "video"));
+            engine.Execute(Command.Of("audio.clip", new AudioClip(true), "video"));
+            engine.Execute(Command.Of("audio.samples", new[] { new AudioSample("slice", 1, .25, [new(0, 1)]) }, "video"));
+            engine.Execute(Command.Of("timeline.configure", new TimelineSettings(2, 6, 8)));
+            engine.SeekKeyFrame(1);
+            var initial = engine.Current!.Layers[^1];
+
+            engine.Execute(Command.Of("video.replaceSource", replacement, "video"));
+            var updated = engine.Current!.Layers[^1];
+            Assert.Equal("video", updated.Id);
+            Assert.Equal(initial.Transform, updated.Transform);
+            Assert.Same(initial.Mask, updated.Mask);
+            Assert.Equal(initial.Effects, updated.Effects);
+            Assert.Equal(initial.AudioSamples, updated.AudioSamples);
+            Assert.Equal(48, updated.Width);
+            Assert.Equal(original.Audio, engine.Current!.Layers[0].AudioData);
+            Assert.True(VideoMedia.Preview(updated, 0)!.Rgba[2] > 200);
+            Assert.Equal(-1, AnimationTimeline.AtFrame(engine.Current!, 6).Layers[^1].AudioTime);
+            engine.Execute(Command.Of("history.undo", 0));
+            Assert.Equal(original.Video, engine.Current!.Layers[^1].VideoData);
+            engine.Execute(Command.Of("history.redo", 0));
+
+            engine.Execute(Command.Of("audio.replaceSource", wave, "sound"));
+            var saved = Path.Combine(directory.FullName, "saved.chop");
+            ProjectFile.Save(saved, engine.Current!);
+            File.Delete(nextPath);
+            File.Delete(wavePath);
+            var restored = ProjectFile.Open(saved);
+            Assert.Equal(replacement.Data, restored.Layers[^1].VideoData);
+            Assert.Equal(wave, restored.Layers[0].AudioData);
+            Assert.Equal(AudioFormat.Wave, restored.Layers[0].AudioFormat);
+            Assert.True(restored.Layers[0].AudioClip!.OnTimeline);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     private static bool Available(string tool)
     {
         try { Run(tool, "-version"); return true; }

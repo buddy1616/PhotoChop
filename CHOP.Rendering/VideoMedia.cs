@@ -12,6 +12,18 @@ public static class VideoMedia
 
     public static VideoImport Import(string path, string id, string audioId)
     {
+        var (media, hasAudio) = Read(path);
+        string[] audioInput = hasAudio ? ["-i", path, "-map", "0:a:0"] :
+            ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", Number(media.Source.Duration)];
+        byte[] audio = ReadProcess("ffmpeg", AudioLayer.MaxBytes,
+            ["-v", "error", .. audioInput, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", "-f", "mp3", "pipe:1"]);
+        return new(id, audioId, Path.GetFileNameWithoutExtension(path), media.Source, media.Data, audio);
+    }
+
+    public static VideoReplacement ReadSource(string path) => Read(path).Media;
+
+    private static (VideoReplacement Media, bool HasAudio) Read(string path)
+    {
         using var source = File.OpenRead(path);
         if (source.Length is < 12 or > VideoSource.MaxBytes)
             throw new InvalidDataException("Choose an MP4 video up to 256 MiB.");
@@ -39,11 +51,7 @@ public static class VideoMedia
         var info = new VideoSource(width, height, duration, Math.Min(fps, 240));
         info.Validate();
         bool hasAudio = streams.Any(item => item.GetProperty("codec_type").GetString() == "audio");
-        string[] audioInput = hasAudio ? ["-i", path, "-map", "0:a:0"] :
-            ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", Number(duration)];
-        byte[] audio = ReadProcess("ffmpeg", AudioLayer.MaxBytes,
-            ["-v", "error", .. audioInput, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", "-f", "mp3", "pipe:1"]);
-        return new(id, audioId, Path.GetFileNameWithoutExtension(path), info, video, audio);
+        return (new(info, video), hasAudio);
     }
 
     internal static Pixels? Frame(Layer layer) => layer.AudioTime < 0 ||

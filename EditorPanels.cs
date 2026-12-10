@@ -388,7 +388,7 @@ public partial class MainWindow
         Run("layer.duplicate", id, source, id);
     }
 
-    private void Rename(bool returnToText = false)
+    private void Rename(bool returnToText = false, string? pendingName = null)
     {
         if (ActiveLayer() is not { } layer) return;
         var session = active;
@@ -396,10 +396,13 @@ public partial class MainWindow
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
         var shell = new DockPanel { Margin = new Thickness(14) };
         var header = new StackPanel();
-        var name = new TextBox { Text = layer.Name, Margin = new Thickness(2, 2, 2, 6) };
+        var name = new TextBox { Text = pendingName ?? layer.Name, Margin = new Thickness(2, 2, 2, 6) };
         header.Children.Add(new Label { Content = "Name", Target = name });
         header.Children.Add(name);
         if (layer.Kind == LayerKind.Group) header.Children.Add(GroupPassThrough(layer));
+        bool sourceReplaced = false;
+        if (layer.Kind is LayerKind.Audio or LayerKind.Video)
+            header.Children.Add(MediaSourceButton(dialog, layer, () => { sourceReplaced = true; dialog.Close(); }));
         if (layer.Kind == LayerKind.Audio) AddAudioProperties(dialog, layer, header);
         if (layer.Kind == LayerKind.Video) AddVideoProperties(dialog, layer, header);
         if (layer.Kind == LayerKind.QrCode) AddQrProperties(dialog, layer, header);
@@ -420,6 +423,14 @@ public partial class MainWindow
         effectDialog = dialog;
         try { dialog.ShowDialog(); }
         finally { effectEditor = null; effectDialog = null; }
+        if (sourceReplaced && ReferenceEquals(active, session) && ActiveLayer()?.Id == layer.Id)
+        {
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                if (ReferenceEquals(active, session) && ActiveLayer()?.Id == layer.Id) Rename(returnToText, name.Text);
+            });
+            return;
+        }
         if (returnToText && ReferenceEquals(active, session) && ActiveLayer() is { Kind: LayerKind.Text } text &&
             text.Id == layer.Id)
             BeginTextEdit(null, text);

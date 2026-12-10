@@ -419,6 +419,8 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layer.importVideo" => "Import video and audio",
         "audio.samples" => "Edit Timeline Clips",
         "audio.mix" => "Edit Audio Mix",
+        "audio.replaceSource" => "Replace Audio Source",
+        "video.replaceSource" => "Replace Video Source",
         "audio.clip" => "Edit Audio Clip",
         "audio.time" => "Set Audio Time",
         "timeline.insertKey" => "Insert Timeline Keyframe",
@@ -713,6 +715,8 @@ public sealed class CommandEngine(IRasterBackend backend)
                 size += selection.Bits.LongLength;
             foreach (var layer in history[i].Document.AllLayers())
             {
+                if (layer.AudioData is { } audio && seenMaps.Add(audio)) size += audio.LongLength;
+                if (layer.VideoData is { } video && seenMaps.Add(video)) size += video.LongLength;
                 if (layer.Pixels is { } pixels && seen.Add(pixels)) size += pixels.StorageBytes;
                 if (layer.Mask is { } mask && seenMasks.Add(mask)) size += mask.Alpha.LongLength;
                 foreach (var shift in layer.PixelShifts)
@@ -993,6 +997,25 @@ public sealed class CommandEngine(IRasterBackend backend)
                     Height = Math.Clamp(doc.Height / 2, 1, 1024)
                 };
                 return With([.. layers, soundtrack, video]);
+            }
+            case "audio.replaceSource":
+            {
+                var bytes = command.Read<byte[]>();
+                var format = AudioLayer.Identify(bytes);
+                return Edit(layer => layer.Kind == LayerKind.Audio
+                    ? layer with { AudioData = bytes, AudioFormat = format }
+                    : throw new InvalidDataException("Select an audio layer."));
+            }
+            case "video.replaceSource":
+            {
+                var replacement = command.Read<VideoReplacement>();
+                replacement.Source.Validate();
+                VideoSource.ValidateData(replacement.Data);
+                return Edit(layer => layer.Kind == LayerKind.Video ? layer with
+                {
+                    VideoData = replacement.Data, Video = replacement.Source,
+                    Width = replacement.Source.Width, Height = replacement.Source.Height
+                } : throw new InvalidDataException("Select a video layer."));
             }
             case "audio.visualizer":
                 var visualizer = command.Read<AudioVisualizerEdit>();

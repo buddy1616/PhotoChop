@@ -37,6 +37,7 @@ public partial class MainWindow
         if (settings != displayedAudioSettings || tracks.Length != displayedAudioTracks.Length ||
             !tracks.Zip(displayedAudioTracks).All(pair => pair.First.Id == pair.Second.Id && pair.First.Name == pair.Second.Name &&
                 pair.First.AudioClip == pair.Second.AudioClip && ReferenceEquals(pair.First.AudioData, pair.Second.AudioData) &&
+                ReferenceEquals(pair.First.VideoData, pair.Second.VideoData) &&
                 ReferenceEquals(pair.First.AudioSamples, pair.Second.AudioSamples) &&
                 ReferenceEquals(pair.First.AudioTrackMixes, pair.Second.AudioTrackMixes)))
         {
