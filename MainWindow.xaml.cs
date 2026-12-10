@@ -1092,6 +1092,8 @@ public partial class MainWindow : Window
                 status.Text = finalizing ? "Finalizing video…" : $"Frame {update.Completed:N0} of {update.Total:N0}{time}";
                 backend.Text = $"{update.Backend ?? "CPU rendering"}\n" +
                     $"Per frame · render {update.RenderMillisecondsPerFrame:N0} ms · send to encoder {update.EncoderMillisecondsPerFrame:N0} ms";
+                if (update.ReadbackMillisecondsPerFrame is { } readback)
+                    backend.Text += $"\nGPU wait and readback within render · {readback:N0} ms/frame";
             });
             try
             {

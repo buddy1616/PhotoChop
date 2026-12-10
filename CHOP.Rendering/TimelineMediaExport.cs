@@ -85,6 +85,7 @@ public sealed partial class SkiaRenderer
                 string? frameBackend = null;
                 long lastUpdate = Stopwatch.GetTimestamp();
                 double renderMs = 0, encodeMs = 0;
+                double? readbackMs = null;
                 for (int index = 0; index < count; index++)
                 {
                     cancellation.ThrowIfCancellationRequested();
@@ -97,6 +98,7 @@ public sealed partial class SkiaRenderer
                         {
                             var rendered = renderVideoFrame(renderedFrame);
                             frameBackend = rendered.Backend;
+                            if (rendered.ReadbackMilliseconds is { } measured) readbackMs = (readbackMs ?? 0) + measured;
                             rgba = rendered.Pixels is { } pixels
                                 ? rendered.Premultiplied ? pixels.Rgba : FlattenVideoAlpha(pixels.Rgba, copy: true)
                                 : CompositeMp4Frame(renderedFrame, cache!);
@@ -112,7 +114,7 @@ public sealed partial class SkiaRenderer
                     if (progress is not null && (index == 0 || index + 1 == count ||
                         Stopwatch.GetElapsedTime(lastUpdate) >= TimeSpan.FromMilliseconds(100)))
                     {
-                        progress.Report(new(index + 1, count, frameBackend, renderMs / (index + 1), encodeMs / (index + 1)));
+                        progress.Report(new(index + 1, count, frameBackend, renderMs / (index + 1), encodeMs / (index + 1), readbackMs / (index + 1)));
                         lastUpdate = Stopwatch.GetTimestamp();
                     }
                 }

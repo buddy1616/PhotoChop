@@ -120,6 +120,8 @@ public sealed partial class SkiaRenderer
             return pixels;
         }
 
+        public double LastReadbackMilliseconds { get; private set; }
+
         public Pixels ReadSurface(SKSurface surface, int width, int height,
             Action<SKSurface, RenderDiagnostics>? measureExecution = null, bool premultiplied = false)
         {
@@ -127,8 +129,9 @@ public sealed partial class SkiaRenderer
             if (diagnostics is not null) measureExecution?.Invoke(surface, diagnostics);
             return ReadIntoArray(width, height, (target, address) =>
             {
-                long start = diagnostics is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
                 bool read = surface.ReadPixels(target, address, target.RowBytes, 0, 0);
+                LastReadbackMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 long bytes = read ? (long)target.RowBytes * target.Height : 0;
                 diagnostics?.RecordElapsed("GPU readback (includes flush and GPU wait)", start, bytes);
                 if (diagnostics is not null && System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 20)
