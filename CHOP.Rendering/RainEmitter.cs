@@ -5,45 +5,59 @@ namespace Chop.Rendering;
 
 public sealed partial class SkiaRenderer
 {
-    private static Document PrepareEmitters(Document document)
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<byte[], Pixels> particleImages = new();
+
+    private Document PrepareEmitters(Document document)
     {
+        if (!document.AllLayers().Any(layer => layer.Kind == LayerKind.ParticleEmitter || layer.Effects.Any(effect =>
+            effect.Enabled && effect.Replication?.Type == ReplicationType.ParticleEmitter))) return document;
+
+        var sprites = document.ParticleCatalog().ToDictionary(sprite => sprite.Id);
+
         Layer Visit(Layer layer)
         {
             var children = layer.Children.Select(Visit).ToArray();
             if (!children.SequenceEqual(layer.Children, ReferenceEqualityComparer.Instance))
                 layer = layer with { Children = children };
-            if (!layer.TransformsEnabled || !layer.Effects.Any(effect => effect.Enabled &&
-                effect.Replication?.Type == ReplicationType.ParticleEmitter) ||
-                FindMatrix(document.Layers, layer.Id, SKMatrix.Identity, SKMatrix.Identity, includeTargetEffects: false) is not { } world)
-                return layer;
+            if (layer.Kind == LayerKind.ParticleEmitter && layer.Emitter is { } emitter &&
+                sprites.GetValueOrDefault(emitter.AssetId)?.Data is { } image)
+                layer = layer with { ParticlePixels = particleImages.GetValue(image, bytes => DecodeImage(bytes)) };
+            bool legacy = layer.Effects.Any(effect => effect.Enabled && effect.Replication?.Type == ReplicationType.ParticleEmitter);
+            if (!layer.TransformsEnabled || layer.Emitter is null && !legacy) return layer;
 
-            Effect Prepare(Effect effect, int index)
+            var world = document.AnimateEmitters
+                ? FindMatrix(document.Layers, layer.Id, SKMatrix.Identity, SKMatrix.Identity, includeTargetEffects: false)
+                : null;
+
+            Replication Prepare(Replication options, int firstFollowing)
             {
-                if (!effect.Enabled || effect.Replication is not { Type: ReplicationType.ParticleEmitter } emitter)
-                    return effect;
-
-                // The emitter receives the sprite after earlier effects. Only later transformations affect its output.
-                var output = world;
-                foreach (var later in layer.Effects.Skip(index + 1).Where(later => later.Enabled && later.Kind == EffectKind.Transform))
+                // A Replicator emitter receives artwork after earlier effects. Only later transforms affect its output.
+                if (world is not { } output) return options with { EmitterViewport = null, EmitterVelocity = null };
+                foreach (var later in layer.Effects.Skip(firstFollowing).Where(later => later.Enabled && later.Kind == EffectKind.Transform))
                     output = SKMatrix.Concat(output, Matrix(later.Spatial!));
-                if (!output.TryInvert(out var inverse)) return effect;
+                if (!output.TryInvert(out var inverse)) return options with { EmitterViewport = null, EmitterVelocity = null };
                 var rect = inverse.MapRect(SKRect.Create(document.Width, document.Height));
                 var viewport = EnclosingPixels(rect);
-                double angle = emitter.RainDirection * Math.PI / 180;
+                double angle = options.RainDirection * Math.PI / 180;
                 var center = new SKPoint(document.Width / 2f, document.Height / 2f);
-                var next = new SKPoint(center.X + (float)(Math.Cos(angle) * emitter.Speed),
-                    center.Y + (float)(Math.Sin(angle) * emitter.Speed));
+                var next = new SKPoint(center.X + (float)(Math.Cos(angle) * options.Speed),
+                    center.Y + (float)(Math.Sin(angle) * options.Speed));
                 var velocity = inverse.MapPoint(next) - inverse.MapPoint(center);
-                return effect with { Replication = emitter with
+                return options with
                 {
                     EmitterViewport = viewport, EmitterTime = document.TimelineSeconds, EmitterVelocity = new(velocity.X, velocity.Y)
-                }};
+                };
             }
 
-            return layer with { Effects = layer.Effects.Select(Prepare).ToArray() };
+            return layer with
+            {
+                Emitter = layer.Emitter is { } particle ? particle with { Options = Prepare(particle.Options, 0) } : null,
+                Effects = legacy ? layer.Effects.Select((effect, index) => effect.Enabled &&
+                    effect.Replication is { Type: ReplicationType.ParticleEmitter } options
+                    ? effect with { Replication = Prepare(options, index + 1) } : effect).ToArray() : layer.Effects
+            };
         }
-        if (!document.AllLayers().Any(layer => layer.Effects.Any(effect =>
-            effect.Enabled && effect.Replication?.Type == ReplicationType.ParticleEmitter))) return document;
+
         return document with { Layers = document.Layers.Select(Visit).ToArray() };
     }
 

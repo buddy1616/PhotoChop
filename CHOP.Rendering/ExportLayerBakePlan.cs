@@ -39,7 +39,7 @@ public sealed partial class SkiaRenderer
                         AddCandidates(layer.Children, root: false);
                         continue;
                     }
-                    if (layer.Kind is LayerKind.Effect or LayerKind.Video || layer.Layout is not null || animatedPixels.Contains(layer.Id) ||
+                    if (layer.Kind is LayerKind.Effect or LayerKind.Video or LayerKind.ParticleEmitter || layer.Layout is not null || animatedPixels.Contains(layer.Id) ||
                         layer.Effects.Any(effect => effect.Replication?.Type == ReplicationType.ParticleEmitter)) continue;
                     var keys = states[layer.Id].ToArray();
                     var first = keys.FirstOrDefault();

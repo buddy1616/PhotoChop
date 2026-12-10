@@ -50,6 +50,8 @@ public sealed partial class SkiaRenderer
     {
         if (layer.Kind is LayerKind.Group or LayerKind.Effect or LayerKind.Fill || !layer.Visible ||
             TextMoveMatrix(doc.Layers, layer.Id) is not { Persp0: 0, Persp1: 0, Persp2: 1 } world) return null;
+        if (layer.Kind == LayerKind.ParticleEmitter)
+            layer = PrepareEmitters(doc with { AnimateEmitters = false }).AllLayers().First(item => item.Id == layer.Id);
         var frame = PrepareLayer(layer with { Mask = null, VectorMask = null, FillOpacity = 1 }, [], fillArea: null);
         if (frame is null) return null;
         var source = frame.Pixels;

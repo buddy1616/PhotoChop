@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using Chop.Core;
+using Microsoft.Win32;
 
 namespace PhotoChop;
 
@@ -9,19 +10,30 @@ public partial class MainWindow
 {
     private double? emitterTestTime;
 
-    private Effect? EditReplicator(Effect effect)
+    private void EditParticleEmitter(Layer layer)
     {
-        var layer = ActiveLayer();
+        if (layer.Emitter is { } emitter)
+            EditReplicator(new Effect("emitter-settings", EffectKind.Replicator) { Replication = emitter.Options }, layer);
+    }
+
+    private Effect? EditReplicator(Effect effect, Layer? emitterLayer = null)
+    {
+        var layer = emitterLayer ?? ActiveLayer();
         var session = active;
         if (layer is null || session is null) return null;
         var initial = effect.Replication ?? new();
         var panel = new StackPanel { Margin = new Thickness(14) };
-        var dialog = new Window { Title = "Replicator", Owner = effectDialog ?? EditorOwner, Width = 358,
+        var dialog = new Window { Title = emitterLayer is null ? "Replicator" : "Particle Emitter", Owner = effectDialog ?? EditorOwner, Width = 358,
             SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             ShowInTaskbar = false, MaxHeight = SystemParameters.WorkArea.Height * .88,
             Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } };
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
-        var type = Choice(panel, "Type", initial.Type);
+        var type = Choice(emitterLayer is null ? panel : new StackPanel(), "Type", initial.Type);
+        if (initial.Type != ReplicationType.ParticleEmitter)
+        {
+            type.ItemsSource = Enum.GetValues<ReplicationType>().Where(item => item != ReplicationType.ParticleEmitter);
+            type.SelectedItem = initial.Type;
+        }
         var axisPanel = new StackPanel();
         panel.Children.Add(axisPanel);
         var axis = Choice(axisPanel, "Axis", initial.Axis);
@@ -49,8 +61,39 @@ public partial class MainWindow
         var scale = Number(fractal, "Copy scale (%)", initial.FractalScalePercent, 10, 90);
         var particle = new StackPanel();
         panel.Children.Add(particle);
+        ComboBox? sprites = null;
+        if (emitterLayer?.Emitter is { } currentEmitter)
+        {
+            var picker = new ComboBox { DisplayMemberPath = nameof(ParticleAsset.Name), SelectedValuePath = nameof(ParticleAsset.Id) };
+            sprites = picker;
+            void SelectSprite(string id)
+            {
+                picker.ItemsSource = session.Engine.Current!.ParticleCatalog().ToArray();
+                picker.SelectedValue = id;
+            }
+            particle.Children.Add(new Label { Content = "Particle Image", Target = picker });
+            particle.Children.Add(picker);
+            SelectSprite(currentEmitter.AssetId);
+            picker.SelectionChanged += (_, _) => timer.Start();
+            particle.Children.Add(Button("Import Particle Image…", () =>
+            {
+                var file = new OpenFileDialog { Filter = "Particle images (*.png;*.webp)|*.png;*.webp" };
+                if (file.ShowDialog(dialog) != true) return;
+                Guard(() =>
+                {
+                    using var input = System.IO.File.OpenRead(file.FileName);
+                    if (input.Length is < 12 or > ParticleAsset.MaxBytes)
+                        throw new System.IO.InvalidDataException("Choose a PNG or WebP image up to 32 MiB.");
+                    var data = new byte[(int)input.Length];
+                    input.ReadExactly(data);
+                    string id = Format.Id();
+                    if (Run("particle.import", new ParticleImport(id, System.IO.Path.GetFileNameWithoutExtension(file.FileName), data),
+                        updateProperties: false)) SelectSprite(id);
+                });
+            }));
+        }
         var emitter = Choice(particle, "Emitter", initial.Emitter);
-        var rainSeed = Number(particle, "Seed", effect.Replication?.Type != ReplicationType.ParticleEmitter ? Random.Shared.Next() : initial.Seed, 0, int.MaxValue);
+        var rainSeed = Number(particle, "Seed", initial.Seed, 0, int.MaxValue);
         var direction = new TextBox { Text = initial.RainDirection.ToString("0.###"), Width = 72, HorizontalAlignment = HorizontalAlignment.Left };
         NumericWheel.Enable(direction, 0, 360);
         particle.Children.Add(new Label { Content = "Travel direction (degrees)", Target = direction });
@@ -122,6 +165,10 @@ public partial class MainWindow
             settings.Validate();
             return effect with { Replication = settings };
         }
+        ParticleEmitterSettings ReadEmitter(Effect configuration) =>
+            new(sprites?.SelectedValue as string ?? throw new System.IO.InvalidDataException("Choose a particle image."),
+                configuration.Replication!);
+
         void UpdatePreview()
         {
             timer.Stop();
@@ -131,7 +178,9 @@ public partial class MainWindow
                 {
                     var next = Read();
                     string action = layer.Effects.Any(item => item.Id == effect.Id) ? "effect.update" : "effect.add";
-                    preview = draft = session.Engine.Preview(Command.Of(action, next, layer.Id));
+                    var command = emitterLayer is not null ? Command.Of("particle.emitter", ReadEmitter(next), layer.Id) :
+                        Command.Of(action, next, layer.Id);
+                    preview = draft = session.Engine.Preview(command);
                 }
                 else if (ReferenceEquals(preview, draft)) preview = draft = null;
                 error.Text = "";
@@ -193,7 +242,13 @@ public partial class MainWindow
         buttons.Children.Add(Button("Apply", () => Guard(() => { result = Read(); dialog.DialogResult = true; })));
         buttons.Children.Add(new Button { Content = "Cancel", IsCancel = true });
         panel.Children.Add(buttons);
-        return dialog.ShowDialog() == true ? result : null;
+        if (dialog.ShowDialog() != true || result is null) return null;
+        if (emitterLayer is not null)
+        {
+            if (!Run("particle.emitter", ReadEmitter(result), layer.Id)) UpdateCanvas();
+            return null;
+        }
+        return result;
 
         ComboBox Choice<T>(Panel parent, string title, T selected) where T : struct, Enum
         {
@@ -206,7 +261,7 @@ public partial class MainWindow
 
         TextBox Number(Panel parent, string title, int value, int minimum, int maximum)
         {
-            var input = new TextBox { Text = value.ToString(), Width = 55, HorizontalAlignment = HorizontalAlignment.Left };
+            var input = new TextBox { Text = value.ToString(), Width = maximum == int.MaxValue ? 135 : 55, HorizontalAlignment = HorizontalAlignment.Left };
             NumericWheel.Enable(input, minimum, maximum);
             parent.Children.Add(new Label { Content = title, Target = input });
             parent.Children.Add(input);

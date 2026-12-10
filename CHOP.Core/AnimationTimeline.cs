@@ -214,9 +214,9 @@ public sealed partial record AnimationTimeline(TimelineSettings Settings, Timeli
     public static Document AtFrame(Document doc, int frame)
     {
         if (doc.Timeline is not { } timeline)
-            return frame == 0 ? WithAudioTime(doc, 0) : throw new InvalidDataException("Choose an existing frame.");
+            return frame == 0 ? WithAudioTime(doc, 0, animateEmitters: true) : throw new InvalidDataException("Choose an existing frame.");
         if (frame < 0 || frame >= FrameCount(timeline.Settings)) throw new InvalidDataException("Choose an existing frame.");
-        return WithAudioTime(AtFrameCore(doc, timeline, frame), frame / timeline.Settings.FramesPerSecond);
+        return WithAudioTime(AtFrameCore(doc, timeline, frame), frame / timeline.Settings.FramesPerSecond, animateEmitters: true);
     }
 
     private static Document AtFrameCore(Document doc, AnimationTimeline timeline, int frame)
@@ -250,7 +250,7 @@ public sealed partial record AnimationTimeline(TimelineSettings Settings, Timeli
         return Materialize(doc, new(states.Values.ToArray()), null, 0);
     }
 
-    public static Document WithAudioTime(Document doc, double seconds)
+    public static Document WithAudioTime(Document doc, double seconds, bool animateEmitters = false)
     {
         bool animatedEmitter = false;
         var sources = doc.AutoMatrixLinks.Where(link => link.Enabled).Select(link => link.Source.LayerId).ToHashSet();
@@ -258,8 +258,8 @@ public sealed partial record AnimationTimeline(TimelineSettings Settings, Timeli
         {
             Layer Transform(Layer layer)
             {
-                animatedEmitter |= layer.TransformsEnabled && layer.Effects.Any(effect =>
-                    effect.Enabled && effect.Replication?.Type == ReplicationType.ParticleEmitter);
+                animatedEmitter |= layer.TransformsEnabled && (layer.Kind == LayerKind.ParticleEmitter ||
+                    layer.Effects.Any(effect => effect.Enabled && effect.Replication?.Type == ReplicationType.ParticleEmitter));
                 if (layer.Children.Length != 0)
                 {
                     var children = Update(layer.Children);
@@ -288,9 +288,10 @@ public sealed partial record AnimationTimeline(TimelineSettings Settings, Timeli
             return changed.SequenceEqual(layers, ReferenceEqualityComparer.Instance) ? layers : changed;
         }
         var layers = Update(doc.Layers);
-        double time = animatedEmitter ? seconds : 0;
-        return ReferenceEquals(layers, doc.Layers) && doc.TimelineSeconds == time ? doc :
-            doc with { Layers = layers, TimelineSeconds = time };
+        bool animate = animatedEmitter && (animateEmitters || seconds > 0);
+        double time = animate ? seconds : 0;
+        return ReferenceEquals(layers, doc.Layers) && doc.TimelineSeconds == time && doc.AnimateEmitters == animate ? doc :
+            doc with { Layers = layers, TimelineSeconds = time, AnimateEmitters = animate };
     }
 
     private static Document Materialize(Document doc, TimelineKeyFrame first, TimelineKeyFrame? second, double t)
