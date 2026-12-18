@@ -70,7 +70,7 @@ public sealed class TimelineReplicatorTests
         {
             Width = 2, Height = 2, Transform = new(5, 5), Color = "#FFFF0000",
             Effects = [new Effect("repeat", EffectKind.Replicator)
-                { Replication = new(ReplicationDirection.Both, 1, 1, ReplicationDirection.Positive, 1, 2) }]
+                { Replication = new(ReplicationDirection.Both, 1, 3, ReplicationDirection.Positive, 1, 4) }]
         };
         var image = new SkiaRenderer().Composite(new Document("test", 16, 16) { Layers = [layer] });
         byte Alpha(int x, int y) => image.Rgba[(y * image.Width + x) * 4 + 3];
@@ -139,7 +139,7 @@ public sealed class TimelineReplicatorTests
             }]
         });
         byte Alpha(Pixels image, int x, int y) => image.Rgba[(y * image.Width + x) * 4 + 3];
-        var linear = Render(new(ReplicationDirection.Positive, 1, 2, ReplicationDirection.Positive, 1, 2,
+        var linear = Render(new(ReplicationDirection.Positive, 1, 10, ReplicationDirection.Positive, 1, 10,
             Type: ReplicationType.Linear, Axis: ReplicationAxis.Vertical));
         Assert.Equal(255, Alpha(linear, 30, 40));
         Assert.Equal(0, Alpha(linear, 40, 30));

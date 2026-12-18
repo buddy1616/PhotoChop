@@ -478,8 +478,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
             if (DataReplicator(layer, effects) is { } replicator)
                 return EvaluateDataReplication(effects, replicator, (prefix, instance, tile) =>
                     RenderGroup(BindDataTree(layer, instance, [], root: true) with { Effects = prefix }, prefix,
-                        tile is { } cell && prefix.All(effect => !ProcessesPixels(effect) || effect.Kind == EffectKind.ColorOverlay)
-                            ? cell : region, world, precision));
+                        region, world, precision));
             using var group = Surface(region.Width, region.Height, precision);
             using var groupCanvas = new SKCanvas(group);
             groupCanvas.Clear(SKColors.Transparent);

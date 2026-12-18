@@ -61,8 +61,8 @@ public sealed partial class SkiaRenderer
                                 ReplicationType.Radial => 2 * repeat.Radius + Math.Max(measured.Width, measured.Height),
                                 ReplicationType.Random => repeat.RandomSpread,
                                 ReplicationType.Fractal => repeat.FractalDepth * repeat.FractalDistance,
-                                _ => Math.Max(repeat.Columns * (measured.Width + repeat.HorizontalSpacing),
-                                    repeat.Rows * (measured.Height + repeat.VerticalSpacing))
+                                _ => Math.Max(repeat.Columns * repeat.HorizontalSpacing,
+                                    repeat.Rows * repeat.VerticalSpacing)
                             };
                         }
                         measured.Inflate(reach * scale, reach * scale);
