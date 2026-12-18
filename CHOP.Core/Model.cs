@@ -253,6 +253,7 @@ public interface IRasterBackend
     Layer BakeStroke(Layer layer, OutlineArgs outline);
     Layer CrushSelection(Document document, Layer layer, int size);
     RasterEdit PaintArea(Document document, Layer layer, Area bounds, Func<int, int, bool> contains, uint color);
+    RasterEdit PaintClouds(Document document, Layer layer, Area bounds, CloudsArgs options);
     RasterEdit PaintGradient(Document document, Layer layer, Area bounds, GradientArgs gradient);
     RasterEdit RasterizeLayer(Document document, Layer layer);
     Area? RenderedLayerBounds(Document document, string id);

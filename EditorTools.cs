@@ -282,6 +282,16 @@ public partial class MainWindow
         e.Handled = true;
     }
 
+    private static int MoveAxis(Vector delta) => !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? 0
+        : Math.Abs(delta.X) >= Math.Abs(delta.Y) ? 1 : 2;
+
+    private static Vector ConstrainMove(Vector delta, int axis) => axis switch
+    {
+        1 => new(delta.X, 0),
+        2 => new(0, delta.Y),
+        _ => delta
+    };
+
     private bool TryMoveTargets(Document doc, Layer activeLayer, out Layer[] targets)
     {
         var selected = SelectedLayers();
@@ -435,11 +445,13 @@ public partial class MainWindow
                 break;
             case "Move mask":
                 var maskMotion = point - gestureStart;
+                maskMotion = ConstrainMove(maskMotion, MoveAxis(maskMotion));
                 selectionDragDelta = new(Math.Round(maskMotion.X), Math.Round(maskMotion.Y));
                 UpdateCanvas();
                 break;
             case "Move selection":
                 var selectionDelta = point - gestureStart;
+                selectionDelta = ConstrainMove(selectionDelta, MoveAxis(selectionDelta));
                 selectionDragDelta = new(Math.Round(selectionDelta.X), Math.Round(selectionDelta.Y));
                 if (!PositionFloatingGesture(active, doc, selectionDragDelta.Value)) UpdateCanvas();
                 break;
@@ -524,7 +536,8 @@ public partial class MainWindow
         var gradient = completed == "Gradient" ? GradientAt(end) : null;
         var originalSelection = selectionOrigin;
         var mode = selectionMode;
-        var moveSelection = new PointD(Math.Round(motion.X), Math.Round(motion.Y));
+        var movedPixels = completed is "Move mask" or "Move selection" ? ConstrainMove(motion, MoveAxis(motion)) : motion;
+        var moveSelection = new PointD(Math.Round(movedPixels.X), Math.Round(movedPixels.Y));
         bool mask = ActiveRasterMask() is not null;
         bool textMoved = completed == "Move" && canvas.MovingText is not null && moved != original && moved is not null;
         if (completed == "Move selection" && moveSelection != default && active.Engine.Current is { } floatDoc &&

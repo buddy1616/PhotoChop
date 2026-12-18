@@ -166,6 +166,9 @@ public sealed class CommandEngine(IRasterBackend backend)
         return ExecuteEditAsync(Command.Of(command, 0, target));
     }
 
+    public Task ExecuteCloudsAsync(CloudsArgs args, string target) =>
+        ExecuteEditAsync(Command.Of("layer.clouds", args, target));
+
     public Task ExecuteKneadAsync(KneadArgs args, string target, bool mask = false) =>
         ExecuteEditAsync(Command.Of(mask ? "mask.knead" : "layer.knead", args, target));
 
@@ -439,6 +442,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "mask.knead" => "Knead Mask",
         "layer.contentAwareFill" or "mask.contentAwareFill" => "Content-Aware Fill",
         "layer.warpPixels" => "Transform layer pixels",
+        "layer.clouds" => "Render Clouds",
         "layer.move" => "Move layer",
         "layer.align" => "Align Layer",
         "layer.moveContent" => "Move Layer Content",
@@ -989,7 +993,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 CheckTransform(result);
                 return Edit(item => LayoutGeometry.FitObject(LayoutParent(ParentOf(layers, item.Id)), item, result));
             }
-            if (!layer.IsGeneratedArtwork && layer.Layout is null && layer.Puppet is null && layer.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text) && doc.Selection is { } area)
+            if (!layer.IsGeneratedArtwork && layer.Layout is null && layer.Puppet is null && layer.Kind is not (LayerKind.Chop or LayerKind.Path or LayerKind.Text or LayerKind.Group) && doc.Selection is { } area)
                 return TransformSelected(doc, layer, area, transform);
             var local = backend.ToParentSpace(doc, layer, transform);
             var combined = (layer.Transform.Warp ?? Projective.Identity).Then(local);
@@ -2104,11 +2108,11 @@ public sealed class CommandEngine(IRasterBackend backend)
             {
                 var target = Wanted();
                 EnsureEditable(layers, target.Id);
-                if (target.Layout is not null || target.Puppet is not null || target.PuppetPart is not null || target.Kind is LayerKind.Effect or LayerKind.Fill)
-                    throw new InvalidDataException("This layer cannot be transformed as pixels.");
                 var args = command.Read<WarpArgs>();
                 var matrix = Projective.FromQuad(args.Source, args.Corners);
-                if (target.IsGeneratedArtwork || target.Kind == LayerKind.Text) return ApplySpatial(matrix);
+                if (target.IsGeneratedArtwork || target.Kind is LayerKind.Text or LayerKind.Group) return ApplySpatial(matrix);
+                if (target.Layout is not null || target.Kind is LayerKind.Effect or LayerKind.Fill)
+                    throw new InvalidDataException("This layer cannot be transformed as pixels.");
                 if (matrix == Projective.Identity) return doc;
                 var working = doc;
                 if (target.Kind != LayerKind.Raster)
@@ -2163,6 +2167,14 @@ public sealed class CommandEngine(IRasterBackend backend)
                 return Edit(layer => layer.Kind == LayerKind.Raster
                     ? ApplyPatch(layer, backend.PaintGradient(doc, layer, doc.Selection ?? new(0, 0, doc.Width, doc.Height), gradient))
                     : throw new InvalidDataException("Select a raster layer to apply a gradient."));
+            case "layer.clouds":
+            {
+                var clouds = command.Read<CloudsArgs>();
+                clouds.Validate();
+                return Edit(layer => layer.Kind == LayerKind.Raster
+                    ? ApplyPatch(layer, backend.PaintClouds(doc, layer, doc.Selection ?? new(0, 0, doc.Width, doc.Height), clouds))
+                    : throw new InvalidDataException("Select a raster layer to render clouds."));
+            }
             case "mask.knead":
             case "layer.knead":
             {

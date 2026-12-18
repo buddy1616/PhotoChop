@@ -619,6 +619,11 @@ public partial class MainWindow : Window
 
         var filter = Menu("Filter");
         Item(filter, "Knead…", OpenKnead);
+        var render = new MenuItem { Header = "Render" };
+        filter.Items.Add(render);
+        var clouds = Item(render, "Clouds…", OpenClouds);
+        render.SubmenuOpened += (_, _) => clouds.IsEnabled = active?.Engine.Current is { } doc &&
+            ActiveLayer() is { Kind: LayerKind.Raster } raster && ActiveRasterMask() is null && Editable(doc, raster.Id);
         Item(filter, "Noise…", () => AddEffect(EffectKind.Noise, rasterAdjustment: true));
         Item(filter, "Bit Crush…", BitCrush);
         Item(filter, EffectName(EffectKind.Grayscale), () => AddEffect(EffectKind.Grayscale, rasterAdjustment: true));
