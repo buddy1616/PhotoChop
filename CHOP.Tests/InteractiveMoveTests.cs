@@ -6,6 +6,54 @@ namespace Chop.Tests;
 
 public sealed class InteractiveMoveTests
 {
+    [Theory]
+    [InlineData("layer.warp")]
+    [InlineData("layer.warpPixels")]
+    public void GroupTransformPreservesNestedLayersAndRendersTheirTransformedContents(string command)
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        var raster = new Layer("red", "Red", LayerKind.Raster)
+        {
+            Pixels = new(2, 2, [255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255]),
+            RasterX = -4, RasterY = 2
+        };
+        var text = new Layer("text", "Editable", LayerKind.Text) { Text = "Editable", Visible = false };
+        var inner = new Layer("inner", "Inner", LayerKind.Group) { Children = [raster, text] };
+        var group = new Layer("outer", "Outer", LayerKind.Group) { Children = [inner] };
+        var doc = new Document("test", 32, 32) { Layers = [group], Selection = new Area(0, 0, 2, 2) };
+        var moved = engine.Preview(doc, Command.Of(command, new WarpArgs(SpatialKind.FreeTransform, new(0, 0, 16, 16),
+            [new(8, 4), new(24, 4), new(24, 20), new(8, 20)]), group.Id));
+        var transformed = Assert.Single(moved.Layers);
+        Assert.Equal(LayerKind.Group, transformed.Kind);
+        Assert.Same(inner, Assert.Single(transformed.Children));
+        Assert.Same(raster, transformed.Children[0].Children[0]);
+        Assert.Same(text, transformed.Children[0].Children[1]);
+        Assert.Equal(doc.Selection, moved.Selection);
+        Assert.Equal(new byte[] { 255, 0, 0, 255 }, renderer.Composite(moved).Rgba.AsSpan((6 * 32 + 4) * 4, 4).ToArray());
+    }
+
+    [Fact]
+    public void CloudsAreSeededSelectionAwareAndSupportDifference()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        var raster = new Layer("source", "Source", LayerKind.Raster)
+        { Pixels = new(16, 16, Enumerable.Repeat(byte.MaxValue, 16 * 16 * 4).ToArray()) };
+        var doc = new Document("test", 16, 16)
+        { Color = PixelBuffer.Rgba8, Layers = [raster], Selection = new Area(2, 2, 10, 10) };
+        var options = new CloudsArgs("#FFFFFFFF", "#FF000000", CloudAlgorithm.Gradient, 42, 8, 3);
+        byte[] Render(CloudsArgs args) => renderer.Composite(engine.Preview(doc, Command.Of("layer.clouds", args, raster.Id))).Rgba;
+        var normal = Render(options);
+        Assert.Equal(normal, Render(options));
+        Assert.False(normal.SequenceEqual(Render(options with { Algorithm = CloudAlgorithm.Value })));
+        var difference = Render(options with { Difference = true });
+        int selected = (3 * 16 + 3) * 4;
+        Assert.InRange(normal[selected] + difference[selected], 254, 256);
+        Assert.Equal(255, normal[0]);
+        Assert.Equal(255, difference[0]);
+    }
+
     [Fact]
     public void MovingSelectedPixelsTightensTheMarqueeBeforeTranslation()
     {

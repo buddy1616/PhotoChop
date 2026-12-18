@@ -106,13 +106,15 @@ public partial class MainWindow
     private void PreviewLayerMove(Document doc, Point end)
     {
         using var timing = renderer.Diagnostics?.Measure("Interactive whole-layer pointer update");
-        var delta = SnapLayoutMove(end - gestureStart);
+        var motion = end - gestureStart;
+        int axis = tool == "Move" ? MoveAxis(motion) : 0;
+        var delta = ConstrainMove(SnapLayoutMove(ConstrainMove(motion, axis)), axis);
         if (delta.LengthSquared > 0 && moveBounds is { } bounds)
         {
             var shifted = bounds;
             shifted.Offset(delta);
             var snapped = SnapMarqueeEdges(shifted);
-            delta += snapped.Location - shifted.Location;
+            delta += ConstrainMove(snapped.Location - shifted.Location, axis);
         }
 
         if (moveContentIds is not null)

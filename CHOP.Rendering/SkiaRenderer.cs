@@ -344,7 +344,10 @@ public sealed partial class SkiaRenderer : IRasterBackend
             var regionToDraw = visible;
             if (projection.Persp0 == 0 && projection.Persp1 == 0)
             {
-                regionToDraw.Intersect(sourceBounds);
+                double width = Math.Ceiling(visible.Right) - Math.Floor(visible.Left);
+                double height = Math.Ceiling(visible.Bottom) - Math.Floor(visible.Top);
+                if (width > Format.MaxDimension || height > Format.MaxDimension || width * height > Format.MaxPixels)
+                    regionToDraw.Intersect(sourceBounds);
                 if (regionToDraw.IsEmpty) return;
             }
             else regionToDraw = sourceBounds;
@@ -1395,7 +1398,8 @@ public sealed partial class SkiaRenderer : IRasterBackend
     public RasterEdit PaintArea(Document doc, Layer layer, Area bounds, Func<int, int, bool> contains, uint color) =>
         PaintArea(doc, layer, bounds, contains, (_, _) => PixelValue.FromArgb(color));
 
-    private RasterEdit PaintArea(Document doc, Layer layer, Area bounds, Func<int, int, bool> contains, Func<float, float, PixelValue> sample, bool erase = false)
+    private RasterEdit PaintArea(Document doc, Layer layer, Area bounds, Func<int, int, bool> contains, Func<float, float, PixelValue> sample, bool erase = false,
+        Func<PixelValue, PixelValue, PixelValue>? blend = null)
     {
         var raster = ResolveRaster(layer) ?? new RasterEdit(new Pixels(layer.Width, layer.Height,
             new byte[layer.Width * layer.Height * 4]), layer.RasterX, layer.RasterY);
@@ -1433,7 +1437,8 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 var color = sample(point.X, point.Y);
                 color = color with { A = color.A * amount };
                 if (color.A == 0) continue;
-                patch.Set(dest, color.Over(patch.Get(dest)));
+                var backdrop = patch.Get(dest);
+                patch.Set(dest, (blend?.Invoke(backdrop, color) ?? color).Over(backdrop));
             }
             changed = true;
         }
