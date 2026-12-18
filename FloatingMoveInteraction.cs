@@ -17,6 +17,7 @@ public partial class MainWindow
         public Area Area { get; set; }
         public bool Failed { get; set; }
         public Area? ContentSelection { get; set; }
+        public PixelSelection? ContentMask { get; set; }
     }
 
     private void BeginFloatingGesture(Session session, Document doc, string id)
@@ -43,13 +44,13 @@ public partial class MainWindow
             var rendered = await Task.Run(() =>
             {
                 if (renderer.PrepareFloatingMove(state.Source, state.Id, backdrop => accelerator?.TryComposite(renderer, backdrop).Pixels) is not { } preview)
-                    return (Underlay: (BitmapSource?)null, Content: (BitmapSource?)null, Area: default(Area), Selection: (Area?)null);
+                    return (Underlay: (BitmapSource?)null, Content: (BitmapSource?)null, Area: default(Area), Selection: (Area?)null, Mask: (PixelSelection?)null);
                 using var conversion = renderer.Diagnostics?.Measure("Interactive move bitmap conversion");
                 return (Underlay: (BitmapSource?)EditorCanvas.Bitmap(preview.Background),
-                    Content: (BitmapSource?)EditorCanvas.Bitmap(preview.Content), Area: preview.Source, Selection: preview.ContentSelection);
+                    Content: (BitmapSource?)EditorCanvas.Bitmap(preview.Content), Area: preview.Source, Selection: preview.ContentSelection, Mask: preview.ContentMask);
             });
             if (!ReferenceEquals(session.FloatingGesture, state)) return;
-            (state.Underlay, state.Content, state.Area, state.ContentSelection) = rendered;
+            (state.Underlay, state.Content, state.Area, state.ContentSelection, state.ContentMask) = rendered;
             state.Failed = state.Content is null;
         }
         catch (Exception error) when (error is InvalidDataException or InvalidOperationException or OverflowException)
@@ -77,12 +78,12 @@ public partial class MainWindow
             overlay.Delta = new Vector((floated?.X ?? 0) + delta.X, (floated?.Y ?? 0) + delta.Y);
             if (overlay.Delta.LengthSquared == 0) session.View.FloatingMoveImage = null;
         }
-        var selection = floated?.Source ?? (state.Source.SelectionMask is null ? state.ContentSelection : null) ??
-            state.Source.Selection;
-        if (selection is { } area)
-            session.View.Selection = area with { X = area.X + (floated?.X ?? 0) + (int)delta.X,
-                Y = area.Y + (floated?.Y ?? 0) + (int)delta.Y };
-        session.View.SelectionMask = floated is null ? state.Source.SelectionMask : floated.Mask;
+        var selection = floated?.Source ?? (state.Content is null ? state.Source.Selection : state.ContentSelection);
+        var mask = floated is not null ? floated.Outline : state.Content is null ? state.Source.SelectionMask : state.ContentMask;
+        int x = (floated?.X ?? 0) + (int)delta.X, y = (floated?.Y ?? 0) + (int)delta.Y;
+        session.View.Selection = selection is { } area ? area with { X = area.X + x, Y = area.Y + y } : null;
+        // The canvas draws mask geometry relative to the moving selection origin.
+        session.View.SelectionMask = mask;
         session.View.InvalidateVisual();
         return !state.Failed;
     }

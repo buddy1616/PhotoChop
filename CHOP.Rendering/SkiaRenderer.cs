@@ -69,7 +69,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         {
             if (cached.Value is null || cached.Size != layer.Size)
                 (cached.Value, cached.Size) = (RasterizeRichText(layer, rich), layer.Size);
-            return cached.Value;
+            return cached.Value!;
         }
     }
 
@@ -317,6 +317,28 @@ public sealed partial class SkiaRenderer : IRasterBackend
             drawLeaf(canvas, frame, paint);
         }
 
+        bool DrawScalableText()
+        {
+            if (layer.Kind != LayerKind.Text || layer.Pixels is not null || layer.PixelShifts.Length != 0 ||
+                layer.Typography?.Warp is { Style: not TextWarpStyle.None } ||
+                layer.MaskEnabled && layer.Mask is not null || ActiveVectorMask(layer.VectorMask) ||
+                layer.FillOpacity != 1 || precision is not null || glow is not null || effects.Any(ProcessesPixels)) return false;
+            var matrix = canvas.TotalMatrix;
+            if (matrix.ScaleX * matrix.ScaleX + matrix.SkewY * matrix.SkewY <= 1.001f &&
+                matrix.ScaleY * matrix.ScaleY + matrix.SkewX * matrix.SkewX <= 1.001f) return false;
+            int restore = canvas.SaveCount;
+            canvas.Save();
+            try
+            {
+                if (opacity != 1 || blend != Blend.Normal) canvas.SaveLayer(paint);
+                canvas.Translate(layer.RasterX, layer.RasterY);
+                if (layer.Typography is { } typography) RasterizeRichText(layer, typography, canvas);
+                else RasterizePlainText(layer, canvas);
+            }
+            finally { canvas.RestoreToCount(restore); }
+            return true;
+        }
+
         var spatial = SpatialMatrix(layer);
         if (spatial != SKMatrix.Identity)
         {
@@ -330,6 +352,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 try
                 {
                     canvas.Concat(projected);
+                    if (DrawScalableText()) return;
                     if (drawEffects?.Invoke(canvas, layer, effects, projectedFill, paint, glow) == true) return;
                     if (PrepareLayer(layer, effects, precision, projectedFill, LayoutRotation(layer, canvas.TotalMatrix)) is { } frame) DrawStyled(frame);
                 }
@@ -389,6 +412,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         try
         {
             canvas.Concat(world);
+            if (DrawScalableText()) return;
             if (drawEffects?.Invoke(canvas, layer, effects, fillArea, paint, glow) == true) return;
             if (PrepareLayer(layer, effects, precision, fillArea, LayoutRotation(layer, canvas.TotalMatrix)) is { } evaluated) DrawStyled(evaluated);
         }
@@ -762,46 +786,50 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return new Frame(Unpremultiply(bitmap), bounds.X, bounds.Y);
     }
 
+    private static Pixels? RasterizePlainText(Layer layer, SKCanvas? destination = null)
+    {
+        using var paint = new SKPaint { Color = new SKColor(Format.Color(layer.Color)), IsAntialias = true };
+        using var typeface = CreateTypeface(layer.Font);
+        using var font = new SKFont(typeface, (float)layer.Size);
+        string[] lines = layer.Text.Replace("\r", "").Split('\n');
+        float lineHeight = Math.Max(font.Spacing, font.Size);
+        float widest = lines.Max(line => font.MeasureText(line));
+        float rise = (float)(layer.TextBend * widest * .22);
+        float guard = rise == 0 ? 0 : font.Size;
+        int width = Math.Clamp((int)Math.Ceiling(widest + 2 * guard) + 4, 1, 16384);
+        int height = Math.Clamp((int)Math.Ceiling(lineHeight * lines.Length + Math.Abs(rise) + guard) + 4,
+            1, Math.Min(16384, 32_000_000 / width));
+        using var text = destination is null ? Surface(width, height) : null;
+        using var ownedCanvas = text is null ? null : new SKCanvas(text);
+        var canvas = destination ?? ownedCanvas!;
+        if (ownedCanvas is not null) canvas.Clear(SKColors.Transparent);
+        for (int i = 0; i < lines.Length && i * lineHeight < height; i++)
+        {
+            float baseline = 1 - font.Metrics.Ascent + i * lineHeight;
+            if (rise == 0 || lines[i].Length == 0)
+            {
+                canvas.DrawText(lines[i], 1, baseline, SKTextAlign.Left, font, paint);
+                continue;
+            }
+            float span = font.MeasureText(lines[i]);
+            float lineRise = rise * span / widest;
+            float y = baseline + Math.Max(0, rise);
+            using var path = new SKPath();
+            path.MoveTo(1 + guard, y);
+            path.QuadTo(1 + guard + span / 2, y - 2 * lineRise, 1 + guard + span, y);
+            canvas.DrawTextOnPath(lines[i], path, new SKPoint(0, 0), SKTextAlign.Center, font, paint);
+        }
+        if (text is null) return null;
+        canvas.Flush();
+        return Unpremultiply(text);
+    }
+
     private static Pixels Rasterize(Layer layer)
     {
         if (layer.IsLayoutObject) return RasterizeLayoutObject(layer);
-        using var paint = new SKPaint { Color = new SKColor(Format.Color(layer.Color)), IsAntialias = true };
         if (layer.Kind == LayerKind.Text)
-        {
-            if (layer.Typography is { } rich) return RasterizeRichText(layer, rich);
-            using var typeface = CreateTypeface(layer.Font);
-            using var font = new SKFont(typeface, (float)layer.Size);
-            string[] lines = layer.Text.Replace("\r", "").Split('\n');
-            float lineHeight = Math.Max(font.Spacing, font.Size);
-            float widest = lines.Max(line => font.MeasureText(line));
-            float rise = (float)(layer.TextBend * widest * .22);
-            float guard = rise == 0 ? 0 : font.Size;
-            int width = Math.Clamp((int)Math.Ceiling(widest + 2 * guard) + 4, 1, 16384);
-            int height = Math.Clamp((int)Math.Ceiling(lineHeight * lines.Length + Math.Abs(rise) + guard) + 4,
-                1, Math.Min(16384, 32_000_000 / width));
-            using var text = Surface(width, height);
-            using var canvas = new SKCanvas(text);
-            canvas.Clear(SKColors.Transparent);
-            for (int i = 0; i < lines.Length && i * lineHeight < height; i++)
-            {
-                float baseline = 1 - font.Metrics.Ascent + i * lineHeight;
-                if (rise == 0 || lines[i].Length == 0)
-                {
-                    canvas.DrawText(lines[i], 1, baseline, SKTextAlign.Left, font, paint);
-                    continue;
-                }
-                float span = font.MeasureText(lines[i]);
-                float lineRise = rise * span / widest;
-                float y = baseline + Math.Max(0, rise);
-                using var path = new SKPath();
-                path.MoveTo(1 + guard, y);
-                path.QuadTo(1 + guard + span / 2, y - 2 * lineRise, 1 + guard + span, y);
-                canvas.DrawTextOnPath(lines[i], path, new SKPoint(0, 0), SKTextAlign.Center, font, paint);
-            }
-            canvas.Flush();
-            return Unpremultiply(text);
-        }
-
+            return layer.Typography is { } rich ? RasterizeRichText(layer, rich)! : RasterizePlainText(layer)!;
+        using var paint = new SKPaint { Color = new SKColor(Format.Color(layer.Color)), IsAntialias = true };
         using var shape = Surface(layer.Width, layer.Height);
         using var shapeCanvas = new SKCanvas(shape);
         shapeCanvas.Clear(SKColors.Transparent);

@@ -673,7 +673,17 @@ public partial class MainWindow
 
     private PointD[] ShapePoints(Rect bounds, Point end)
     {
-        if (shapeKind == ShapeToolKind.Line) return [new(gestureStart.X, gestureStart.Y), new(end.X, end.Y)];
+        if (shapeKind == ShapeToolKind.Line)
+        {
+            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+            {
+                var delta = end - gestureStart;
+                double step = Math.PI / 4;
+                double angle = Math.Round(Math.Atan2(delta.Y, delta.X) / step) * step;
+                end = gestureStart + new Vector(Math.Cos(angle), Math.Sin(angle)) * delta.Length;
+            }
+            return [new(gestureStart.X, gestureStart.Y), new(end.X, end.Y)];
+        }
         int sides = shapeKind == ShapeToolKind.Triangle ? 3 : polygonSides;
         if (sides == 3) return [new(bounds.X + bounds.Width / 2, bounds.Y), new(bounds.Right, bounds.Bottom), new(bounds.Left, bounds.Bottom)];
         return Enumerable.Range(0, sides).Select(i =>
@@ -1030,7 +1040,7 @@ public partial class MainWindow
                 button.Width = 27;
                 button.Height = 27;
                 button.Padding = new Thickness(2);
-                button.Content = icon.Length == 1
+                button.Content = name == "Text" ? LayerArt(TextLayerGeometry) : icon.Length == 1
                     ? new TextBlock { Text = icon, FontFamily = new FontFamily("Segoe UI Symbol"), FontSize = 16 }
                     : new Image { Width = 21, Height = 21, Source = ToolCursors.Icon(icon) };
                 System.Windows.Automation.AutomationProperties.SetName(button, label);
@@ -1050,7 +1060,13 @@ public partial class MainWindow
         {
             foreach (var alignment in Enum.GetValues<LayerAlignment>())
             {
-                var button = Button(alignment.ToString(), () => RunLayer(ActiveRasterMask() is null ? "layer.align" : "mask.align", alignment),
+                var button = Button(alignment.ToString(), () =>
+                {
+                    var ids = SelectedLayers();
+                    if (ActiveRasterMask() is not null) RunLayer("mask.align", alignment);
+                    else if (ids.Length > 1) Run("layers.align", new LayerAlignmentBatch(ids, alignment));
+                    else RunLayer("layer.align", alignment);
+                },
                     $"Align {alignment.ToString().ToLowerInvariant()} within the selection or canvas");
                 button.IsEnabled = active?.Engine.Current is { } doc && ActiveLayer() is { } layer &&
                     (ActiveRasterMask() is not null || LayerContentMove.Supports(layer)) && Editable(doc, layer.Id);

@@ -34,6 +34,26 @@ public sealed class InteractiveMoveTests
     }
 
     [Fact]
+    public void MovingSelectionOutlinesPartialAlphaAndLeavesTransparentHolesUnselected()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        var layer = new Layer("art", "Art", LayerKind.Raster)
+        {
+            Pixels = new(3, 1, [255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 128])
+        };
+        var doc = new Document("test", 12, 8) { Layers = [layer], Selection = new Area(0, 0, 5, 4) };
+        var moved = engine.Preview(doc, Command.Of("layer.moveSelection", new PointD(4, 2), layer.Id));
+        Assert.Equal(new Area(4, 2, 3, 1), moved.Selection);
+        Assert.Equal(255, moved.SelectionAmount(4, 2));
+        Assert.Equal(0, moved.SelectionAmount(5, 2));
+        Assert.Equal(128, moved.SelectionAmount(6, 2));
+        var committed = renderer.Composite(renderer.ResolveFloating(moved));
+        Assert.Equal(0, committed.Rgba[3]);
+        Assert.Equal(128, committed.Rgba[(2 * 12 + 6) * 4 + 3]);
+    }
+
+    [Fact]
     public void NewLayerCanBeInsertedAboveTheSelectedSibling()
     {
         var engine = new CommandEngine(new SkiaRenderer());
@@ -169,7 +189,8 @@ public sealed class InteractiveMoveTests
             new(23, 39), new(10, 26)], SelectionMode.Replace)));
         var cut = Assert.IsType<FloatingMovePreview>(renderer.PrepareFloatingMove(doc, layer.Id));
         var moved = engine.Preview(doc, Command.Of("layer.moveSelection", new PointD(14, 5), layer.Id));
-        Assert.Same(doc.SelectionMask!.Bits, moved.SelectionMask!.Bits);
+        Assert.Same(doc.SelectionMask!.Bits, moved.Floating!.Mask!.Bits);
+        Assert.NotNull(moved.SelectionMask);
         var again = engine.Preview(moved, Command.Of("layer.moveSelection", new PointD(-2, 7), layer.Id));
         Assert.Same(doc.Layers, again.Layers);
         Assert.Same(cut.Content, renderer.PrepareFloatingMove(again, layer.Id)!.Content);

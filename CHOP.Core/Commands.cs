@@ -446,6 +446,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layer.clouds" => "Render Clouds",
         "layer.move" => "Move layer",
         "layer.align" => "Align Layer",
+        "layers.align" => "Align Selected Layers",
         "layer.moveContent" => "Move Layer Content",
         "layers.moveContent" => "Move Layers",
         "layer.moveSelection" => "Move floating pixels",
@@ -1629,7 +1630,8 @@ public sealed class CommandEngine(IRasterBackend backend)
                 Range(create.TextBend, -1, 1);
                 RichText.Check(create.Typography);
                 if (create.Text is null || string.IsNullOrWhiteSpace(create.Font)) throw new InvalidDataException("Invalid text settings.");
-                var createdLayer = new Layer(create.Id, Name(create.Name), create.Kind)
+                var createdLayer = new Layer(create.Id, create.Kind == LayerKind.Text && create.Name == "Text"
+                    ? TextLayerTitle(create.Typography?.PlainText ?? create.Text) : Name(create.Name), create.Kind)
                 {
                     Transform = create.Transform ?? new(), Text = create.Typography?.PlainText ?? create.Text, Typography = create.Typography,
                     Font = create.Font, Size = create.Size, TextBend = create.TextBend, Color = create.Color, CornerRadius = create.CornerRadius,
@@ -1865,6 +1867,14 @@ public sealed class CommandEngine(IRasterBackend backend)
                     RequireEditableSubtree(layers, [layer]);
                     return backend.MoveLayerContent(doc, layer, contentDelta);
                 }));
+            case "layers.align":
+            {
+                var alignmentBatch = command.Read<LayerAlignmentBatch>();
+                var aligned = doc;
+                foreach (var target in LayerContentMove.Roots(doc, alignmentBatch.Ids))
+                    aligned = Apply(aligned, Command.Of("layer.align", alignmentBatch.Alignment, target.Id));
+                return aligned;
+            }
             case "layer.align":
             {
                 var alignment = command.Read<LayerAlignment>();
@@ -1999,7 +2009,9 @@ public sealed class CommandEngine(IRasterBackend backend)
                 RichText.Check(text.Typography);
                 if (text.Text is null || string.IsNullOrWhiteSpace(text.Font)) throw new InvalidDataException("Invalid text settings.");
                 return Edit(layer => layer.Kind == LayerKind.Text ? layer with
-                    { Text = text.Typography?.PlainText ?? text.Text, Typography = text.Typography, Font = text.Font, Size = text.Size, Color = text.Color, TextBend = text.Bend,
+                    { Name = layer.Name == "Text" || layer.Name == TextLayerTitle(layer.Text)
+                            ? TextLayerTitle(text.Typography?.PlainText ?? text.Text) : layer.Name,
+                        Text = text.Typography?.PlainText ?? text.Text, Typography = text.Typography, Font = text.Font, Size = text.Size, Color = text.Color, TextBend = text.Bend,
                         Pixels = text == new TextArgs(layer.Text, layer.Font, layer.Size, layer.Color, layer.TextBend) ? layer.Pixels : null }
                     : throw new InvalidDataException("Select a text layer."));
             case "layer.fill":
@@ -2322,13 +2334,14 @@ public sealed class CommandEngine(IRasterBackend backend)
                         var target = Wanted();
                         EnsureEditable(layers, target.Id);
                         if (target.Kind != LayerKind.Raster || target.Pixels is null) return doc;
-                        if (backend.SelectedContentBounds(doc, target, floatingArea) is not { } content) return doc;
+                        var (bounds, contentOutline) = backend.SelectedContentCoverage(doc, target, floatingArea);
+                        if (bounds is not { } content) return doc;
                         var mask = content == floatingArea ? doc.SelectionMask : doc.SelectionMask is { } sourceMask
                             ? PixelSelection.CreateCoverage(content, sourceMask.Amount).Mask : null;
-                        floating = new FloatingPixels(target.Id, content, mask, 0, 0);
+                        floating = new FloatingPixels(target.Id, content, mask, 0, 0, contentOutline);
                     }
                     else if (floating.LayerId != command.Target) throw new InvalidDataException("Commit the floating pixels before moving another layer.");
-                    var floatingSource = doc with { Selection = floating.Source, SelectionMask = floating.Mask };
+                    var floatingSource = doc with { Selection = floating.Source, SelectionMask = floating.Outline };
                     var shiftedPixels = TranslateSelection(floatingSource, checked(floating.X + dx), checked(floating.Y + dy)) with
                     { Floating = floating with { X = checked(floating.X + dx), Y = checked(floating.Y + dy) } };
                     return doc.Floating is null ? DetachMovedClipping(shiftedPixels, force: true) : shiftedPixels;
@@ -2701,6 +2714,14 @@ public sealed class CommandEngine(IRasterBackend backend)
             return double.IsFinite(previous.X) && double.IsFinite(previous.Y)
                 ? doc.SelectionAmount((int)Math.Floor(previous.X), (int)Math.Floor(previous.Y)) : (byte)0;
         });
+    }
+
+    private static string TextLayerTitle(string content)
+    {
+        string line = content.Split(new[] { '\r', '\n' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .FirstOrDefault() ?? "Text";
+        var elements = new System.Globalization.StringInfo(line);
+        return elements.LengthInTextElements > 36 ? elements.SubstringByTextElements(0, 35) + "…" : line;
     }
 
     private static Document Lasso(Document doc, LassoArgs args)

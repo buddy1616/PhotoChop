@@ -61,7 +61,8 @@ public partial class MainWindow
             var p = new Paragraph { Margin = new Thickness(item.Style.LeftIndent, item.Style.SpaceBefore,
                 item.Style.RightIndent, item.Style.SpaceAfter), TextIndent = item.Style.FirstLineIndent,
                 TextAlignment = Enum.Parse<TextAlignment>(item.Style.Alignment.ToString()),
-                LineHeight = item.Style.Leading == 0 ? double.NaN : item.Style.Leading };
+                LineHeight = item.Style.Leading == 0 ? double.NaN : item.Style.Leading,
+                LineStackingStrategy = item.Style.Leading == 0 ? LineStackingStrategy.MaxHeight : LineStackingStrategy.BlockLineHeight };
             foreach (var run in item.Runs) p.Inlines.Add(WriteRun(run.Text, run.Style));
             flow.Blocks.Add(p);
         }
@@ -281,7 +282,7 @@ public partial class MainWindow
     private static CharacterStyle ReadRun(Run run)
     {
         var baseline = run.Tag as CharacterStyle ?? new();
-        return baseline with { Font = run.FontFamily.Source, Size = Math.Clamp(run.FontSize, 1, 512),
+        return baseline with { Font = run.FontFamily.Source, Size = Math.Clamp(FiniteTextMetric(run.FontSize, baseline.Size), 1, 512),
             Color = run.Foreground is SolidColorBrush ink ? ink.Color.ToString() : baseline.Color,
             Weight = baseline.FauxBold && run.FontWeight.ToOpenTypeWeight() == Math.Max(700, baseline.Weight)
                 ? baseline.Weight : Math.Clamp(run.FontWeight.ToOpenTypeWeight(), 100, 950),
@@ -302,13 +303,16 @@ public partial class MainWindow
             else yield return inline;
     }
 
+    private static double FiniteTextMetric(double value, double fallback = 0) => double.IsFinite(value) ? value : fallback;
+
     private static RichText ReadRichText(TextEditSession edit)
     {
         var paragraphs = new List<TextParagraph>();
         foreach (var p in edit.Editor.Document.Blocks.OfType<Paragraph>())
         {
-            var settings = new ParagraphStyle(Enum.Parse<TextAlignmentMode>(p.TextAlignment.ToString()), double.IsNaN(p.LineHeight) ? 0 : p.LineHeight,
-                p.Margin.Left, p.Margin.Right, p.TextIndent, p.Margin.Top, p.Margin.Bottom);
+            var settings = new ParagraphStyle(Enum.Parse<TextAlignmentMode>(p.TextAlignment.ToString()), FiniteTextMetric(p.LineHeight),
+                FiniteTextMetric(p.Margin.Left), FiniteTextMetric(p.Margin.Right), FiniteTextMetric(p.TextIndent),
+                FiniteTextMetric(p.Margin.Top), FiniteTextMetric(p.Margin.Bottom));
             var runs = new List<TextRun>();
             void AddParagraph() { paragraphs.Add(new(runs.ToArray(), settings)); runs.Clear(); }
             foreach (var inline in TextInlines(p.Inlines))
