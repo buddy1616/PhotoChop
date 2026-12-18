@@ -133,6 +133,7 @@ public sealed record Layer(string Id, string Name, LayerKind Kind)
     public int RasterY { get; init; }
     public string? ChopSource { get; init; }
     public PathContour[] Contours { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public LayerDataObject[]? DataObjects { get; init; }
     public string Text { get; init; } = "Text";
     public string Font { get; init; } = "Liberation Sans";
     public RichText? Typography { get; init; }
@@ -264,7 +265,7 @@ public interface IRasterBackend
     RasterEdit? KneadPixels(Document document, Layer layer, KneadArgs args);
     RasterEdit? TransformPixels(Document document, Layer layer, Area selection, Projective transform, bool antialias = false);
     Layer MoveLayerContent(Document document, Layer layer, PointD worldDelta);
-    Layer PrepareRasterEditing(Document document, Layer layer);
+    Layer PrepareRasterEditing(Document document, Layer layer, bool compact = false);
     Document TrimCanvasPadding(Document document);
     PixelSelection? BucketRegion(Document document, Layer layer, BucketArgs options, bool clipToSelection = true, bool sealMatchingEdges = false, bool sampleMask = false);
     (Area? Bounds, PixelSelection? Mask) SelectedContentCoverage(Document document, Layer layer, Area selection);

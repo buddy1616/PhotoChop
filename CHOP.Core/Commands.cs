@@ -446,6 +446,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layer.clouds" => "Render Clouds",
         "layer.move" => "Move layer",
         "layer.align" => "Align Layer",
+        "layer.dataObjects" => "Edit Layer Data Objects",
         "layers.align" => "Align Selected Layers",
         "layer.moveContent" => "Move Layer Content",
         "layers.moveContent" => "Move Layers",
@@ -1793,6 +1794,10 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var duplicateParent = ParentOf(layers, source.Id);
                 CheckParent(duplicateParent);
                 return With(Insert(layers, duplicateParent, source.Id, PuppetRig.Remap(Copy(source, duplicateId), copyIds) with { Name = source.Name + " (copy)" }));
+            case "layer.dataObjects":
+                var dataObjects = command.Read<LayerDataObject[]>();
+                LayerDataObject.Check(dataObjects);
+                return Edit(layer => layer with { DataObjects = dataObjects.Length == 0 ? null : dataObjects });
             case "layer.rename":
                 var renamed = Name(command.Read<string>());
                 return Edit(layer => layer with { Name = renamed,
@@ -2163,7 +2168,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                     };
                     working = doc.ReplaceLayer(target.Id, target);
                 }
-                var editable = backend.PrepareRasterEditing(working, target);
+                var editable = backend.PrepareRasterEditing(working, target, compact: true);
                 working = working.ReplaceLayer(target.Id, editable);
                 if (doc.Selection is { } rasterSelection)
                     return TransformSelected(working, editable, rasterSelection, matrix, args.Antialias);

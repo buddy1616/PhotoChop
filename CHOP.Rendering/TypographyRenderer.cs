@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using Chop.Core;
 using SkiaSharp;
 
@@ -7,6 +8,22 @@ namespace Chop.Rendering;
 public sealed partial class SkiaRenderer
 {
     private sealed record PositionedGlyph(string Text, CharacterStyle Style, float Width, float Height, float Ascent, float Descent, float Scale, float Before);
+
+    private sealed record TextPicture(double Size, SKPicture Picture);
+    private readonly ConditionalWeakTable<RichText, TextPicture> scalableTextPictures = new();
+
+    private void DrawRichTextPicture(SKCanvas canvas, Layer layer, RichText typography)
+    {
+        var cached = scalableTextPictures.GetValue(typography, text =>
+        {
+            using var recorder = new SKPictureRecorder();
+            var recording = recorder.BeginRecording(SKRect.Create(RichText.MaxBoxSide, RichText.MaxBoxSide));
+            RasterizeRichText(layer, text, recording);
+            return new(layer.Size, recorder.EndRecording());
+        });
+        if (cached.Size == layer.Size) canvas.DrawPicture(cached.Picture);
+        else RasterizeRichText(layer, typography, canvas);
+    }
 
     private static Pixels? RasterizeRichText(Layer layer, RichText text, SKCanvas? destination = null)
     {

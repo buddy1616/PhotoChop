@@ -462,6 +462,7 @@ public partial class MainWindow
         var name = new TextBox { Text = pendingName ?? layer.Name, Margin = new Thickness(2, 2, 2, 6) };
         header.Children.Add(new Label { Content = "Name", Target = name });
         header.Children.Add(name);
+        header.Children.Add(LayerDataButton(dialog, layer.Id));
         if (layer.Kind == LayerKind.Group) header.Children.Add(GroupPassThrough(layer));
         bool sourceReplaced = false;
         if (layer.Kind is LayerKind.Audio or LayerKind.Video)

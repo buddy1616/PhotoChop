@@ -20,6 +20,20 @@ public sealed partial class SkiaRenderer
             };
         }
         var working = ReferenceEquals(layer, rasterLayer) ? doc : doc.ReplaceLayer(layer.Id, rasterLayer);
+        if (ReferenceEquals(layer, rasterLayer) && layer.Pixels is not null && layer.Mask is null &&
+            !ActiveVectorMask(layer.VectorMask) && (!layer.TransformsEnabled || !layer.Effects.Any(ProcessesPixels)) &&
+            WorldMatrix(doc.Layers, layer.Id, SKMatrix.Identity) is { Persp0: 0, Persp1: 0 } existing &&
+            !IsPixelGrid(existing) && existing.TryInvert(out var contentInverse))
+        {
+            // Move the raster grid without resampling it to the size of the document first.
+            var delta = contentInverse.MapVector((float)Math.Round(worldDelta.X, MidpointRounding.AwayFromZero),
+                (float)Math.Round(worldDelta.Y, MidpointRounding.AwayFromZero));
+            int x = checked((int)Math.Round(delta.X)), y = checked((int)Math.Round(delta.Y));
+            var grid = new Projective(1, 0, delta.X - x, 0, 1, delta.Y - y).Then(layer.RasterGrid ?? Projective.Identity);
+            return layer with { RasterX = checked(layer.RasterX + x), RasterY = checked(layer.RasterY + y),
+                RasterGrid = grid == Projective.Identity ? null : grid };
+        }
+
         var editable = PrepareRasterEditing(working, rasterLayer);
         if (ResolveRaster(editable) is not { } pixels) return layer;
         if (!ReferenceEquals(editable, rasterLayer)) working = working.ReplaceLayer(layer.Id, editable);

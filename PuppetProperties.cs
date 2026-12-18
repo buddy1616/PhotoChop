@@ -234,6 +234,7 @@ public partial class MainWindow
                     Run("puppet.pose", new PuppetPoseAction(action.ToLowerInvariant(), old, name.Text), group.Id));
         }
         fields.Children.Add(GroupPassThrough(selected));
+        fields.Children.Add(LayerDataButton(dialog, selected.Id));
         fields.Children.Add(Button("Close", dialog.Close));
         var effects = new StackPanel();
         fields.Children.Insert(0, new Expander { Header = "Layer Effects", Content = effects, Margin = new Thickness(0, 8, 0, 0) });
