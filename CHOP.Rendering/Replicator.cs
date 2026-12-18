@@ -31,30 +31,36 @@ public sealed partial class SkiaRenderer
 
         int stepX = options.HorizontalSpacing;
         int stepY = options.VerticalSpacing;
-        int width = frame.Pixels.Width + (right - left) * stepX;
-        int height = frame.Pixels.Height + (bottom - top) * stepY;
-        Format.Dimensions(width, height);
-        var precision = WorkingPrecision(frame.Pixels);
-        using var source = RasterBitmap(frame.Pixels, precision);
-        using var destination = Surface(width, height, precision);
-        using var canvas = new SKCanvas(destination);
-        canvas.Clear(SKColors.Transparent);
         var tile = new Area(frame.X, frame.Y, frame.Pixels.Width, frame.Pixels.Height);
+        var variants = new List<(Frame Frame, int X, int Y)>();
+        int minX = frame.X + left * stepX, minY = frame.Y + top * stepY;
+        int maxX = frame.X + frame.Pixels.Width + right * stepX;
+        int maxY = frame.Y + frame.Pixels.Height + bottom * stepY;
         for (int y = top; y <= bottom; y++)
         for (int x = left; x <= right; x++)
         {
-            int px = (x - left) * stepX, py = (y - top) * stepY;
-            if (render is null) canvas.DrawBitmap(source, px, py);
-            else
-            {
-                int index = (y - top) * (right - left + 1) + x - left;
-                var variant = render(new(index, y - top, x - left), tile);
-                using var bitmap = RasterBitmap(variant.Pixels, precision);
-                canvas.DrawBitmap(bitmap, px + variant.X - frame.X, py + variant.Y - frame.Y);
-            }
+            int index = (y - top) * (right - left + 1) + x - left;
+            var variant = render?.Invoke(new(index, y - top, x - left), tile) ?? frame;
+            int px = checked(variant.X + x * stepX), py = checked(variant.Y + y * stepY);
+            variants.Add((variant, px, py));
+            minX = Math.Min(minX, px);
+            minY = Math.Min(minY, py);
+            maxX = Math.Max(maxX, checked(px + variant.Pixels.Width));
+            maxY = Math.Max(maxY, checked(py + variant.Pixels.Height));
+        }
+        int width = checked(maxX - minX), height = checked(maxY - minY);
+        Format.Dimensions(width, height);
+        var precision = WorkingPrecision(frame.Pixels);
+        using var destination = Surface(width, height, precision);
+        using var canvas = new SKCanvas(destination);
+        canvas.Clear(SKColors.Transparent);
+        foreach (var (variant, px, py) in variants)
+        {
+            using var bitmap = RasterBitmap(variant.Pixels, precision);
+            canvas.DrawBitmap(bitmap, px - minX, py - minY);
         }
         canvas.Flush();
-        return new(Unpremultiply(destination, precision), frame.X + left * stepX, frame.Y + top * stepY);
+        return new(Unpremultiply(destination, precision), minX, minY);
     }
     private static (int Left, int Right, int Top, int Bottom) ReplicationGrid(Replication options)
     {
@@ -142,32 +148,34 @@ public sealed partial class SkiaRenderer
     {
         var sourceRect = SKRect.Create(frame.Pixels.Width, frame.Pixels.Height);
         var matrices = placements.ToArray();
-        var area = PlacementBounds(sourceRect, matrices);
+        var tile = new Area(frame.X, frame.Y, frame.Pixels.Width, frame.Pixels.Height);
+        var variants = new List<(Frame Frame, SKMatrix Matrix)> { (frame, SKMatrix.Identity) };
+        for (int index = 0; index < matrices.Length; index++)
+            variants.Add((render?.Invoke(new(index + 1), tile) ?? frame, matrices[index]));
+        var bounds = sourceRect;
+        foreach (var (variant, matrix) in variants)
+        {
+            var rect = SKRect.Create(variant.X - frame.X, variant.Y - frame.Y,
+                variant.Pixels.Width, variant.Pixels.Height);
+            bounds = SKRect.Union(bounds, matrix.MapRect(rect));
+        }
+        var area = EnclosingPixels(bounds);
         Format.Dimensions(area.Width, area.Height);
         var precision = WorkingPrecision(frame.Pixels);
-        using var source = RasterBitmap(frame.Pixels, precision);
         using var output = Surface(area.Width, area.Height, precision);
         using var canvas = new SKCanvas(output);
-        using var image = SKImage.FromBitmap(source);
         canvas.Clear(SKColors.Transparent);
         canvas.Translate(-area.X, -area.Y);
-        var tile = new Area(frame.X, frame.Y, frame.Pixels.Width, frame.Pixels.Height);
-        for (int index = 0; index < matrices.Length; index++)
+        // The original is drawn last, as in the regular Replicator.
+        foreach (var (variant, matrix) in variants.Skip(1).Append(variants[0]))
         {
+            using var bitmap = RasterBitmap(variant.Pixels, precision);
+            using var image = SKImage.FromBitmap(bitmap);
             canvas.Save();
-            canvas.Concat(matrices[index]);
-            var sampling = new SKSamplingOptions(SKFilterMode.Linear);
-            if (render is null) canvas.DrawImage(image, 0, 0, sampling);
-            else
-            {
-                var variant = render(new(index + 1), tile);
-                using var bitmap = RasterBitmap(variant.Pixels, precision);
-                using var variantImage = SKImage.FromBitmap(bitmap);
-                canvas.DrawImage(variantImage, variant.X - frame.X, variant.Y - frame.Y, sampling);
-            }
+            canvas.Concat(matrix);
+            canvas.DrawImage(image, variant.X - frame.X, variant.Y - frame.Y, new SKSamplingOptions(SKFilterMode.Linear));
             canvas.Restore();
         }
-        canvas.DrawBitmap(source, 0, 0);
         canvas.Flush();
         return new(Unpremultiply(output, precision), frame.X + area.X, frame.Y + area.Y);
     }

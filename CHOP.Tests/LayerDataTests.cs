@@ -6,6 +6,45 @@ namespace Chop.Tests;
 
 public sealed class LayerDataTests
 {
+    [Theory]
+    [InlineData(ReplicationType.Grid)]
+    [InlineData(ReplicationType.Random)]
+    public void WiderLaterNumbersAreNotClipped(ReplicationType type)
+    {
+        var renderer = new SkiaRenderer();
+        var style = new CharacterStyle(Font: "Liberation Sans", Size: 28, Color: "#FF000000");
+        var template = new Layer("label", "Label", LayerKind.Text)
+        {
+            Size = 28, Transform = new(10, 10),
+            Typography = RichText.FromPlain("<<Layer.DataObjects.Number.Value>>", style),
+            DataObjects = [new("Number", Start: 1, Step: 87)]
+        };
+        var options = new Replication(Type: type, Columns: 1, HorizontalSpacing: 100,
+            RandomCopies: 1, RandomSpread: 30, Seed: 17);
+        var effect = new Effect("repeat", EffectKind.Replicator) { Replication = options };
+        var doc = new Document("test", 240, 100);
+        var actual = renderer.Composite(doc with { Layers = [template with { Effects = [effect] }] });
+        var expectedSource = template with { Typography = RichText.FromPlain("88", style), DataObjects = null };
+        var random = new Random(17);
+        int dx = type == ReplicationType.Grid ? 100 : random.Next(-30, 31);
+        int dy = type == ReplicationType.Grid ? 0 : random.Next(-30, 31);
+        var expected = renderer.Composite(doc with { Layers = [expectedSource with
+        {
+            Transform = expectedSource.Transform with { X = 10 + dx, Y = 10 + dy }
+        }] });
+        int expectedPixels = 0, missing = 0;
+        for (int i = 3; i < actual.Rgba.Length; i += 4)
+        {
+            if (expected.Rgba[i] == 255)
+            {
+                expectedPixels++;
+                if (actual.Rgba[i] == 0) missing++;
+            }
+        }
+        Assert.True(expectedPixels > 0);
+        Assert.Equal(0, missing);
+    }
+
     [Fact]
     public void RichTextCodesCanSpanRunsAndUseTheStyleAtTheOpeningDelimiter()
     {
