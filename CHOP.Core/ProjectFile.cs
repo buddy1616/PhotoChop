@@ -334,6 +334,7 @@ public static class ProjectFile
                 if (layer.IsLayoutObject) LayoutGeometry.ValidateBuffer(layer);
             }
             RichText.Check(layer.Typography);
+            LayerDataObject.Check(layer.DataObjects);
             if (!double.IsFinite(layer.TextBend) || layer.TextBend is < -1 or > 1)
                 throw new InvalidDataException("Invalid text bend.");
             if (layer.Kind is LayerKind.Raster or LayerKind.Rectangle or LayerKind.Ellipse or LayerKind.Fill) Format.Dimensions(layer.Width, layer.Height);

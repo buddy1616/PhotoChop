@@ -105,6 +105,7 @@ public partial class MainWindow
             FinishTextEdit();
             if (id is not null && ActiveLayer()?.Id == id) Rename(returnToText: true);
         }, "Apply the text edit and open Layer Properties"));
+        if (layer is not null) formatting.Children.Add(LayerDataButton(window, layer.Id));
         DockPanel.SetDock(formatting, System.Windows.Controls.Dock.Top);
         layout.Children.Add(formatting);
         var typography = new TabControl { Width = 270, Margin = new Thickness(8, 0, 0, 0) };

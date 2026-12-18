@@ -34,6 +34,44 @@ public sealed class InteractiveMoveTests
     }
 
     [Fact]
+    public void PreparingSparseRasterForTransformUsesCompactPixels()
+    {
+        var renderer = new SkiaRenderer();
+        byte[] rgba = new byte[32 * 32 * 4];
+        rgba[(8 * 32 + 10) * 4 + 3] = 255;
+        var layer = new Layer("art", "Art", LayerKind.Raster)
+        {
+            Pixels = new(32, 32, rgba), Transform = new(ScaleX: 2, ScaleY: 2)
+        };
+        var doc = new Document("test", 128, 128) { Layers = [layer] };
+        var compact = renderer.PrepareRasterEditing(doc, layer, compact: true);
+        Assert.InRange(compact.Pixels!.Width, 2, 6);
+        Assert.InRange(compact.Pixels.Height, 2, 6);
+        var full = renderer.PrepareRasterEditing(doc, layer);
+        Assert.Equal(renderer.Composite(doc with { Layers = [full] }).Rgba,
+            renderer.Composite(doc with { Layers = [compact] }).Rgba);
+    }
+
+    [Fact]
+    public void MovingAnAffineRasterReusesTheSourceAndLeavesTheLayerTransformEditable()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        var pixels = new Pixels(1, 1, [255, 0, 0, 255]);
+        var layer = new Layer("art", "Art", LayerKind.Raster)
+        {
+            Pixels = pixels, Transform = new(2, 3, ScaleX: 4, ScaleY: 3)
+        };
+        var doc = new Document("test", 32, 32) { Layers = [layer] };
+        var moved = engine.Preview(doc, Command.Of("layer.moveContent", new PointD(5, 7), layer.Id));
+        Assert.Same(pixels, moved.Layers.Single().Pixels);
+        Assert.Equal(layer.Transform, moved.Layers.Single().Transform);
+        var frame = renderer.Composite(moved);
+        Assert.Equal(0, frame.Rgba[(4 * 32 + 4) * 4 + 3]);
+        Assert.Equal(255, frame.Rgba[(11 * 32 + 8) * 4 + 3]);
+    }
+
+    [Fact]
     public void MovingSelectionOutlinesPartialAlphaAndLeavesTransparentHolesUnselected()
     {
         var renderer = new SkiaRenderer();

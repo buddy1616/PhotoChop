@@ -5,7 +5,8 @@ namespace Chop.Rendering;
 
 public sealed partial class SkiaRenderer
 {
-    private static Frame Replicate(Frame frame, Replication options, bool fixedBounds)
+    private static Frame Replicate(Frame frame, Replication options, bool fixedBounds,
+        Func<LayerData.Instance, Area, Frame>? render = null)
     {
         if (options.Type == ReplicationType.ParticleEmitter) return EmitParticles(frame, options);
         var (left, right, top, bottom) = ReplicationGrid(options);
@@ -26,7 +27,7 @@ public sealed partial class SkiaRenderer
         }
         var sourceRect = SKRect.Create(frame.Pixels.Width, frame.Pixels.Height);
         if (ReplicationPlacements(sourceRect, options) is { } placements)
-            return ReplicateTransformed(frame, placements);
+            return ReplicateTransformed(frame, placements, render);
 
         int stepX = frame.Pixels.Width + options.HorizontalSpacing;
         int stepY = frame.Pixels.Height + options.VerticalSpacing;
@@ -38,9 +39,20 @@ public sealed partial class SkiaRenderer
         using var destination = Surface(width, height, precision);
         using var canvas = new SKCanvas(destination);
         canvas.Clear(SKColors.Transparent);
+        var tile = new Area(frame.X, frame.Y, frame.Pixels.Width, frame.Pixels.Height);
         for (int y = top; y <= bottom; y++)
         for (int x = left; x <= right; x++)
-            canvas.DrawBitmap(source, (x - left) * stepX, (y - top) * stepY);
+        {
+            int px = (x - left) * stepX, py = (y - top) * stepY;
+            if (render is null) canvas.DrawBitmap(source, px, py);
+            else
+            {
+                int index = (y - top) * (right - left + 1) + x - left;
+                var variant = render(new(index, y - top, x - left), tile);
+                using var bitmap = RasterBitmap(variant.Pixels, precision);
+                canvas.DrawBitmap(bitmap, px + variant.X - frame.X, py + variant.Y - frame.Y);
+            }
+        }
         canvas.Flush();
         return new(Unpremultiply(destination, precision), frame.X + left * stepX, frame.Y + top * stepY);
     }
@@ -125,7 +137,8 @@ public sealed partial class SkiaRenderer
         return Branch(1, sourceRect.MidX, sourceRect.MidY, 1);
     }
 
-    private static Frame ReplicateTransformed(Frame frame, IEnumerable<SKMatrix> placements)
+    private static Frame ReplicateTransformed(Frame frame, IEnumerable<SKMatrix> placements,
+        Func<LayerData.Instance, Area, Frame>? render)
     {
         var sourceRect = SKRect.Create(frame.Pixels.Width, frame.Pixels.Height);
         var matrices = placements.ToArray();
@@ -138,11 +151,20 @@ public sealed partial class SkiaRenderer
         using var image = SKImage.FromBitmap(source);
         canvas.Clear(SKColors.Transparent);
         canvas.Translate(-area.X, -area.Y);
-        foreach (var matrix in matrices)
+        var tile = new Area(frame.X, frame.Y, frame.Pixels.Width, frame.Pixels.Height);
+        for (int index = 0; index < matrices.Length; index++)
         {
             canvas.Save();
-            canvas.Concat(matrix);
-            canvas.DrawImage(image, 0, 0, new SKSamplingOptions(SKFilterMode.Linear));
+            canvas.Concat(matrices[index]);
+            var sampling = new SKSamplingOptions(SKFilterMode.Linear);
+            if (render is null) canvas.DrawImage(image, 0, 0, sampling);
+            else
+            {
+                var variant = render(new(index + 1), tile);
+                using var bitmap = RasterBitmap(variant.Pixels, precision);
+                using var variantImage = SKImage.FromBitmap(bitmap);
+                canvas.DrawImage(variantImage, variant.X - frame.X, variant.Y - frame.Y, sampling);
+            }
             canvas.Restore();
         }
         canvas.DrawBitmap(source, 0, 0);

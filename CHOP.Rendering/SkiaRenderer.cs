@@ -163,7 +163,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         return Unpremultiply(bitmap, precision);
     }
 
-    private void DrawTier(SKBitmap surface, SKCanvas canvas, ReadOnlySpan<Layer> layers, Area region, SKMatrix parent, ColorSettings? precision = null)
+    private void DrawTier(SKBitmap? surface, SKCanvas canvas, ReadOnlySpan<Layer> layers, Area region, SKMatrix parent, ColorSettings? precision = null)
     {
         int start = 0;
         while (start < layers.Length)
@@ -179,7 +179,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
         }
     }
 
-    private void DrawUnclippedTier(SKBitmap surface, SKCanvas canvas, ReadOnlySpan<Layer> layers, Area region, SKMatrix parent,
+    private void DrawUnclippedTier(SKBitmap? surface, SKCanvas canvas, ReadOnlySpan<Layer> layers, Area region, SKMatrix parent,
         ColorSettings? precision = null, bool withinClippingStack = false)
     {
         foreach (var layer in layers)
@@ -197,7 +197,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
             var mode = CommandEngine.EffectiveBlend(layer);
             if (mode == Blend.Normal && !layer.Effects.Any(ProcessesPixels)) continue;
             canvas.Flush();
-            var original = Unpremultiply(surface, precision);
+            var original = Unpremultiply(surface!, precision);
             var evaluated = Evaluate(original, layer.Effects, region.X, region.Y);
             bool toneOnly = mode == Blend.Normal &&
                 layer.Effects.Where(ProcessesPixels).All(effect => effect.Kind is EffectKind.Burn or EffectKind.Dodge);
@@ -281,6 +281,11 @@ public sealed partial class SkiaRenderer : IRasterBackend
         Func<SKCanvas, Layer, Effect[], Area?, SKPaint, Effect?, bool>? drawEffects = null)
     {
         if (!layer.Visible || layer.Opacity == 0 || layer.Kind == LayerKind.Effect) return;
+        if (LayerData.HasCodes(layer) && (!layer.TransformsEnabled || DataReplicator(layer, layer.Effects) is null))
+            layer = boundText.GetValue(layer, item => LayerData.Bind(item, null));
+        if (layer.Kind == LayerKind.Group && layer.DataObjects is { Length: > 0 } &&
+            (!layer.TransformsEnabled || DataReplicator(layer, layer.Effects) is null))
+            layer = boundText.GetValue(layer, item => BindDataTree(item, null, [], root: true));
         if (layer.PuppetPart?.Mesh is not null) layer = DeformPuppetArtwork(layer);
         using var timing = MeasureLayer(layer);
         bool bypass = !layer.TransformsEnabled;
@@ -332,7 +337,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
             {
                 if (opacity != 1 || blend != Blend.Normal) canvas.SaveLayer(paint);
                 canvas.Translate(layer.RasterX, layer.RasterY);
-                if (layer.Typography is { } typography) RasterizeRichText(layer, typography, canvas);
+                if (layer.Typography is { } typography) DrawRichTextPicture(canvas, layer, typography);
                 else RasterizePlainText(layer, canvas);
             }
             finally { canvas.RestoreToCount(restore); }
@@ -399,6 +404,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
         if (layer.Kind == LayerKind.Group)
         {
+            if (glow is null && TryDrawGroupSurface(canvas, layer, effects, region, world, paint, precision)) return;
             if (!layer.IsLayoutGroup && glow is null && !effects.Any(ProcessesPixels) && (layer.Mask is null || !layer.MaskEnabled) && !ActiveVectorMask(layer.VectorMask))
             {
                 using var group = Surface(region.Width, region.Height, precision);
@@ -425,6 +431,34 @@ public sealed partial class SkiaRenderer : IRasterBackend
         finally { canvas.Restore(); }
     }
 
+    private bool TryDrawGroupSurface(SKCanvas canvas, Layer layer, Effect[] effects, Area region,
+        SKMatrix world, SKPaint paint, ColorSettings? precision)
+    {
+        if (layer.IsLayoutGroup || layer.MaskEnabled && layer.Mask is not null || ActiveVectorMask(layer.VectorMask) ||
+            IsPassThroughGroup(layer) || HasAdjustmentChild(layer) || precision?.Mode == ChannelColorMode.Cmyk) return false;
+        var active = effects.Where(ProcessesPixels).ToArray();
+        SKColorFilter? filter = null;
+        if (active is not [])
+        {
+            if (active is not [{ Kind: EffectKind.ColorOverlay, Mode: Blend.Normal, Opacity: 1 } overlay] ||
+                Format.Color(overlay.Ink) >> 24 != 255) return false;
+            filter = SKColorFilter.CreateBlendMode(new SKColor(Format.Color(overlay.Ink)), SKBlendMode.SrcIn);
+        }
+
+        using (filter)
+        {
+            paint.ColorFilter = filter;
+            int restore = canvas.SaveCount;
+            canvas.SaveLayer(paint);
+            try { DrawTier(null, canvas, layer.Children, region, world, precision); }
+            finally { canvas.RestoreToCount(restore); }
+        }
+        return true;
+
+        static bool HasAdjustmentChild(Layer group) => group.Children.Any(child => child.Visible && child.Opacity > 0 &&
+            (child.Kind == LayerKind.Effect || IsPassThroughGroup(child) && HasAdjustmentChild(child)));
+    }
+
     private Frame RenderGroup(Layer layer, Effect[] effects, Area region, SKMatrix world, ColorSettings? precision)
     {
         var cached = groupRasters.GetOrCreateValue(layer);
@@ -441,6 +475,11 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
         Frame Render()
         {
+            if (DataReplicator(layer, effects) is { } replicator)
+                return EvaluateDataReplication(effects, replicator, (prefix, instance, tile) =>
+                    RenderGroup(BindDataTree(layer, instance, [], root: true) with { Effects = prefix }, prefix,
+                        tile is { } cell && prefix.All(effect => !ProcessesPixels(effect) || effect.Kind == EffectKind.ColorOverlay)
+                            ? cell : region, world, precision));
             using var group = Surface(region.Width, region.Height, precision);
             using var groupCanvas = new SKCanvas(group);
             groupCanvas.Clear(SKColors.Transparent);
@@ -534,6 +573,10 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     private Frame? PrepareLayer(Layer layer, Effect[] effects, ColorSettings? precision = null, Area? fillArea = null, double? layoutRotation = null)
     {
+        if (DataReplicator(layer, effects) is { } replicator && layer.Kind == LayerKind.Text)
+            return EvaluateDataReplication(effects, replicator, (prefix, instance, _) =>
+                PrepareLayer(LayerData.Bind(layer, instance), prefix, precision, fillArea, layoutRotation)!);
+        if (LayerData.HasCodes(layer)) layer = boundText.GetValue(layer, item => LayerData.Bind(item, null));
         var variant = precision is null ? AnimatedFillKey(layer, effects, fillArea) : null;
         if (variant is { } cachedKey && animatedFills.Find(cachedKey,
             fillArea?.X ?? layer.RasterX, fillArea?.Y ?? layer.RasterY) is { } cached)
@@ -1637,7 +1680,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
             Near(m.TransY, MathF.Round(m.TransY)) && Near(m.Persp0, 0) && Near(m.Persp1, 0) && Near(m.Persp2, 1);
     }
 
-    public Layer PrepareRasterEditing(Document doc, Layer layer)
+    public Layer PrepareRasterEditing(Document doc, Layer layer, bool compact = false)
     {
         var world = WorldMatrix(doc.Layers, layer.Id, SKMatrix.Identity) ?? SKMatrix.Identity;
         if (IsPixelGrid(world)) return layer;
@@ -1652,7 +1695,15 @@ public sealed partial class SkiaRenderer : IRasterBackend
             var bounds = world.MapRect(SKRect.Create(raster.X, raster.Y, raster.Pixels.Width, raster.Pixels.Height));
             try
             {
-                area = EnclosingPixels(new SKRect(Math.Min(0, bounds.Left), Math.Min(0, bounds.Top),
+                if (compact && layer.Mask is null && !ActiveVectorMask(layer.VectorMask) &&
+                    (!layer.TransformsEnabled || !layer.Effects.Any(ProcessesPixels)))
+                {
+                    var content = ContentBounds(raster.Pixels, raster.X, raster.Y, emptyIfTransparent: true);
+                    if (content.IsEmpty) return layer;
+                    content.Inflate(1, 1);
+                    area = EnclosingPixels(world.MapRect(content));
+                }
+                else area = EnclosingPixels(new SKRect(Math.Min(0, bounds.Left), Math.Min(0, bounds.Top),
                     Math.Max(doc.Width, bounds.Right), Math.Max(doc.Height, bounds.Bottom)));
             }
             catch (Exception error) when (error is InvalidDataException or OverflowException)

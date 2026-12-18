@@ -43,16 +43,17 @@ public partial class MainWindow
     {
         if (layer.Layout is not { } options) return;
         if (LayoutDialog(layer.IsLayoutObject ? "Layout Object Properties" : "Layout Group Properties",
-            options with { Opacity = layer.Opacity, Rotation = layer.IsLayoutObject ? layer.Transform.Rotation : null }, layer.IsLayoutObject, settings => Command.Of("layout.update", settings, layer.Id)) is { } style)
+            options with { Opacity = layer.Opacity, Rotation = layer.IsLayoutObject ? layer.Transform.Rotation : null }, layer.IsLayoutObject, settings => Command.Of("layout.update", settings, layer.Id), layer.Id) is { } style)
             Run("layout.update", style, layer.Id);
     }
 
-    private LayoutSettings? LayoutDialog(string title, LayoutSettings initial, bool isObject, Func<LayoutSettings, Command> edit)
+    private LayoutSettings? LayoutDialog(string title, LayoutSettings initial, bool isObject, Func<LayoutSettings, Command> edit, string? layerId = null)
     {
         var window = new Window { Owner = EditorOwner, Title = title, Width = 400,
             SizeToContent = SizeToContent.Height, ShowInTaskbar = false,
             ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         var fields = new StackPanel { Margin = new Thickness(14) };
+        if (layerId is not null) fields.Children.Add(LayerDataButton(window, layerId));
         window.MaxHeight = SystemParameters.WorkArea.Height * .92;
         window.Content = new ScrollViewer { Content = fields, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         void Add(string label, FrameworkElement field)

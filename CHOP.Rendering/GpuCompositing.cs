@@ -38,7 +38,7 @@ public sealed partial class SkiaRenderer
 
     // An isolated group can be prepared on the CPU without reading the GPU backdrop.
     private static bool CanDrawGroupDirectly(Layer layer) =>
-        !layer.IsLayoutGroup && layer.PuppetPart?.Mesh is null && layer.Placement == new Placement() && SpatialMatrix(layer) == SKMatrix.Identity &&
+        !layer.IsLayoutGroup && layer.DataObjects is not { Length: > 0 } && layer.PuppetPart?.Mesh is null && layer.Placement == new Placement() && SpatialMatrix(layer) == SKMatrix.Identity &&
         (layer.Mask is null || !layer.MaskEnabled) && !ActiveVectorMask(layer.VectorMask) &&
         (!layer.TransformsEnabled || !layer.Effects.Any(ProcessesPixels)) &&
         (layer.TransformsEnabled ? CommandEngine.EffectiveBlend(layer) : layer.Blend) == Blend.Normal;
@@ -284,7 +284,8 @@ public sealed partial class SkiaRenderer
                 if (!layer.Visible || layer.Opacity == 0) return;
                 if (layer.Kind != LayerKind.Group || !CanDrawGroupDirectly(layer))
                 {
-                    if (layer.Kind == LayerKind.Group && document.Color.Mode == ChannelColorMode.Rgb && document.IccProfile is null &&
+                    if (layer.Kind == LayerKind.Group && (!layer.TransformsEnabled || DataReplicator(layer, layer.Effects) is null) &&
+                        layer.DataObjects is not { Length: > 0 } && document.Color.Mode == ChannelColorMode.Rgb && document.IccProfile is null &&
                         (document.Color == PixelBuffer.Rgba8 || !layer.TransformsEnabled || !layer.Effects.Any(ProcessesPixels)) &&
                         TryDrawIsolatedGroup(destination, layer, region, parent, cacheOwner, obsolete, DrawTierOnGpu)) return;
                     var owner = RevisionOwner(cacheOwner, layer, obsolete);
@@ -309,7 +310,7 @@ public sealed partial class SkiaRenderer
 
             bool DrawGpuEffects(SKCanvas target, Layer layer, Effect[] effects, Area? fillArea, SKPaint paint, object? owner, Effect? backdropGlow)
             {
-                if (layer.Kind == LayerKind.Path ||
+                if (layer.Kind == LayerKind.Path || DataReplicator(layer, effects) is not null ||
                     layer.FillOpacity != 1 && !effectOptions.Allows(EffectKind.Opacity)) return false;
                 var ordered = OrderedEffects(effects).Where(ProcessesPixels).ToArray();
                 var maskOwner = MaskOwner(cacheOwner, layer, obsolete);
