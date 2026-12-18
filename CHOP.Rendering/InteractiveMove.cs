@@ -3,7 +3,7 @@ using SkiaSharp;
 
 namespace Chop.Rendering;
 
-public sealed record FloatingMovePreview(Pixels Background, Pixels Content, Area Source, Area? ContentSelection);
+public sealed record FloatingMovePreview(Pixels Background, Pixels Content, Area Source, Area? ContentSelection, PixelSelection? ContentMask);
 
 public sealed partial class SkiaRenderer
 {
@@ -31,6 +31,28 @@ public sealed partial class SkiaRenderer
             bottom = Math.Max(bottom, y);
         }
         return left <= right ? new(left, top, right - left + 1, bottom - top + 1) : null;
+    }
+
+    public (Area? Bounds, PixelSelection? Mask) SelectedContentCoverage(Document doc, Layer layer, Area selection)
+    {
+        if (ResolveRaster(layer) is not { } raster ||
+            WorldMatrix(doc.Layers, layer.Id, SKMatrix.Identity) is not { } world ||
+            !world.TryInvert(out var inverse)) return (null, null);
+
+        var overlap = SKRect.Create(selection.X, selection.Y, selection.Width, selection.Height);
+        var worldBounds = world.MapRect(SKRect.Create(raster.X, raster.Y, raster.Pixels.Width, raster.Pixels.Height));
+        if (!overlap.IntersectsWith(worldBounds)) return (null, null);
+        overlap.Intersect(worldBounds);
+        return PixelSelection.CreateCoverage(EnclosingPixels(overlap), (x, y) =>
+        {
+            byte selected = doc.SelectionAmount(x, y);
+            if (selected == 0) return 0;
+            var point = inverse.MapPoint(x + .5f, y + .5f);
+            int col = (int)MathF.Floor(point.X) - raster.X, row = (int)MathF.Floor(point.Y) - raster.Y;
+            if ((uint)col >= raster.Pixels.Width || (uint)row >= raster.Pixels.Height) return 0;
+            double alpha = PixelBuffer.Alpha(raster.Pixels, row * raster.Pixels.Width + col);
+            return alpha == 0 ? (byte)0 : (byte)Math.Max(1, Math.Round(selected * alpha));
+        });
     }
 
     public bool CanOverlayFloatingMove(Document doc, string id)
@@ -94,9 +116,12 @@ public sealed partial class SkiaRenderer
         {
             Pixels = cut.Remaining.Pixels, RasterX = cut.Remaining.X, RasterY = cut.Remaining.Y, PixelShifts = []
         });
-        var bounds = ContentBounds(cut.Content, cut.Source.X, cut.Source.Y, emptyIfTransparent: true);
-        Area? selection = bounds.IsEmpty ? null : new((int)bounds.Left, (int)bounds.Top, (int)bounds.Width, (int)bounds.Height);
-        return new(accelerate?.Invoke(underlay) ?? Composite(underlay), cut.Content, cut.Source, selection);
+        var (selection, mask) = PixelSelection.CreateCoverage(cut.Source, (x, y) =>
+        {
+            int index = (y - cut.Source.Y) * cut.Content.Width + x - cut.Source.X;
+            return (byte)Math.Clamp(Math.Round(PixelBuffer.Alpha(cut.Content, index) * 255), 0, 255);
+        });
+        return new(accelerate?.Invoke(underlay) ?? Composite(underlay), cut.Content, cut.Source, selection, mask);
     }
 
     private Layer? CommitCachedMove(Document original, Layer layer, FloatingPixels floating)

@@ -8,7 +8,7 @@ public sealed partial class SkiaRenderer
 {
     private sealed record PositionedGlyph(string Text, CharacterStyle Style, float Width, float Height, float Ascent, float Descent, float Scale, float Before);
 
-    private static Pixels RasterizeRichText(Layer layer, RichText text)
+    private static Pixels? RasterizeRichText(Layer layer, RichText text, SKCanvas? destination = null)
     {
         var faces = new Dictionary<(string Font, int Weight, bool Italic), SKTypeface>();
         SKTypeface Face(CharacterStyle style)
@@ -132,9 +132,11 @@ public sealed partial class SkiaRenderer
 
             int width = Math.Clamp((int)Math.Ceiling(bounded ? text.Width : Math.Max(text.Width, widest + 6)), 1, RichText.MaxBoxSide);
             int heightPx = Math.Clamp((int)Math.Ceiling(bounded ? text.Height : y + 4), 1, Math.Min(RichText.MaxBoxSide, 32_000_000 / width));
-            using var bitmap = Surface(width, heightPx);
-            using var canvas = new SKCanvas(bitmap);
-            canvas.Clear(SKColors.Transparent);
+            using var bitmap = destination is null ? Surface(width, heightPx) : null;
+            using var backingCanvas = bitmap is null ? null : new SKCanvas(bitmap);
+            var canvas = destination ?? backingCanvas!;
+            if (backingCanvas is not null) canvas.Clear(SKColors.Transparent);
+            else canvas.ClipRect(SKRect.Create(width, heightPx), SKClipOperation.Intersect, antialias: true);
             if (boundary is not null) canvas.ClipPath(boundary, SKClipOperation.Intersect, antialias: true);
             using var paint = new SKPaint { IsAntialias = true };
             foreach (var line in lines)
@@ -166,6 +168,7 @@ public sealed partial class SkiaRenderer
                     x += glyph.Width + (spaces > 0 && string.IsNullOrWhiteSpace(glyph.Text) ? gap / spaces : 0);
                 }
             }
+            if (bitmap is null) return null;
             canvas.Flush();
             return text.Warp is { Style: not TextWarpStyle.None } warp ? WarpTypography(bitmap, warp) : Unpremultiply(bitmap);
         }

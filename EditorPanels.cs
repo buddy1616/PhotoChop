@@ -12,6 +12,13 @@ namespace PhotoChop;
 
 public partial class MainWindow
 {
+    private const string TextLayerGeometry = "M 1,1 L 15,1 15,15 1,15 Z M 4,6 L 4,4 12,4 12,6 M 8,4 L 8,12 M 6,12 L 10,12";
+    private static System.Windows.Shapes.Path LayerArt(string geometry) => new()
+    {
+        Width = 16, Height = 16, Stretch = Stretch.Uniform, Data = Geometry.Parse(geometry),
+        Stroke = Brushes.LightGray, StrokeThickness = 1
+    };
+
     private sealed record LayerRow(Layer Layer, string? Parent, int Depth, bool Collapsed, bool EditingMask)
     {
         public double EyeOpacity => Layer.Visible ? 1 : .35;
@@ -37,7 +44,7 @@ public partial class MainWindow
             LayerKind.Path => "M 2,13 C 14,12 2,4 14,3 M 1,12 L 3,12 3,14 1,14 Z M 13,2 L 15,2 15,4 13,4 Z",
             LayerKind.Chop => "M 3,1 L 10,1 14,5 14,14 3,14 Z M 10,1 L 10,5 14,5 M 5,9 L 12,9",
             LayerKind.Fill => "M 2,2 L 14,2 14,14 2,14 Z",
-            LayerKind.Text => "M 1,1 L 15,1 15,15 1,15 Z M 4,6 L 4,4 12,4 12,6 M 8,4 L 8,12 M 6,12 L 10,12",
+            LayerKind.Text => TextLayerGeometry,
             _ => null
         };
         public Visibility TypeVisibility => Layer.IsLayoutGroup || TypeIcon is null ? Visibility.Collapsed : Visibility.Visible;

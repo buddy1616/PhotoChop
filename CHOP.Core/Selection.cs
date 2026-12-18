@@ -42,7 +42,7 @@ public sealed record PixelSelection(Area Bounds, byte[] Bits, bool Soft = false)
     public static (Area? Bounds, PixelSelection? Mask) Create(int width, int height, Func<int, int, bool> test) =>
         CreateCoverage(new Area(0, 0, width, height), (x, y) => test(x, y) ? byte.MaxValue : (byte)0);
 
-    internal static (Area? Bounds, PixelSelection? Mask) CreateCoverage(Area area, Func<int, int, byte> sample)
+    public static (Area? Bounds, PixelSelection? Mask) CreateCoverage(Area area, Func<int, int, byte> sample)
     {
         var bits = new byte[checked(area.Width * area.Height)];
         int left = area.Width, right = -1, top = area.Height, bottom = -1, solid = 0;

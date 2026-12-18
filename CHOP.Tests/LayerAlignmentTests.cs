@@ -7,6 +7,23 @@ namespace Chop.Tests;
 public sealed class LayerAlignmentTests
 {
     [Fact]
+    public void BatchAlignmentCentersEverySelectedLayer()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        engine.Execute(Command.Of("document.create", new NewArgs("test", 64, 48)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("a", "A", LayerKind.Rectangle, Width: 8, Height: 6)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("b", "B", LayerKind.Rectangle,
+            Transform: new(38, 10), Width: 14, Height: 8)));
+        engine.Execute(Command.Of("layers.align", new LayerAlignmentBatch(["a", "b"], LayerAlignment.Center)));
+        foreach (var id in new[] { "a", "b" })
+        {
+            var bounds = renderer.RenderedLayerBounds(engine.Current!, id)!.Value;
+            Assert.Equal(64, 2 * bounds.X + bounds.Width);
+        }
+    }
+
+    [Fact]
     public void AlignmentUsesRenderedBoundsEvenWhenAnEffectExtendsPastTheCanvas()
     {
         var renderer = new SkiaRenderer();

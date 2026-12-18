@@ -159,7 +159,6 @@ public partial class MainWindow
             Number("Width (%)", style.HorizontalScale * 100, 10, 500, (s, v) => s with { HorizontalScale = v / 100 });
             Number("Height (%)", style.VerticalScale * 100, 10, 500, (s, v) => s with { VerticalScale = v / 100 });
             Number("Baseline shift (px)", style.BaselineShift, -512, 512, (s, v) => s with { BaselineShift = v });
-            TypographyRow(body, "Leading (0 is auto)", TypographyNumber(0, 0, 4096, v => SetParagraph(p => p.LineHeight = v > 0 ? v : double.NaN)));
             void Toggle(string label, bool initial, Action<bool> update)
             {
                 var field = new CheckBox { Content = label, IsChecked = initial, Margin = new Thickness(3) };
@@ -203,6 +202,11 @@ public partial class MainWindow
             TypographyRow(body, "Alignment", AlignmentSelector());
             void Number(string name, double value, double min, Action<Paragraph, double> update) =>
                 TypographyRow(body, name, TypographyNumber(value, min, 4096, v => SetParagraph(paragraph => update(paragraph, v))));
+            Number("Line height (0 = auto)", p is { LineHeight: > 0 } ? p.LineHeight : 0, 0, (q, v) =>
+            {
+                q.LineHeight = v > 0 ? v : double.NaN;
+                q.LineStackingStrategy = v > 0 ? LineStackingStrategy.BlockLineHeight : LineStackingStrategy.MaxHeight;
+            });
             Number("Left indent", p?.Margin.Left ?? 0, 0, (q, v) => q.Margin = new Thickness(v, q.Margin.Top, q.Margin.Right, q.Margin.Bottom));
             Number("Right indent", p?.Margin.Right ?? 0, 0, (q, v) => q.Margin = new Thickness(q.Margin.Left, q.Margin.Top, v, q.Margin.Bottom));
             Number("First line indent", p?.TextIndent ?? 0, -4096, (q, v) => q.TextIndent = v);
