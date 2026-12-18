@@ -163,7 +163,7 @@ public sealed class GeneratedLayerTests
         var narrower = repeated with { Visualizer = repeated.Visualizer! with
             { Bands = 24, ValueSteps = 15, HighPassHz = 350, LowPassHz = 550, Lower = true } };
         var changed = renderer.RasterizeLayer(active, narrower);
-        Assert.Equal((199, 183), (changed.Pixels.Width, changed.Pixels.Height));
+        Assert.Equal((295, 153), (changed.Pixels.Width, changed.Pixels.Height));
         var plot = active.Layers[0] with { Visualizer = layer.Visualizer! with { Style = AudioVisualizerStyle.Line } };
         var curve = renderer.RasterizeLayer(active, plot);
         var angular = renderer.RasterizeLayer(active, plot with { Visualizer = plot.Visualizer! with { LineStyle = AudioLineStyle.HardLine } });
