@@ -322,7 +322,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
             if (layer.Kind != LayerKind.Text || layer.Pixels is not null || layer.PixelShifts.Length != 0 ||
                 layer.Typography?.Warp is { Style: not TextWarpStyle.None } ||
                 layer.MaskEnabled && layer.Mask is not null || ActiveVectorMask(layer.VectorMask) ||
-                layer.FillOpacity != 1 || precision is not null || glow is not null || effects.Any(ProcessesPixels)) return false;
+                layer.FillOpacity != 1 || glow is not null || effects.Any(ProcessesPixels)) return false;
             var matrix = canvas.TotalMatrix;
             if (matrix.ScaleX * matrix.ScaleX + matrix.SkewY * matrix.SkewY <= 1.001f &&
                 matrix.ScaleY * matrix.ScaleY + matrix.SkewX * matrix.SkewX <= 1.001f) return false;
@@ -359,8 +359,14 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 finally { canvas.Restore(); }
                 return;
             }
+            var unprojected = layer with { Transform = layer.Transform with { Warp = null }, ImagePlacement = null };
+            if (CanProjectTextGroup(layer, projection))
+            {
+                Draw(canvas, unprojected, region, SKMatrix.Concat(projection, parent), precision: precision);
+                return;
+            }
             if (!projection.TryInvert(out var inverse)) return;
-            var neutral = layer with { Transform = layer.Transform with { Warp = null }, ImagePlacement = null, Opacity = 1, FillOpacity = 1, Blend = Blend.Normal,
+            var neutral = unprojected with { Opacity = 1, FillOpacity = 1, Blend = Blend.Normal,
                 Effects = layer.Effects.Where(effect => effect.Kind != EffectKind.BlendMode).ToArray() };
             var sourceBounds = SKRect.Create(region.X, region.Y, region.Width, region.Height);
             var visible = inverse.MapRect(SKRect.Create(region.X, region.Y, region.Width, region.Height));
@@ -472,11 +478,30 @@ public sealed partial class SkiaRenderer : IRasterBackend
         }
     }
 
-    // Resize a group after its children and effects have been composited.
-    private bool TryDrawPlacedGroup(SKCanvas canvas, Layer layer, Area region, SKMatrix parent, SKPaint paint, ColorSettings? precision)
+    // Render affine groups with text at output resolution when their group effects are pixel-local.
+    private static bool CanProjectTextGroup(Layer layer, SKMatrix projection) =>
+        projection.Persp0 == 0 && projection.Persp1 == 0 && SupportsProjectedGroup(layer) &&
+        layer.Children.Any(HasEditableText);
+
+    private static bool SupportsProjectedGroup(Layer layer) =>
+        !layer.IsLayoutGroup && !(layer.MaskEnabled && layer.Mask is not null) && !ActiveVectorMask(layer.VectorMask) &&
+        (!layer.TransformsEnabled || !layer.Effects.Any(effect => ProcessesPixels(effect) && effect.Kind != EffectKind.ColorOverlay)) &&
+        layer.Children.All(child => !child.Visible || child.Opacity == 0 ||
+            child.Kind != LayerKind.Effect && (child.Kind != LayerKind.Group || SupportsProjectedGroup(child)));
+
+    private static bool HasEditableText(Layer layer) => layer.Visible && layer.Opacity > 0 &&
+        (layer.Kind == LayerKind.Text && layer.Pixels is null || layer.Children.Any(HasEditableText));
+
+    private bool TryDrawPlacedGroup(SKCanvas canvas, Layer layer, Area region, SKMatrix parent, SKPaint paint,
+        ColorSettings? precision)
     {
         if (layer.Placement == new Placement() || !parent.TryInvert(out var parentInverse)) return false;
         var projection = SKMatrix.Concat(parent, SKMatrix.Concat(PlacementMatrix(layer.Placement), parentInverse));
+        if (CanProjectTextGroup(layer, projection))
+        {
+            Draw(canvas, layer with { Placement = new() }, region, SKMatrix.Concat(projection, parent), precision: precision);
+            return true;
+        }
         if (!projection.TryInvert(out var inverse)) return false;
         Area local;
         try { local = EnclosingPixels(inverse.MapRect(SKRect.Create(region.X, region.Y, region.Width, region.Height))); }

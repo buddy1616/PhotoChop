@@ -6,6 +6,33 @@ namespace Chop.Tests;
 
 public sealed class TextLayerIssueTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScaledGroupWithColorOverlayExportsTextAtOutputResolution(bool imagePlacement)
+    {
+        var renderer = new SkiaRenderer();
+        var style = new CharacterStyle(Font: "Arial", Size: 14, Color: "#FFFFFFFF");
+        var text = new Layer("text", "Text", LayerKind.Text)
+        {
+            Text = "S", Font = style.Font, Size = style.Size, Color = style.Color,
+            Typography = new([new([new("S", style)], new())])
+        };
+        var group = new Layer("group", "Group", LayerKind.Group)
+        {
+            Children = [text], Effects = [new("tint", EffectKind.ColorOverlay, Ink: "#FF431201")],
+            Placement = imagePlacement ? new() : new(ScaleX: 4, ScaleY: 4),
+            ImagePlacement = imagePlacement ? new(4, 0, 0, 0, 4, 0, 0, 0, 1) : null
+        };
+        var doc = new Document("test", 100, 100) { Color = new(Depth: ChannelDepth.Bit16) };
+        var direct = renderer.Composite(doc with { Layers = [text with { Placement = new(ScaleX: 4, ScaleY: 4) }] });
+        var encoded = renderer.ExportImage(doc with { Layers = [group] }, ImageExportFormat.Png);
+        var actual = renderer.DecodePng(encoded);
+        Assert.Equal(direct.Rgba.Where((_, i) => i % 4 == 3), actual.Rgba.Where((_, i) => i % 4 == 3));
+        int solid = Enumerable.Range(0, actual.Width * actual.Height).First(i => actual.Rgba[i * 4 + 3] == 255) * 4 + 3;
+        Assert.Equal(new byte[] { 0x43, 0x12, 0x01 }, actual.Rgba.AsSpan(solid - 3, 3).ToArray());
+    }
+
     [Fact]
     public void EditingUpdatesTheAutomaticTitleAndPreservesCustomTitles()
     {
