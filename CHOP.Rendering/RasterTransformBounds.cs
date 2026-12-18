@@ -7,24 +7,15 @@ public sealed partial class SkiaRenderer
 {
     public Area? RasterTransformBounds(Document document, Layer layer)
     {
-        var canvas = SKRect.Create(document.Width, document.Height);
-        if (ResolveRaster(layer) is not { } raster) return new(0, 0, document.Width, document.Height);
-        if (WorldMatrix(document.Layers, layer.Id, SKMatrix.Identity) is not { } world) return null;
-        var backing = world.MapRect(SKRect.Create(raster.X, raster.Y, raster.Pixels.Width, raster.Pixels.Height));
-        if (backing.IsEmpty) return null;
-        if (canvas.Contains(backing)) return EnclosingPixels(backing);
+        if (ResolveRaster(layer) is not { } raster ||
+            WorldMatrix(document.Layers, layer.Id, SKMatrix.Identity) is not { } world) return null;
+        if (document.Selection is { } selection)
+            return SelectedContentBounds(document, layer, selection);
 
-        // Trim unused backing space from the handles while keeping any off-canvas artwork in the transform.
         var content = ContentBounds(raster.Pixels, raster.X, raster.Y, emptyIfTransparent: true);
-        var visible = backing;
-        visible.Intersect(canvas);
-        if (!content.IsEmpty)
-        {
-            var artwork = world.MapRect(content);
-            visible = visible.IsEmpty ? artwork : SKRect.Union(visible, artwork);
-        }
-        return visible.IsEmpty ? null : EnclosingPixels(visible);
+        return content.IsEmpty ? null : EnclosingPixels(world.MapRect(content));
     }
+
     public Document TrimCanvasPadding(Document document)
     {
         Layer[] TrimTier(Layer[] tier)

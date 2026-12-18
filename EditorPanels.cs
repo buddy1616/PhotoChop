@@ -81,6 +81,33 @@ public partial class MainWindow
         }
     }
 
+    private sealed class HistoryRow(string label)
+    {
+        public string Label => label;
+        public override string ToString() => Label;
+    }
+
+    private void RestoreHistoryScroll()
+    {
+        var session = active;
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (!ReferenceEquals(session, active) || !history.IsVisible) return;
+            if (session?.HistoryScrollOffset is { } offset && HistoryScrollViewer(history) is { } scroll)
+                scroll.ScrollToVerticalOffset(offset);
+            else if (history.SelectedItem is { } step)
+                history.ScrollIntoView(step);
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private static ScrollViewer? HistoryScrollViewer(DependencyObject node)
+    {
+        if (node is ScrollViewer scroll) return scroll;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+            if (HistoryScrollViewer(VisualTreeHelper.GetChild(node, i)) is { } child) return child;
+        return null;
+    }
+
     private Point layerDragStart;
     private LayerRow[]? layerDrag;
 
@@ -209,6 +236,13 @@ public partial class MainWindow
                 Run("history.go", session.Engine.HistoryBase + history.SelectedIndex);
         };
 
+        history.IsVisibleChanged += (_, _) => { if (history.IsVisible) RestoreHistoryScroll(); };
+        history.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
+        {
+            if (!syncing && history.IsVisible && e.VerticalChange != 0 && e.ExtentHeightChange == 0 &&
+                e.ViewportHeightChange == 0 && active is { } session)
+                session.HistoryScrollOffset = e.VerticalOffset;
+        }));
         BuildHistoryMenu();
 
         var logActions = new WrapPanel { Margin = new Thickness(5) };
@@ -319,6 +353,23 @@ public partial class MainWindow
             doc.AllLayers().FirstOrDefault(group => group.Children.Any(child => child.Id == layer.Id))?.Id;
     }
 
+    private ReorderArgs NewLayerPosition()
+    {
+        if (active?.Engine.Current is not { } doc || ActiveLayer() is not { } anchor) return new(null, null);
+        var all = doc.AllLayers().ToArray();
+        Layer? Parent(Layer child) => all.FirstOrDefault(group => group.Children.Any(item => item.Id == child.Id));
+        var parent = Parent(anchor);
+        // Regular layers cannot be inserted inside a layout or into the structure of a puppet.
+        while (parent is not null && (parent.IsLayoutGroup || parent.Puppet is not null || parent.PuppetPart is not null))
+        {
+            anchor = parent;
+            parent = Parent(anchor);
+        }
+        var siblings = parent?.Children ?? doc.Layers;
+        string? before = siblings.SkipWhile(item => item.Id != anchor.Id).Skip(1).FirstOrDefault()?.Id;
+        return new(parent?.Id, before);
+    }
+
     private LayerRow? RowAt(object original) => original is DependencyObject element &&
         ItemsControl.ContainerFromElement(layers, element) is ListBoxItem item ? item.Content as LayerRow : null;
 
@@ -361,7 +412,8 @@ public partial class MainWindow
             if (ColorPickerDialog.Show(this, "Fill layer color", foreground) is not { } fill) return;
             color = fill;
         }
-        string? parent = DestinationGroup();
+        var placement = NewLayerPosition();
+        string? parent = placement.Parent;
         if (active?.Engine.Current is not { } doc) return;
         if (kind == LayerKind.ParticleEmitter && point is null)
             origin = new((doc.Width - ParticleAsset.Raindrop.Width) / 2d, (doc.Height - ParticleAsset.Raindrop.Height) / 2d);
@@ -379,7 +431,7 @@ public partial class MainWindow
         var args = new LayerArgs(id, name, kind, Parent: parent, Transform: new(origin.X, origin.Y),
             Width: width, Height: height, Text: text, Font: font, Size: size, Color: color, Typography: typography,
             CanvasAlignedText: typography is not null, CornerRadius: cornerRadius,
-            EmitterSeed: kind == LayerKind.ParticleEmitter ? Random.Shared.Next() : 0);
+            EmitterSeed: kind == LayerKind.ParticleEmitter ? Random.Shared.Next() : 0, Before: placement.Before);
         if (kind == LayerKind.Text) { BeginTextEdit(args, null); return; }
         Run("layer.create", args, selectId: id);
     }

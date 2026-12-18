@@ -1,7 +1,7 @@
 namespace Chop.Core;
 
 public enum AudioFormat { Wave, Mp3 }
-public sealed record AudioImport(string Id, string Name, string? Path = null, byte[]? Data = null);
+public sealed record AudioImport(string Id, string Name, string? Path = null, byte[]? Data = null, ReorderArgs? Order = null);
 
 public static class AudioLayer
 {

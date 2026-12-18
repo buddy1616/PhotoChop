@@ -18,6 +18,6 @@ public sealed record VideoSource(int Width, int Height, double Duration, double 
     }
 }
 
-public sealed record VideoImport(string Id, string AudioId, string Name, VideoSource Source, byte[] Video, byte[] Audio);
+public sealed record VideoImport(string Id, string AudioId, string Name, VideoSource Source, byte[] Video, byte[] Audio, ReorderArgs? Order = null);
 
 public sealed record VideoReplacement(VideoSource Source, byte[] Data);

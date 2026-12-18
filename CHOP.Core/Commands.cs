@@ -16,11 +16,11 @@ public sealed record Command(string Name, string? Target, JsonElement Args)
     public T Read<T>() => Args.Deserialize<T>(Format.Json) ?? throw new InvalidDataException($"Missing arguments for {Name}.");
 }
 
-public sealed record VectorShapeArgs(string Id, string Name, PointD[] Points, string Color, bool Closed, string? Parent = null);
+public sealed record VectorShapeArgs(string Id, string Name, PointD[] Points, string Color, bool Closed, string? Parent = null, string? Before = null);
 public sealed record NewArgs(string Id, int Width, int Height, string? Background = null, double PixelsPerInch = 72, bool StarterLayers = false, ColorSettings? Color = null, bool StarterWhiteFill = false, string? StarterFillColor = null);
 public sealed record LayerArgs(string Id, string Name, LayerKind Kind, string? Parent = null,
     Transform? Transform = null, string Text = "Text", string Font = "Liberation Sans", double Size = 48,
-    string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null, bool CanvasAlignedText = false, double CornerRadius = 0, int EmitterSeed = 0);
+    string Color = "#FFFFFFFF", int Width = 100, int Height = 100, double TextBend = 0, RichText? Typography = null, bool CanvasAlignedText = false, double CornerRadius = 0, int EmitterSeed = 0, string? Before = null);
 public sealed record ImportArgs(string Id, string Name, byte[]? Png = null, string? Parent = null, string? Path = null);
 public sealed record PathArgs(string Path);
 /// <summary>Optional accelerated RGBA video frame. Premultiplied RGB is already composited against black.</summary>
@@ -149,7 +149,7 @@ public sealed class CommandEngine(IRasterBackend backend)
 
     public Task ExecuteTransformAsync(Command command)
     {
-        if (command.Name is not ("layer.warp" or "layer.warpPixels" or "mask.warp"))
+        if (command.Name is not ("layer.warp" or "layers.warp" or "layer.warpPixels" or "mask.warp"))
             throw new ArgumentException("Expected a layer transform.", nameof(command));
         return ExecuteEditAsync(command);
     }
@@ -441,6 +441,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layer.knead" => "Knead Pixels",
         "mask.knead" => "Knead Mask",
         "layer.contentAwareFill" or "mask.contentAwareFill" => "Content-Aware Fill",
+        "layers.warp" => "Transform Selected Layers",
         "layer.warpPixels" => "Transform layer pixels",
         "layer.clouds" => "Render Clouds",
         "layer.move" => "Move layer",
@@ -1061,7 +1062,8 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var input = command.Read<AudioImport>();
                 NewId(input.Id);
                 if (input.Data is not { } bytes || input.Path is not null) throw new InvalidDataException("Audio data is required.");
-                return With(Insert(layers, null, null, new Layer(input.Id, Name(input.Name), LayerKind.Audio)
+                CheckParent(input.Order?.Parent);
+                return With(Insert(layers, input.Order?.Parent, input.Order?.Before, new Layer(input.Id, Name(input.Name), LayerKind.Audio)
                 { AudioFormat = AudioLayer.Identify(bytes), AudioData = bytes, Width = Math.Min(doc.Width, 2048),
                     Height = Math.Clamp(doc.Height / 2, 1, 1024), Transform = new(0, doc.Height / 4) }));
             }
@@ -1085,7 +1087,9 @@ public sealed class CommandEngine(IRasterBackend backend)
                     AudioFormat = format, AudioData = input.Audio, Width = Math.Min(doc.Width, 2048),
                     Height = Math.Clamp(doc.Height / 2, 1, 1024)
                 };
-                return With([.. layers, soundtrack, video]);
+                CheckParent(input.Order?.Parent);
+                var placedAudio = Insert(layers, input.Order?.Parent, input.Order?.Before, soundtrack);
+                return With(Insert(placedAudio, input.Order?.Parent, input.Order?.Before, video));
             }
             case "audio.replaceSource":
             {
@@ -1341,7 +1345,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var linked = command.Read<CreateChopArgs>();
                 NewId(linked.Id);
                 CheckParent(linked.Parent);
-                return With(Insert(layers, linked.Parent, null,
+                return With(Insert(layers, linked.Parent, linked.Before,
                     WithChopSnapshot(new Layer(linked.Id, Name(linked.Name), LayerKind.Chop), linked.Snapshot)));
             case "layer.rebakeChop":
                 var snapshot = command.Read<ChopSnapshotArgs>();
@@ -1351,6 +1355,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 NewId(path.Id);
                 CheckContours(path.Contours);
                 var (pathParent, pathBefore) = PathDestination(path.Above, path.Parent);
+                if (path.Above is null) pathBefore = path.Before;
                 var vector = PathLayerForCanvas(new Layer(path.Id, Name(path.Name), LayerKind.Path)
                     { Contours = path.Contours }, pathParent, pathBefore);
                 return With(Insert(layers, pathParent, pathBefore, vector));
@@ -1376,7 +1381,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 });
             case "layer.createShape":
                 var vectorShape = command.Read<VectorShapeArgs>();
-                var created = Apply(doc, Command.Of("layer.create", new LayerArgs(vectorShape.Id, vectorShape.Name, LayerKind.Path, Parent: vectorShape.Parent)));
+                var created = Apply(doc, Command.Of("layer.create", new LayerArgs(vectorShape.Id, vectorShape.Name, LayerKind.Path, Parent: vectorShape.Parent, Before: vectorShape.Before)));
                 var shapeContour = new PathContour(vectorShape.Points.Select(point => new PathNode(point)).ToArray(), vectorShape.Closed);
                 var pathShape = Apply(created, Command.Of("layer.path", new[] { shapeContour }, vectorShape.Id));
                 return Apply(pathShape, Command.Of("effect.add", new Effect("shape-style",
@@ -1407,7 +1412,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 var args = command.Read<PuppetCreate>();
                 NewId(args.Id);
                 CheckParent(args.Parent);
-                return With(Insert(layers, args.Parent, null, new Layer(args.Id, Name(args.Name), LayerKind.Group) { Puppet = new() }));
+                return With(Insert(layers, args.Parent, args.Before, new Layer(args.Id, Name(args.Name), LayerKind.Group) { Puppet = new() }));
             }
             case "puppet.wrap":
             {
@@ -1567,7 +1572,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                 CheckParent(layout.Parent);
                 var layoutLayer = new Layer(layout.Id, Name(layout.Name),
                     command.Name == "layout.createGroup" ? LayerKind.Group : LayerKind.Rectangle) { Layout = layout.Settings };
-                return With(Insert(layers, layout.Parent, null, ConfigureLayout(layoutLayer, layout.Settings, layout.Parent)));
+                return With(Insert(layers, layout.Parent, layout.Before, ConfigureLayout(layoutLayer, layout.Settings, layout.Parent)));
             case "layout.line":
                 var endpoints = command.Read<LayoutLineArgs>();
                 return Edit(layer =>
@@ -1637,7 +1642,7 @@ public sealed class CommandEngine(IRasterBackend backend)
                         create.Kind == LayerKind.QrCode ? Math.Max(256, create.Width) :
                         create.Kind is LayerKind.Raster or LayerKind.Fill ? doc.Height : create.Height
                 };
-                var createdDocument = With(Insert(layers, create.Parent, null, createdLayer));
+                var createdDocument = With(Insert(layers, create.Parent, create.Before, createdLayer));
                 if (create.CanvasAlignedText && create.Kind == LayerKind.Text && create.Parent is not null)
                 {
                     var textLocation = createdLayer.Transform;
@@ -2104,6 +2109,23 @@ public sealed class CommandEngine(IRasterBackend backend)
                     RequireMask(layer);
                     return SetPaintedMask(layer, backend.FilterMask(doc, layer, maskFilter));
                 });
+            case "layers.warp":
+            {
+                var batchWarp = command.Read<LayerWarpBatch>();
+                var targets = LayerContentMove.Roots(doc, batchWarp.Ids);
+                foreach (var target in targets)
+                {
+                    EnsureEditable(layers, target.Id);
+                    if (!TransformClipboard.Supports(target))
+                        throw new InvalidDataException("Select layers with editable transforms.");
+                }
+                // The shared transform acts on whole layers. Keep the pixel selection and individual pivots intact.
+                var transformed = doc with { Selection = null, SelectionMask = null };
+                var sharedWarp = batchWarp.Warp with { SavePivot = false, CanvasPivot = null };
+                foreach (var target in targets)
+                    transformed = Apply(transformed, Command.Of("layer.warp", sharedWarp, target.Id));
+                return transformed with { Selection = doc.Selection, SelectionMask = doc.SelectionMask };
+            }
             case "layer.warpPixels":
             {
                 var target = Wanted();

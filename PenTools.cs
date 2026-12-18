@@ -36,8 +36,9 @@ public partial class MainWindow
     {
         if (active is null) return null;
         string id = Format.Id();
-        var above = ActiveLayer();
-        if (!Run("layer.createPath", new CreatePathArgs(id, NextLayerName("Path"), [], Above: above?.Id), selectId: id))
+        var position = NewLayerPosition();
+        if (!Run("layer.createPath", new CreatePathArgs(id, NextLayerName("Path"), [],
+            Parent: position.Parent, Before: position.Before), selectId: id))
             return null;
         if (startTool) SetTool("Pen");
         return id;

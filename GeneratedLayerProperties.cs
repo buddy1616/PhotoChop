@@ -19,9 +19,10 @@ public partial class MainWindow
         const int size = 256;
         double scale = Math.Min(1, Math.Min(document.Width, document.Height) / (double)size);
         string id = Format.Id();
+        var position = NewLayerPosition();
         if (Run("layer.create", new LayerArgs(id, NextLayerName("QR Code"), LayerKind.QrCode,
             Transform: new((document.Width - size * scale) / 2, (document.Height - size * scale) / 2, scale, scale),
-            Width: size, Height: size), selectId: id))
+            Width: size, Height: size, Parent: position.Parent, Before: position.Before), selectId: id))
             Rename();
     }
 

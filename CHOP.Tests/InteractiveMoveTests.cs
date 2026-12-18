@@ -34,6 +34,46 @@ public sealed class InteractiveMoveTests
     }
 
     [Fact]
+    public void NewLayerCanBeInsertedAboveTheSelectedSibling()
+    {
+        var engine = new CommandEngine(new SkiaRenderer());
+        engine.Execute(Command.Of("document.create", new NewArgs("test", 32, 32)));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("group", "Group", LayerKind.Group)));
+        foreach (string id in new[] { "selected", "top" })
+            engine.Execute(Command.Of("layer.create", new LayerArgs(id, id, LayerKind.Raster, Parent: "group")));
+        engine.Execute(Command.Of("layer.create", new LayerArgs("new-layer", "New", LayerKind.Raster,
+            Parent: "group", Before: "top")));
+        Assert.Equal(new[] { "selected", "new-layer", "top" }, engine.Current!.Layers[0].Children.Select(layer => layer.Id));
+    }
+
+    [Fact]
+    public void SharedTransformUsesCanvasCoordinatesAndSkipsChildrenOfSelectedGroups()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        var pixels = new Pixels(1, 1, [255, 0, 0, 255]);
+        var child = new Layer("child", "Child", LayerKind.Raster) { Pixels = pixels };
+        var other = new Layer("other", "Other", LayerKind.Raster) { Pixels = pixels };
+        var group = new Layer("group", "Group", LayerKind.Group) { Children = [child], Transform = new(5, 10) };
+        var parent = new Layer("parent", "Parent", LayerKind.Group)
+        { Children = [other], Transform = new(20, 12, 2, 2) };
+        var doc = new Document("test", 96, 96) { Layers = [group, parent], Selection = new Area(1, 2, 4, 6) };
+        var warp = new WarpArgs(SpatialKind.FreeTransform, new(0, 0, 32, 32),
+            [new(4, 8), new(68, 8), new(68, 72), new(4, 72)]);
+        var moved = engine.Preview(doc, Command.Of("layers.warp", new LayerWarpBatch(["group", "child", "other"], warp)));
+        Assert.Same(child, moved.Layers[0].Children[0]);
+        Assert.Same(pixels, moved.Layers[1].Children[0].Pixels);
+        Assert.Equal(doc.Selection, moved.Selection);
+        foreach (string id in new[] { "child", "other" })
+        {
+            var before = SkiaRenderer.WorldMatrix(doc.Layers, id, SkiaSharp.SKMatrix.Identity)!.Value.MapPoint(0, 0);
+            var after = SkiaRenderer.WorldMatrix(moved.Layers, id, SkiaSharp.SKMatrix.Identity)!.Value.MapPoint(0, 0);
+            Assert.Equal(4 + 2 * before.X, after.X, 5);
+            Assert.Equal(8 + 2 * before.Y, after.Y, 5);
+        }
+    }
+
+    [Fact]
     public void CloudsAreSeededSelectionAwareAndSupportDifference()
     {
         var renderer = new SkiaRenderer();

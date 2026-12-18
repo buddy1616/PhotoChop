@@ -55,7 +55,7 @@ public sealed record LayoutShadow(string Color = "#66000000", double X = 4, doub
 public sealed record LayoutLineArgs(PointD Start, PointD End);
 public sealed record BakeNewArgs(string Id, string[] Layers);
 
-public sealed record LayoutLayerArgs(string Id, string Name, LayoutSettings Settings, string? Parent = null);
+public sealed record LayoutLayerArgs(string Id, string Name, LayoutSettings Settings, string? Parent = null, string? Before = null);
 
 public static partial class LayoutGeometry
 {
