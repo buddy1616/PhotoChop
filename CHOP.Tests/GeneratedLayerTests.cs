@@ -152,7 +152,7 @@ public sealed class GeneratedLayerTests
         Assert.True(spectrum.Value(.75, 0, 1, 350, 550) > .8);
         Assert.True(spectrum.Value(.75, 0, 1, 2000, 3500) < .05);
         var repeat = new Effect("repeat", EffectKind.Replicator)
-            { Replication = new(ReplicationDirection.Positive, 1, 7, ReplicationDirection.Positive, 1, 3) };
+            { Replication = new(ReplicationDirection.Positive, 1, 199, ReplicationDirection.Positive, 1, 63) };
         var repeated = active.Layers[0] with { Effects = [repeat] };
         var loud = renderer.RasterizeLayer(active, repeated);
         var silent = renderer.RasterizeLayer(active, repeated with { AudioTime = .2 });

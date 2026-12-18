@@ -43,7 +43,7 @@ public sealed class LayerDataTests
         {
             Children = [background, label], DataObjects = [new("Ticket Number", Padding: DataPadding.Left)],
             Effects = [new Effect("copies", EffectKind.Replicator)
-                { Replication = new(Columns: 1, Rows: 1, Vertical: ReplicationDirection.Positive) }]
+                { Replication = new(Columns: 1, HorizontalSpacing: 104, Rows: 1, VerticalSpacing: 23, Vertical: ReplicationDirection.Positive) }]
         };
         var doc = new Document("tickets", 220, 60) { Layers = [ticket] };
         var rendered = renderer.Composite(doc);

@@ -311,7 +311,7 @@ public partial class MainWindow
             var row = new WrapPanel();
             section.Children.Add(row);
             var copies = Number(row, "Copies per side", count, 0, 32);
-            var spacing = Number(row, "Gap (px)", gap, 0, Format.MaxDimension);
+            var spacing = Number(row, "Spacing (px)", gap, 0, Format.MaxDimension);
             void Enable() => copies.IsEnabled = spacing.IsEnabled = choice.SelectedIndex != 0;
             Enable();
             choice.SelectionChanged += (_, _) => { Enable(); timer.Stop(); timer.Start(); };

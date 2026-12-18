@@ -29,8 +29,8 @@ public sealed partial class SkiaRenderer
         if (ReplicationPlacements(sourceRect, options) is { } placements)
             return ReplicateTransformed(frame, placements, render);
 
-        int stepX = frame.Pixels.Width + options.HorizontalSpacing;
-        int stepY = frame.Pixels.Height + options.VerticalSpacing;
+        int stepX = options.HorizontalSpacing;
+        int stepY = options.VerticalSpacing;
         int width = frame.Pixels.Width + (right - left) * stepX;
         int height = frame.Pixels.Height + (bottom - top) * stepY;
         Format.Dimensions(width, height);
@@ -87,7 +87,7 @@ public sealed partial class SkiaRenderer
             return bounds with { X = area.X + bounds.X, Y = area.Y + bounds.Y };
         }
         var (left, right, top, bottom) = ReplicationGrid(options);
-        int stepX = area.Width + options.HorizontalSpacing, stepY = area.Height + options.VerticalSpacing;
+        int stepX = options.HorizontalSpacing, stepY = options.VerticalSpacing;
         return new(area.X + left * stepX, area.Y + top * stepY,
             area.Width + (right - left) * stepX, area.Height + (bottom - top) * stepY);
     }
