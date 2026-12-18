@@ -18,9 +18,10 @@ public partial class MainWindow
         if (active?.Engine.Current is not { } document) return;
         string id = Format.Id();
         var name = document.AllLayers().Any(layer => layer.Name == "Layout") ? NextLayerName("Layout") : "Layout";
+        var position = NewLayerPosition();
         if (LayoutDialog("New Layout", new LayoutSettings(20, 15), false,
-            settings => Command.Of("layout.createGroup", new LayoutLayerArgs(id, name, settings))) is { } style)
-            Run("layout.createGroup", new LayoutLayerArgs(id, name, style), selectId: id);
+            settings => Command.Of("layout.createGroup", new LayoutLayerArgs(id, name, settings, position.Parent, position.Before))) is { } style)
+            Run("layout.createGroup", new LayoutLayerArgs(id, name, style, position.Parent, position.Before), selectId: id);
     }
 
     private void CreateLayoutObject()
@@ -30,10 +31,12 @@ public partial class MainWindow
         var name = NextLayerName("Layout Object");
         var initial = new LayoutSettings(layout.Width / 4, layout.Height / 4, layout.Unit, Fill: "#FFD4AE73", Label: name);
         string id = Format.Id();
+        string? before = ActiveLayer() is { IsLayoutObject: true } current
+            ? group.Children.SkipWhile(item => item.Id != current.Id).Skip(1).FirstOrDefault()?.Id : null;
         if (LayoutDialog("New Layout Object", initial, true,
-            settings => Command.Of("layout.createObject", new LayoutLayerArgs(id, name, settings, group.Id))) is not { } style) return;
+            settings => Command.Of("layout.createObject", new LayoutLayerArgs(id, name, settings, group.Id, before))) is not { } style) return;
         active.Collapsed.Remove(group.Id);
-        Run("layout.createObject", new LayoutLayerArgs(id, name, style, group.Id), selectId: id);
+        Run("layout.createObject", new LayoutLayerArgs(id, name, style, group.Id, before), selectId: id);
     }
 
     private void EditLayout(Layer layer)

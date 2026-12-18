@@ -53,6 +53,7 @@ public partial class MainWindow : Window
         public int LogStart { get; set; }
         public bool Recording { get; set; } = true;
         public bool HistoryEdited { get; set; }
+        public double? HistoryScrollOffset { get; set; }
         public string? ActiveId { get; set; }
         public Document? TimelineTween { get; set; }
         public int TimelineDisplayFrame { get; set; }
@@ -238,6 +239,7 @@ public partial class MainWindow : Window
         {
             if (sessions.FirstOrDefault(session => ReferenceEquals(Dock.ActiveContent, session.Viewport)) is { } session)
                 Activate(session);
+            if (ReferenceEquals(Dock.ActiveContent, history)) RestoreHistoryScroll();
             if (active?.Engine.Current is { } document) RefreshLighting(document);
         };
         SetTool("Move");
@@ -1057,7 +1059,7 @@ public partial class MainWindow : Window
         var open = new OpenFileDialog { Filter = "Audio (*.mp3;*.wav)|*.mp3;*.wav" };
         if (open.ShowDialog(EditorOwner) != true) return;
         string id = Format.Id();
-        Run("layer.importAudio", new AudioImport(id, Path.GetFileNameWithoutExtension(open.FileName), open.FileName), selectId: id);
+        Run("layer.importAudio", new AudioImport(id, Path.GetFileNameWithoutExtension(open.FileName), open.FileName, Order: NewLayerPosition()), selectId: id);
     }
 
     private void ExportVideoWithProgress(Session session, string path, string label, ImageExportFormat format)
@@ -1288,10 +1290,21 @@ public partial class MainWindow : Window
                 if (item.Tab is { } tab) tab.Title = item.Title;
             RefreshLayers();
             RefreshChannels();
-            history.ItemsSource = active?.Engine.History.Select(item => item.Name +
-                (!item.Enabled ? " (disabled)" : item.Error is { } error ? $" (skipped: {error})" : "")).ToArray();
-            history.SelectedIndex = active?.Engine.Cursor ?? -1;
-            if (history.SelectedItem is { } step) history.ScrollIntoView(step);
+            var entries = active?.Engine.History.Select(item => item.Name +
+                (!item.Enabled ? " (disabled)" : item.Error is { } error ? $" (skipped: {error})" : "")).ToArray() ?? [];
+            int cursor = active?.Engine.Cursor ?? -1;
+            bool historyChanged = history.ItemsSource is not HistoryRow[] previous || !previous.Select(row => row.Label).SequenceEqual(entries);
+            bool cursorChanged = history.SelectedIndex != cursor;
+            bool historySessionChanged = !ReferenceEquals(history.Tag, active);
+            if (historyChanged) history.ItemsSource = entries.Select(label => new HistoryRow(label)).ToArray();
+            history.SelectedIndex = cursor;
+            if (historyChanged || cursorChanged || historySessionChanged)
+            {
+                if (active is { } session && !historySessionChanged)
+                    session.HistoryScrollOffset = null;
+                history.Tag = active;
+                RestoreHistoryScroll();
+            }
             if (updateProperties) RefreshProperties();
             RefreshAutoMatrix();
             RefreshLog();

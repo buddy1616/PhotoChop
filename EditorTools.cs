@@ -660,10 +660,10 @@ public partial class MainWindow
                     else
                     {
                         string shapeId = Format.Id();
-                        string? parent = DestinationGroup();
-                        if (parent is not null) active.Collapsed.Remove(parent);
+                        var position = NewLayerPosition();
+                        if (position.Parent is { } parent) active.Collapsed.Remove(parent);
                         Run("layer.createShape", new VectorShapeArgs(shapeId, shapeKind.ToString(), ShapePoints(bounds, end),
-                            foreground, shapeKind != ShapeToolKind.Line, parent), selectId: shapeId);
+                            foreground, shapeKind != ShapeToolKind.Line, position.Parent, position.Before), selectId: shapeId);
                     }
                 }
                 break;

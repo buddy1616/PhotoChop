@@ -19,9 +19,10 @@ public partial class MainWindow
     {
         if (active is null || ChooseChop() is not { } path || BakeLinkedFile(path) is not { } snapshot) return;
         string id = Format.Id();
-        string? parent = DestinationGroup();
+        var position = NewLayerPosition();
+        string? parent = position.Parent;
         if (parent is not null) active.Collapsed.Remove(parent);
-        Run("layer.createChop", new CreateChopArgs(id, Path.GetFileNameWithoutExtension(path), snapshot, parent), selectId: id);
+        Run("layer.createChop", new CreateChopArgs(id, Path.GetFileNameWithoutExtension(path), snapshot, parent, position.Before), selectId: id);
     }
 
     private void RebakeChopLayer(Layer layer, bool changeSource)

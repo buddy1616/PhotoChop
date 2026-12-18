@@ -30,7 +30,7 @@ public sealed class LayerAlignmentTests
     }
 
     [Fact]
-    public void RasterHandlesFollowResizedCanvasButKeepOffCanvasArtwork()
+    public void RasterHandlesFitPixelsAcrossCanvasResizesAndKeepOffCanvasArtwork()
     {
         var renderer = new SkiaRenderer();
         var engine = new CommandEngine(renderer);
@@ -40,11 +40,11 @@ public sealed class LayerAlignmentTests
         engine.Execute(Command.Of("layer.importPng", new ImportArgs("art", "Art", renderer.EncodePng(new(80, 60, bytes)))));
         engine.Execute(Command.Of("document.resizeCanvas", new ResizeCanvasArgs(50, 40, 0, 0)));
         var doc = engine.Current!;
-        Assert.Equal(new Area(0, 0, 50, 40), renderer.RasterTransformBounds(doc, doc.Layers.Single()));
+        Assert.Equal(new Area(15, 15, 1, 1), renderer.RasterTransformBounds(doc, doc.Layers.Single()));
         Assert.Equal((50, 40), (doc.Layers.Single().Pixels!.Width, doc.Layers.Single().Pixels!.Height));
         engine.Execute(Command.Of("document.resizeImage", new ResizeImageArgs(100, 80)));
         doc = engine.Current!;
-        Assert.Equal(new Area(0, 0, 100, 80), renderer.RasterTransformBounds(doc, doc.Layers.Single()));
+        Assert.Equal(new Area(30, 30, 2, 2), renderer.RasterTransformBounds(doc, doc.Layers.Single()));
         Assert.InRange(renderer.RenderedLayerBounds(doc, "art")!.Value.X, 29, 30);
 
         bytes[(58 * 80 + 78) * 4 + 3] = 255;
@@ -52,7 +52,10 @@ public sealed class LayerAlignmentTests
         {
             Layers = [new("art", "Art", LayerKind.Raster) { Pixels = new(80, 60, bytes) }]
         };
-        Assert.Equal(new Area(0, 0, 79, 59), renderer.RasterTransformBounds(outside, outside.Layers.Single()));
+        Assert.Equal(new Area(15, 15, 64, 44), renderer.RasterTransformBounds(outside, outside.Layers.Single()));
+        Assert.Equal(new Area(15, 15, 1, 1),
+            renderer.RasterTransformBounds(outside with { Selection = new Area(10, 10, 20, 20) }, outside.Layers.Single()));
+        Assert.Null(renderer.RasterTransformBounds(outside with { Selection = new Area(0, 0, 8, 8) }, outside.Layers.Single()));
         Assert.Same(outside, renderer.TrimCanvasPadding(outside));
     }
 }

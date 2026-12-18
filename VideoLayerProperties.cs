@@ -17,11 +17,12 @@ public partial class MainWindow
         if (active is not { } session) return;
         var picker = new OpenFileDialog { Filter = "MP4 video (*.mp4)|*.mp4" };
         if (picker.ShowDialog(EditorOwner) != true) return;
+        var position = NewLayerPosition();
         StartWaiting();
         try
         {
             var media = await Task.Run(() => VideoMedia.Import(picker.FileName, Format.Id(), Format.Id()));
-            if (ReferenceEquals(active, session)) Run("layer.importVideo", media, selectId: media.Id);
+            if (ReferenceEquals(active, session)) Run("layer.importVideo", media with { Order = position }, selectId: media.Id);
         }
         catch (Exception error) { Guard(() => throw error); }
         finally { StopWaiting(); }

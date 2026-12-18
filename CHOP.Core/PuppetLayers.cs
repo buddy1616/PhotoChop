@@ -24,7 +24,7 @@ public sealed record PuppetPosePart(string Id, PuppetJoint Joint, string? Varian
 public sealed record PuppetPose(PuppetPosePart[] Parts);
 public sealed record PuppetGroup(PuppetMode Mode = PuppetMode.Rig, bool ShowRig = true,
     PuppetPose? Rest = null, Dictionary<string, PuppetPose>? Poses = null);
-public sealed record PuppetCreate(string Id, string Name, string? Parent = null);
+public sealed record PuppetCreate(string Id, string Name, string? Parent = null, string? Before = null);
 public sealed record PuppetWrap(string Id, string GroupId, string? Name = null, PointD? CanvasPivot = null);
 public sealed record PuppetReparent(string? ParentId);
 public sealed record PuppetPoseAction(string Action, string? Name = null, string? Destination = null, string? PartId = null);

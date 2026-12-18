@@ -92,7 +92,7 @@ public sealed partial class SkiaRenderer
             int start = row * pixels.Width * 4 + 3;
             for (int col = 0; col < pixels.Width; col++)
             {
-                if (pixels.Rgba[start + col * 4] == 0) continue;
+                if (pixels.Native is null ? pixels.Rgba[start + col * 4] == 0 : PixelBuffer.Alpha(pixels, row * pixels.Width + col) == 0) continue;
                 top = Math.Min(top, row);
                 bottom = row;
                 left = Math.Min(left, col);

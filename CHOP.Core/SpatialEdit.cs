@@ -3,6 +3,7 @@ namespace Chop.Core;
 public enum SpatialKind { Scale, FlipHorizontal, FlipVertical, FreeTransform, Rotate, Skew }
 public sealed record SpatialEdit(string Id, SpatialKind Kind, Projective Matrix, bool Enabled = true);
 public sealed record WarpArgs(SpatialKind Kind, Area Source, PointD[] Corners, bool SavePivot = false, PointD? CanvasPivot = null, bool Antialias = false);
+public sealed record LayerWarpBatch(string[] Ids, WarpArgs Warp);
 /// <summary>Local transform settings, independent of source artwork or rig configuration.</summary>
 public sealed record TransformClipboard(Transform? Transform = null, Placement? Placement = null, PuppetJoint? Joint = null, PuppetJoint? JointReference = null)
 {
