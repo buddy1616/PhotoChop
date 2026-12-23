@@ -7,6 +7,23 @@ namespace Chop.Tests;
 public sealed class LevelsAndMaskTransformTests
 {
     [Fact]
+    public async Task LevelsAsyncCommitsSelected16BitPixelsAndSupportsUndo()
+    {
+        var renderer = new SkiaRenderer();
+        var engine = new CommandEngine(renderer);
+        var source = new Pixels(2, 1, [100, 100, 100, 128, 100, 100, 100, 255]);
+        engine.Execute(Command.Of("document.importImage", new ImageImportArgs("photo", "Photo", Data: renderer.EncodePng(source))));
+        engine.Execute(Command.Of("document.selection", new Area(0, 0, 1, 1)));
+        var before = engine.Current!.Layers.Single().Pixels!;
+        await engine.ExecuteLevelsAsync(new LevelsArgs(InputBlack: 50, InputWhite: 150, Channel: LevelsChannel.Red), "photo");
+        var result = engine.Current!.Layers.Single().Pixels!;
+        Assert.Equal(new byte[] { 128, 100, 100, 128, 100, 100, 100, 255 }, result.Rgba);
+        Assert.Equal(ChannelDepth.Bit16, result.Native!.Settings.Depth);
+        engine.Execute(Command.Of("history.undo", 0));
+        Assert.Same(before, engine.Current!.Layers.Single().Pixels);
+    }
+
+    [Fact]
     public void LevelsUpdatesSelectedChannelAndPreservesAlphaAndUnselectedPixels()
     {
         var renderer = new SkiaRenderer();

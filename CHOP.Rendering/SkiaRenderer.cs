@@ -1093,7 +1093,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
                 else buffer.Set(i, new(r, g, b, sample.A * coverage));
             }
         }
-        if (effect.Kind == EffectKind.ColorOverlay && (long)source.Width * source.Height >= 262144)
+        if ((long)source.Width * source.Height >= 262144)
             Parallel.For(0, source.Height, ApplyRow);
         else
             for (int row = 0; row < source.Height; row++) ApplyRow(row);

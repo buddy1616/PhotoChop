@@ -1707,7 +1707,10 @@ public partial class MainWindow : Window
             foreach (var box in boxes) box.TextChanged += (_, _) => { if (check.IsChecked == true) PreviewValues(); };
             panel.Children.Add(check);
             dialog.Loaded += (_, _) => PreviewValues();
-            dialog.Closed += (_, _) => previewChanged(null);
+            dialog.Closed += (_, _) =>
+            {
+                if (dialog.DialogResult != true) previewChanged(null);
+            };
         }
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var ok = Button("OK", () => dialog.DialogResult = true);

@@ -917,6 +917,7 @@ public partial class MainWindow
             UpdateCanvas();
         }
         var v = BuildForm(EffectName(effect.Kind), fields, ranges, Live, effect.Kind == EffectKind.HueSaturation ? 0 : null);
+        if (v is not null) preview = null;
         Effect? result = null;
         if (v is not null) Guard(() => result = effect with { A = Number(v[0]), B = v.Length == 2 ? Number(v[1]) : 0 });
         return result;

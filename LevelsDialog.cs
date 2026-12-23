@@ -11,9 +11,11 @@ public partial class MainWindow
     private bool CanEditLevels() => active?.Engine.Current is { } doc && ActiveLayer() is { } layer &&
         (layer.Kind == LayerKind.Raster || ActiveRasterMask() is not null) && Editable(doc, layer.Id);
 
-    private void EditLevels()
+    private async void EditLevels()
     {
         if (!CanEditLevels() || active?.Engine is not { } engine || ActiveLayer() is not { } layer) return;
+        var session = active!;
+        var snapshot = engine.Current!;
         bool mask = ActiveRasterMask() is not null;
         string action = mask ? "mask.levels" : "layer.levels";
         var dialog = new Window
@@ -51,34 +53,62 @@ public partial class MainWindow
 
         LevelsArgs Read() => new(Number(inputBlack.Text), Number(gamma.Text), Number(inputWhite.Text),
             Number(outputBlack.Text), Number(outputWhite.Text), (LevelsChannel)channels.SelectedItem);
-        void Preview()
+        int version = 0;
+        bool closed = false;
+        Task? pending = null;
+        var previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(75) };
+        async Task PreviewAsync()
         {
+            int requested = version;
+            if (live.IsChecked != true)
+            {
+                preview = null;
+                status.Text = "";
+                UpdateCanvas();
+                return;
+            }
             try
             {
                 var levels = Read();
                 levels.Validate();
-                preview = live.IsChecked == true ? engine.Preview(Command.Of(action, levels, layer.Id)) : null;
+                var command = Command.Of(action, levels, layer.Id);
+                var result = await Task.Run(() => engine.Preview(snapshot, command));
+                if (closed || requested != version || !ReferenceEquals(active, session) ||
+                    !ReferenceEquals(engine.Current, snapshot)) return;
+                preview = result;
                 status.Text = "";
+                UpdateCanvas();
             }
-            catch (Exception error) when (error is InvalidDataException or FormatException or OverflowException)
+            catch (Exception error)
             {
+                if (closed || requested != version) return;
                 preview = null;
                 status.Text = error.Message;
+                UpdateCanvas();
             }
-            UpdateCanvas();
+            finally
+            {
+                if (!closed && requested != version) { previewTimer.Stop(); previewTimer.Start(); }
+            }
         }
 
-        var previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(75) };
-        previewTimer.Tick += (_, _) => { previewTimer.Stop(); Preview(); };
+        previewTimer.Tick += (_, _) =>
+        {
+            if (pending is { IsCompleted: false }) return;
+            previewTimer.Stop();
+            pending = PreviewAsync();
+        };
         void QueuePreview()
         {
-            if (!previewTimer.IsEnabled) previewTimer.Start();
+            version++;
+            previewTimer.Stop();
+            previewTimer.Start();
         }
         foreach (var input in new[] { inputBlack, gamma, inputWhite, outputBlack, outputWhite })
             input.TextChanged += (_, _) => QueuePreview();
         channels.SelectionChanged += (_, _) => QueuePreview();
-        live.Click += (_, _) => { previewTimer.Stop(); Preview(); };
-        dialog.Closed += (_, _) => previewTimer.Stop();
+        live.Click += (_, _) => QueuePreview();
+        dialog.Closed += (_, _) => { closed = true; version++; previewTimer.Stop(); };
         LevelsArgs? result = null;
         var buttons = new WrapPanel();
         var apply = Button("Apply", () =>
@@ -92,6 +122,18 @@ public partial class MainWindow
         panel.Children.Add(buttons);
         _ = dialog.ShowDialog();
         preview = null;
-        if (result is null || !Run(action, result, layer.Id)) UpdateCanvas();
+        if (result is null) { UpdateCanvas(); return; }
+        StartWaiting();
+        try
+        {
+            if (pending is not null) await pending;
+            if (!ReferenceEquals(active, session) || !ReferenceEquals(engine.Current, snapshot)) return;
+            if (!ReferenceEquals(timelinePlaying, session)) SnapTimelineToKey();
+            if (interactiveTransform is not null) CancelTransform();
+            await engine.ExecuteLevelsAsync(result, layer.Id, mask);
+            if (ReferenceEquals(active, session)) Refresh();
+        }
+        catch (Exception error) { Guard(() => throw error); }
+        finally { StopWaiting(); }
     }
 }

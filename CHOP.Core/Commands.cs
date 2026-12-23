@@ -166,6 +166,9 @@ public sealed class CommandEngine(IRasterBackend backend)
         return ExecuteEditAsync(Command.Of(command, 0, target));
     }
 
+    public Task ExecuteLevelsAsync(LevelsArgs args, string target, bool mask = false) =>
+        ExecuteEditAsync(Command.Of(mask ? "mask.levels" : "layer.levels", args, target));
+
     public Task ExecuteCloudsAsync(CloudsArgs args, string target) =>
         ExecuteEditAsync(Command.Of("layer.clouds", args, target));
 

@@ -18,10 +18,10 @@ public sealed partial class SkiaRenderer
             return "ICC-profiled CMYK document";
         int leaves = 0;
         string? reason = Check(document.Layers);
-        bool photoOverlay = document.Color.Mode == ChannelColorMode.Rgb && document.IccProfile is null &&
-            document.Layers.Any(layer => layer.Visible && layer.TransformsEnabled && layer.Kind == LayerKind.Raster &&
-                layer.Effects.Any(effect => effect.Enabled && effect.Kind == EffectKind.ColorOverlay));
-        return reason ?? (leaves < 2 && !photoOverlay ? "fewer than two eligible render layers" : null);
+        bool photoAdjustment = document.Color.Mode == ChannelColorMode.Rgb && document.IccProfile is null &&
+            document.AllLayers().Any(layer => layer.Visible && layer.TransformsEnabled && layer.Kind == LayerKind.Raster &&
+                layer.Effects.Any(effect => ProcessesPixels(effect) && CanRunPointwise(effect)));
+        return reason ?? (leaves < 2 && !photoAdjustment ? "fewer than two eligible render layers" : null);
 
         string? Check(Layer[] layers)
         {
@@ -299,7 +299,7 @@ public sealed partial class SkiaRenderer
                                 TryDrawPackedFill(c, item, chain, bounds, paint, owner) ||
                                 ((document.Color == PixelBuffer.Rgba8 ||
                                     glow is null && item.Kind == LayerKind.Raster &&
-                                        chain.Where(ProcessesPixels).All(effect => effect.Kind == EffectKind.ColorOverlay) ||
+                                        chain.Where(ProcessesPixels).All(CanRunPointwise) ||
                                     item.Kind == LayerKind.Fill && glow is null &&
                                     chain.Count(ProcessesPixels) == 1 && chain.Any(effect => effect.Enabled && effect.Kind == EffectKind.GradientOverlay)) &&
                                 DrawGpuEffects(c, item, chain, bounds, paint, owner, glow))
@@ -408,7 +408,7 @@ public sealed partial class SkiaRenderer
                 var source = renderer.PrepareLayer(layer with { FillOpacity = 1 }, ordered[..start], fillArea: fillArea);
                 if (source is null) return true;
                 var pixels = source.Pixels;
-                if (pixels.Native is not null && ordered[start..].All(effect => effect.Kind == EffectKind.ColorOverlay) &&
+                if (pixels.Native is not null && ordered[start..].All(CanRunPointwise) &&
                     pixels.Native.Settings.Mode == ChannelColorMode.Rgb)
                     pixels = displayPixels.GetValue(pixels, original => new(original.Width, original.Height, original.Rgba));
                 if (pixels.Native is not null || Math.Max(pixels.Width, pixels.Height) > context.MaxRenderTargetSize)
