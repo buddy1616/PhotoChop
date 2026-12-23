@@ -93,6 +93,7 @@ public sealed partial class SkiaRenderer : IRasterBackend
 
     private static Pixels DecodeImage(byte[] data, bool pngOnly)
     {
+        if (!pngOnly && ExtendedImageDecoder.IsSupported(data)) return ExtendedImageDecoder.Decode(data);
         using var codec = SKCodec.Create(new SKMemoryStream(data)) ?? throw new InvalidDataException("Invalid image data.");
         if (codec.EncodedFormat != SKEncodedImageFormat.Png &&
             (pngOnly || codec.EncodedFormat is not (SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Webp or SKEncodedImageFormat.Ico)))

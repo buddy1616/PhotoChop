@@ -782,8 +782,11 @@ public partial class MainWindow : Window
 
     private void OpenDocument()
     {
-        var picker = new OpenFileDialog { Filter = "CHOP documents (*.chop)|*.chop" };
-        if (picker.ShowDialog(this) == true) _ = OpenPath(picker.FileName);
+        var picker = new OpenFileDialog { Filter = "Supported files (*.chop;*.psd;*.png;*.jpg;*.jpeg;*.webp;*.ico;*.heic;*.heif;*.avif;*.bmp;*.tif;*.tiff;*.gif)|*.chop;*.psd;*.png;*.jpg;*.jpeg;*.webp;*.ico;*.heic;*.heif;*.avif;*.bmp;*.tif;*.tiff;*.gif|CHOP documents (*.chop)|*.chop|Images|*.png;*.jpg;*.jpeg;*.webp;*.ico;*.heic;*.heif;*.avif;*.bmp;*.tif;*.tiff;*.gif|Photoshop documents (*.psd)|*.psd" };
+        if (picker.ShowDialog(this) != true) return;
+        if (IsRasterFile(picker.FileName)) _ = ImportImagePath(picker.FileName, null);
+        else if (Path.GetExtension(picker.FileName).Equals(".psd", StringComparison.OrdinalIgnoreCase)) _ = ImportPsdPath(picker.FileName);
+        else _ = OpenPath(picker.FileName);
     }
 
     private async Task OpenPath(string path)
@@ -964,7 +967,7 @@ public partial class MainWindow : Window
 
     private async void ImportImage()
     {
-        var picker = new OpenFileDialog { Filter = "Images (*.png;*.jpg;*.jpeg;*.webp;*.ico)|*.png;*.jpg;*.jpeg;*.webp;*.ico" };
+        var picker = new OpenFileDialog { Filter = "Images (*.png;*.jpg;*.jpeg;*.webp;*.ico;*.heic;*.heif;*.avif;*.bmp;*.tif;*.tiff;*.gif)|*.png;*.jpg;*.jpeg;*.webp;*.ico;*.heic;*.heif;*.avif;*.bmp;*.tif;*.tiff;*.gif" };
         if (picker.ShowDialog(EditorOwner) == true) await ImportImagePath(picker.FileName, active);
     }
 
