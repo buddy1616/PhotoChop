@@ -282,6 +282,7 @@ public interface IRasterBackend
     AlphaMask KneadMask(Document document, Layer layer, KneadArgs args);
     RasterEdit CopyMaskPixels(Document document, Layer layer);
     AlphaMask FilterMask(Document document, Layer layer, Effect effect);
+    Layer FilterRaster(Document document, Layer layer, Effect effect);
     AlphaMask PaintMaskArea(Document document, Layer layer, Area bounds, Func<int, int, PixelValue> sample);
     AlphaMask PaintMaskShape(Document document, Layer layer, MaskShapeArgs shape);
     AlphaMask PaintMask(Document document, Layer layer, StrokeArgs stroke);

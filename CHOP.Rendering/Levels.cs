@@ -35,6 +35,37 @@ public sealed partial class SkiaRenderer
         });
     }
 
+    public Layer FilterRaster(Document doc, Layer layer, Effect effect)
+    {
+        if (ResolveRaster(layer) is not { } raster) return layer;
+        var source = raster.Pixels;
+        var filtered = Evaluate(source, [effect], raster.X, raster.Y).Pixels;
+        if (ReferenceEquals(source, filtered)) return layer;
+        Pixels result = filtered;
+        if (doc.Selection is not null)
+        {
+            var world = WorldMatrix(doc.Layers, layer.Id, SKMatrix.Identity) ?? SKMatrix.Identity;
+            var output = new PixelBuffer(source.Width, source.Height, PixelBuffer.Settings(source));
+            output.Copy(source, 0, 0, source.Width * source.Height);
+            void ApplyRow(int y)
+            {
+                for (int x = 0; x < source.Width; x++)
+                {
+                    var point = world.MapPoint(raster.X + x + .5f, raster.Y + y + .5f);
+                    byte coverage = doc.SelectionAmount((int)Math.Floor(point.X), (int)Math.Floor(point.Y));
+                    if (coverage == 0) continue;
+                    int index = y * source.Width + x;
+                    if (coverage == 255) output.Copy(filtered, index, index);
+                    else output.Set(index, PixelValue.Lerp(PixelBuffer.Get(source, index), PixelBuffer.Get(filtered, index), coverage / 255d));
+                }
+            }
+            if ((long)source.Width * source.Height >= 262144) Parallel.For(0, source.Height, ApplyRow);
+            else for (int y = 0; y < source.Height; y++) ApplyRow(y);
+            result = output.Finish();
+        }
+        return layer with { Pixels = result, RasterX = raster.X, RasterY = raster.Y, PixelShifts = [] };
+    }
+
     public Layer AdjustLevels(Document doc, Layer layer, LevelsArgs levels)
         => levels == new LevelsArgs(Channel: levels.Channel) ? layer : AdjustCurve(doc, layer, levels.Channel, levels.Curve());
 

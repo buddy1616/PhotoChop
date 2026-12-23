@@ -530,13 +530,15 @@ public partial class MainWindow : Window
         var invertPixels = Item(adjustments, "Invert", InvertPixelsOrMask, "Ctrl+I");
         var levelsAdjustment = Item(adjustments, "Levels…", EditLevels, "Ctrl+L");
         var curvesAdjustment = Item(adjustments, "Curves…", EditCurves);
+        var imageAdjustments = new List<MenuItem>();
         adjustments.SubmenuOpened += (_, _) =>
         {
             invertPixels.IsEnabled = InvertTarget() is not null;
             levelsAdjustment.IsEnabled = curvesAdjustment.IsEnabled = CanEditLevels();
+            foreach (var item in imageAdjustments) item.IsEnabled = CanEditLevels();
         };
         foreach (var kind in new[] { EffectKind.BrightnessContrast, EffectKind.HueSaturation, EffectKind.Opacity, EffectKind.Burn, EffectKind.Dodge })
-            Item(adjustments, EffectName(kind), () => AddEffect(kind, rasterAdjustment: true));
+            imageAdjustments.Add(Item(adjustments, EffectName(kind), () => AddEffect(kind, destructiveAdjustment: true)));
 
         AddColorModeMenu(image);
         Item(image, "Canvas Size…", () => ResizeDocument(canvasOnly: true));

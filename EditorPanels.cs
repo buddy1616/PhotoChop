@@ -821,7 +821,7 @@ public partial class MainWindow
         if (v is not null) Guard(() => RunLayer("layer.shape", new ShapeArgs(Int(v[0]), Int(v[1]), v[2], v.Length > 3 ? double.Parse(v[3]) : null)));
     }
 
-    private void AddEffect(EffectKind kind, bool rasterAdjustment = false)
+    private async void AddEffect(EffectKind kind, bool rasterAdjustment = false, bool destructiveAdjustment = false)
     {
         if (ActiveLayer() is null) return;
         var effect = new Effect(Format.Id(), kind,
@@ -835,11 +835,26 @@ public partial class MainWindow
             effect = effect with { UseGlobalLight = true, A = Chop.Core.Effect.LightAngle(kind, active?.Engine.Current?.GlobalLightAngle ?? 225) };
         if (kind == EffectKind.Glow) effect = effect with { Ink = "#FFFFFFFF", Mode = Blend.Screen };
         if (kind == EffectKind.BevelEmboss) effect = effect with { Alignment = StrokeAlignment.Inside, Lighting = new(HighlightMode: Blend.Screen, ShadowMode: Blend.Multiply) };
-        bool mask = rasterAdjustment && ActiveRasterMask() is not null;
-        if (EffectForm(effect, mask) is { } configured) RunLayer(mask ? "mask.filter" : "effect.add", configured);
+        bool mask = (rasterAdjustment || destructiveAdjustment) && ActiveRasterMask() is not null;
+        var session = active;
+        var target = ActiveLayer();
+        var snapshot = session?.Engine.Current;
+        if (EffectForm(effect, mask, destructiveAdjustment) is not { } configured || session is null || target is null) return;
+        if (!destructiveAdjustment) { RunLayer(mask ? "mask.filter" : "effect.add", configured); return; }
+        if (!ReferenceEquals(active, session) || !ReferenceEquals(session.Engine.Current, snapshot)) return;
+        StartWaiting();
+        try
+        {
+            if (!ReferenceEquals(timelinePlaying, session)) SnapTimelineToKey();
+            if (interactiveTransform is not null) CancelTransform();
+            await session.Engine.ExecuteAdjustmentAsync(configured, target.Id, mask);
+            if (ReferenceEquals(active, session)) Refresh();
+        }
+        catch (Exception error) { Guard(() => throw error); }
+        finally { StopWaiting(); }
     }
 
-    private Effect? EffectForm(Effect effect, bool mask = false)
+    private Effect? EffectForm(Effect effect, bool mask = false, bool destructive = false)
     {
         effect = effect.NormalizeNoise();
         if (effect.Kind == EffectKind.Replicator) return EditReplicator(effect);
@@ -900,23 +915,52 @@ public partial class MainWindow
         };
         var documentEngine = active?.Engine;
         var target = ActiveLayer();
-        void Live(string[]? values)
+        var source = documentEngine?.Current;
+        int previewVersion = 0;
+        bool previewBusy = false;
+        string[]? queuedPreview = null;
+        async void Live(string[]? values)
         {
-            preview = null;
+            int version = ++previewVersion;
+            if (values is null)
+            {
+                queuedPreview = null;
+                preview = null;
+                UpdateCanvas();
+                return;
+            }
+            if (documentEngine is null || target is null || source is null ||
+                !values.All(value => double.TryParse(value, out double number) && double.IsFinite(number))) return;
+            if (previewBusy) { queuedPreview = values; return; }
+            previewBusy = true;
             try
             {
-                if (values is not null && documentEngine is not null && target is not null &&
-                    values.All(value => double.TryParse(value, out double number) && double.IsFinite(number)))
+                var edited = effect with { A = Number(values[0]), B = values.Length == 2 ? Number(values[1]) : 0 };
+                bool exists = target.Effects.Any(item => item.Id == effect.Id);
+                string action = mask ? "mask.filter" : destructive ? "layer.filter" : exists ? "effect.update" : "effect.add";
+                var command = Command.Of(action, edited, target.Id);
+                var result = destructive || mask
+                    ? await Task.Run(() => documentEngine.Preview(source, command))
+                    : documentEngine.Preview(source, command);
+                if (version != previewVersion || !ReferenceEquals(active?.Engine, documentEngine) ||
+                    !ReferenceEquals(documentEngine.Current, source)) return;
+                preview = result;
+                UpdateCanvas();
+            }
+            catch (Exception error) when (error is InvalidDataException or FormatException or OverflowException) { }
+            finally
+            {
+                previewBusy = false;
+                if (queuedPreview is { } next)
                 {
-                    var edited = effect with { A = Number(values[0]), B = values.Length == 2 ? Number(values[1]) : 0 };
-                    bool exists = target.Effects.Any(item => item.Id == effect.Id);
-                    preview = documentEngine.Preview(Command.Of(mask ? "mask.filter" : exists ? "effect.update" : "effect.add", edited, target.Id));
+                    queuedPreview = null;
+                    Live(next);
                 }
             }
-            catch (InvalidDataException) { }
-            UpdateCanvas();
         }
         var v = BuildForm(EffectName(effect.Kind), fields, ranges, Live, effect.Kind == EffectKind.HueSaturation ? 0 : null);
+        previewVersion++;
+        queuedPreview = null;
         if (v is not null) preview = null;
         Effect? result = null;
         if (v is not null) Guard(() => result = effect with { A = Number(v[0]), B = v.Length == 2 ? Number(v[1]) : 0 });
