@@ -1056,40 +1056,47 @@ public sealed partial class SkiaRenderer : IRasterBackend
             hueG = (float)((1 - Math.Cos(angle) - Math.Sqrt(3) * Math.Sin(angle)) / 3);
             hueB = (float)((1 - Math.Cos(angle) + Math.Sqrt(3) * Math.Sin(angle)) / 3);
         }
-        for (int i = 0; i < source.Width * source.Height; i++)
+        void ApplyRow(int row)
         {
-            var sample = PixelBuffer.Get(source, i);
-            double r = sample.R, g = sample.G, b = sample.B;
-            switch (effect.Kind)
+            for (int i = row * source.Width; i < (row + 1) * source.Width; i++)
             {
-                case EffectKind.Burn:
-                case EffectKind.Dodge:
-                    (r, g, b) = (ToneChannel(r, effect.A, effect.Kind == EffectKind.Dodge),
-                        ToneChannel(g, effect.A, effect.Kind == EffectKind.Dodge), ToneChannel(b, effect.A, effect.Kind == EffectKind.Dodge));
-                    break;
-                case EffectKind.ColorOverlay:
-                    var blended = perceptualInk is { } lab ? PerceptualRecolor(sample, lab) : BlendRgb(sample, ink, effect.Mode);
-                    (r, g, b) = (MixOverlay(r, blended.R, amount), MixOverlay(g, blended.G, amount), MixOverlay(b, blended.B, amount));
-                    break;
-                case EffectKind.BrightnessContrast:
-                    double contrast = (1 + effect.B) / Math.Max(0.01, 1 - effect.B);
-                    r = (r - 0.5) * contrast + 0.5 + effect.A;
-                    g = (g - 0.5) * contrast + 0.5 + effect.A;
-                    b = (b - 0.5) * contrast + 0.5 + effect.A;
-                    break;
-                case EffectKind.HueSaturation:
-                    (r, g, b) = (hueR * r + hueG * g + hueB * b, hueB * r + hueR * g + hueG * b, hueG * r + hueB * g + hueR * b);
-                    double gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                    double saturation = 1 + effect.B;
-                    r = gray + (r - gray) * saturation;
-                    g = gray + (g - gray) * saturation;
-                    b = gray + (b - gray) * saturation;
-                    break;
-                case EffectKind.Grayscale: r = g = b = 0.2126 * r + 0.7152 * g + 0.0722 * b; break;
+                var sample = PixelBuffer.Get(source, i);
+                double r = sample.R, g = sample.G, b = sample.B;
+                switch (effect.Kind)
+                {
+                    case EffectKind.Burn:
+                    case EffectKind.Dodge:
+                        (r, g, b) = (ToneChannel(r, effect.A, effect.Kind == EffectKind.Dodge),
+                            ToneChannel(g, effect.A, effect.Kind == EffectKind.Dodge), ToneChannel(b, effect.A, effect.Kind == EffectKind.Dodge));
+                        break;
+                    case EffectKind.ColorOverlay:
+                        var blended = perceptualInk is { } lab ? PerceptualRecolor(sample, lab) : BlendRgb(sample, ink, effect.Mode);
+                        (r, g, b) = (MixOverlay(r, blended.R, amount), MixOverlay(g, blended.G, amount), MixOverlay(b, blended.B, amount));
+                        break;
+                    case EffectKind.BrightnessContrast:
+                        double contrast = (1 + effect.B) / Math.Max(0.01, 1 - effect.B);
+                        r = (r - 0.5) * contrast + 0.5 + effect.A;
+                        g = (g - 0.5) * contrast + 0.5 + effect.A;
+                        b = (b - 0.5) * contrast + 0.5 + effect.A;
+                        break;
+                    case EffectKind.HueSaturation:
+                        (r, g, b) = (hueR * r + hueG * g + hueB * b, hueB * r + hueR * g + hueG * b, hueG * r + hueB * g + hueR * b);
+                        double gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                        double saturation = 1 + effect.B;
+                        r = gray + (r - gray) * saturation;
+                        g = gray + (g - gray) * saturation;
+                        b = gray + (b - gray) * saturation;
+                        break;
+                    case EffectKind.Grayscale: r = g = b = 0.2126 * r + 0.7152 * g + 0.0722 * b; break;
+                }
+                if (effect.Kind == EffectKind.Opacity) buffer.CopyWithAlpha(source, i, i, sample.A * effect.A);
+                else buffer.Set(i, new(r, g, b, sample.A * coverage));
             }
-            if (effect.Kind == EffectKind.Opacity) buffer.CopyWithAlpha(source, i, i, sample.A * effect.A);
-            else buffer.Set(i, new(r, g, b, sample.A * coverage));
         }
+        if (effect.Kind == EffectKind.ColorOverlay && (long)source.Width * source.Height >= 262144)
+            Parallel.For(0, source.Height, ApplyRow);
+        else
+            for (int row = 0; row < source.Height; row++) ApplyRow(row);
         return frame with { Pixels = buffer.Finish() };
     }
 

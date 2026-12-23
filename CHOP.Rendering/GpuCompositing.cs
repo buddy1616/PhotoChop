@@ -18,7 +18,10 @@ public sealed partial class SkiaRenderer
             return "ICC-profiled CMYK document";
         int leaves = 0;
         string? reason = Check(document.Layers);
-        return reason ?? (leaves < 2 ? "fewer than two eligible render layers" : null);
+        bool photoOverlay = document.Color.Mode == ChannelColorMode.Rgb && document.IccProfile is null &&
+            document.Layers.Any(layer => layer.Visible && layer.TransformsEnabled && layer.Kind == LayerKind.Raster &&
+                layer.Effects.Any(effect => effect.Enabled && effect.Kind == EffectKind.ColorOverlay));
+        return reason ?? (leaves < 2 && !photoOverlay ? "fewer than two eligible render layers" : null);
 
         string? Check(Layer[] layers)
         {
@@ -59,6 +62,7 @@ public sealed partial class SkiaRenderer
         private Document? retainedDocument;
         private object? retainedDocumentOwner;
         private string readbackWork = "steady frame";
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pixels, Pixels> displayPixels = new();
         private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pixels, EffectTextureKeys> effectKeys = new();
         private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pixels, EffectTextureKeys> stackEffectKeys = new();
 
@@ -293,7 +297,10 @@ public sealed partial class SkiaRenderer
                         drawEffects: document.Color.Mode == ChannelColorMode.Rgb && document.IccProfile is null
                             ? (c, item, chain, bounds, paint, glow) =>
                                 TryDrawPackedFill(c, item, chain, bounds, paint, owner) ||
-                                ((document.Color == PixelBuffer.Rgba8 || item.Kind == LayerKind.Fill && glow is null &&
+                                ((document.Color == PixelBuffer.Rgba8 ||
+                                    glow is null && item.Kind == LayerKind.Raster &&
+                                        chain.Where(ProcessesPixels).All(effect => effect.Kind == EffectKind.ColorOverlay) ||
+                                    item.Kind == LayerKind.Fill && glow is null &&
                                     chain.Count(ProcessesPixels) == 1 && chain.Any(effect => effect.Enabled && effect.Kind == EffectKind.GradientOverlay)) &&
                                 DrawGpuEffects(c, item, chain, bounds, paint, owner, glow))
                             : null);
@@ -401,6 +408,9 @@ public sealed partial class SkiaRenderer
                 var source = renderer.PrepareLayer(layer with { FillOpacity = 1 }, ordered[..start], fillArea: fillArea);
                 if (source is null) return true;
                 var pixels = source.Pixels;
+                if (pixels.Native is not null && ordered[start..].All(effect => effect.Kind == EffectKind.ColorOverlay) &&
+                    pixels.Native.Settings.Mode == ChannelColorMode.Rgb)
+                    pixels = displayPixels.GetValue(pixels, original => new(original.Width, original.Height, original.Rgba));
                 if (pixels.Native is not null || Math.Max(pixels.Width, pixels.Height) > context.MaxRenderTargetSize)
                     return false;
 
