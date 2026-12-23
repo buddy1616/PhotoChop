@@ -45,31 +45,45 @@ public sealed partial class SkiaRenderer
         var world = WorldMatrix(doc.Layers, layer.Id, SKMatrix.Identity) ?? SKMatrix.Identity;
         var output = new PixelBuffer(source.Width, source.Height, PixelBuffer.Settings(source));
         output.Copy(source, 0, 0, source.Width * source.Height);
-        bool changed = false;
-        for (int y = 0; y < source.Height; y++)
-        for (int x = 0; x < source.Width; x++)
+        var depth = PixelBuffer.Settings(source).Depth;
+        int steps = PixelBuffer.Settings(source).Mode == ChannelColorMode.Cmyk ? 0 :
+            depth == ChannelDepth.Bit8 ? 255 : depth == ChannelDepth.Bit16 ? 65535 : 0;
+        double[]? lookup = steps == 0 ? null : Enumerable.Range(0, steps + 1).Select(i => curve((double)i / steps)).ToArray();
+        int changed = 0;
+        void AdjustRow(int y)
         {
-            double weight = 1;
-            if (doc.Selection is not null)
+            bool rowChanged = false;
+            for (int x = 0; x < source.Width; x++)
             {
-                var point = world.MapPoint(raster.X + x + .5f, raster.Y + y + .5f);
-                weight = doc.SelectionAmount((int)Math.Floor(point.X), (int)Math.Floor(point.Y)) / 255d;
-                if (weight == 0) continue;
+                double weight = 1;
+                if (doc.Selection is not null)
+                {
+                    var point = world.MapPoint(raster.X + x + .5f, raster.Y + y + .5f);
+                    weight = doc.SelectionAmount((int)Math.Floor(point.X), (int)Math.Floor(point.Y)) / 255d;
+                    if (weight == 0) continue;
+                }
+                int index = y * source.Width + x;
+                var before = PixelBuffer.Get(source, index);
+                if (before.A == 0) continue;
+                double Map(double value)
+                {
+                    double mapped = lookup is null ? curve(value) : lookup[Math.Clamp((int)Math.Round(value * steps), 0, steps)];
+                    return value + (mapped - value) * weight;
+                }
+                var after = before with
+                {
+                    R = channel is LevelsChannel.Rgb or LevelsChannel.Red ? Map(before.R) : before.R,
+                    G = channel is LevelsChannel.Rgb or LevelsChannel.Green ? Map(before.G) : before.G,
+                    B = channel is LevelsChannel.Rgb or LevelsChannel.Blue ? Map(before.B) : before.B
+                };
+                if (before == after) continue;
+                output.Set(index, after);
+                rowChanged = true;
             }
-            int index = y * source.Width + x;
-            var before = PixelBuffer.Get(source, index);
-            if (before.A == 0) continue;
-            double Map(double value) => value + (curve(value) - value) * weight;
-            var after = before with
-            {
-                R = channel is LevelsChannel.Rgb or LevelsChannel.Red ? Map(before.R) : before.R,
-                G = channel is LevelsChannel.Rgb or LevelsChannel.Green ? Map(before.G) : before.G,
-                B = channel is LevelsChannel.Rgb or LevelsChannel.Blue ? Map(before.B) : before.B
-            };
-            if (before == after) continue;
-            output.Set(index, after);
-            changed = true;
+            if (rowChanged) Interlocked.Exchange(ref changed, 1);
         }
-        return changed ? layer with { Pixels = output.Finish(), RasterX = raster.X, RasterY = raster.Y, PixelShifts = [] } : layer;
+        if ((long)source.Width * source.Height >= 262144) Parallel.For(0, source.Height, AdjustRow);
+        else for (int y = 0; y < source.Height; y++) AdjustRow(y);
+        return changed != 0 ? layer with { Pixels = output.Finish(), RasterX = raster.X, RasterY = raster.Y, PixelShifts = [] } : layer;
     }
 }

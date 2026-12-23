@@ -9,6 +9,36 @@ namespace Chop.Tests;
 public sealed class GpuIntegrationTests
 {
     [EglFact]
+    public void ImportedPhotoAdjustmentsInsideGroupUseGpuPreview()
+    {
+        using var egl = new EglContext();
+        var renderer = new SkiaRenderer { Diagnostics = new() };
+        var input = new Pixels(2, 1, [180, 140, 100, 255, 100, 180, 220, 255]);
+        var native = PixelBuffer.Convert(input, new(ChannelColorMode.Rgb, ChannelDepth.Bit16));
+        var photo = new Layer("photo", "Photo", LayerKind.Raster) { Pixels = native };
+        var group = new Layer("group", "Group", LayerKind.Group) { Children = [photo] };
+        var document = new Document("test", 1024, 1024)
+        {
+            Color = new(ChannelColorMode.Rgb, ChannelDepth.Bit16), Layers = [group]
+        };
+        using var gpu = renderer.CreateGpuCompositor(egl.Skia);
+        var owner = new object();
+        foreach (var effect in new[]
+        {
+            new Effect("hue", EffectKind.HueSaturation, A: 60, B: .5),
+            new Effect("tint", EffectKind.ColorOverlay, Mode: Blend.Multiply, Ink: "#FFFF0000")
+        })
+        {
+            var changed = document.ReplaceLayer("photo", photo with { Effects = [effect] });
+            Assert.Null(SkiaRenderer.GpuIneligibilityReason(changed));
+            var result = Assert.IsType<Pixels>(gpu.Composite(changed, cacheOwner: owner));
+            var fidelity = EffectBenchmarkReport.Compare(renderer.Composite(changed), result);
+            Assert.InRange(fidelity.MaxPremultipliedColorDelta, 0, 3);
+            Assert.Contains(renderer.Diagnostics!.Snapshot().Metrics, metric => metric.Name == $"GPU effect · {effect.Kind}");
+        }
+    }
+
+    [EglFact]
     public void ImportedPhotoColorOverlayUpdatesGpuPreviewAndMatchesCpu()
     {
         using var egl = new EglContext();
