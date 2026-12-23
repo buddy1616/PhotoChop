@@ -9,6 +9,30 @@ namespace Chop.Tests;
 public sealed class GpuIntegrationTests
 {
     [EglFact]
+    public void ImportedPhotoColorOverlayUpdatesGpuPreviewAndMatchesCpu()
+    {
+        using var egl = new EglContext();
+        var renderer = new SkiaRenderer { Diagnostics = new() };
+        var engine = new CommandEngine(renderer);
+        var source = new Pixels(2, 1, [180, 140, 100, 255, 100, 180, 220, 255]);
+        engine.Execute(Command.Of("document.importImage", new ImageImportArgs("photo", "Photo", Data: renderer.EncodePng(source))));
+        var doc = engine.Current! with { Width = 1024, Height = 1024 };
+        using var gpu = renderer.CreateGpuCompositor(egl.Skia);
+        var owner = new object();
+        var initial = renderer.Composite(doc);
+        foreach (var mode in new[] { Blend.Normal, Blend.Multiply, Blend.Color })
+        {
+            var effect = new Effect("tint", EffectKind.ColorOverlay, Mode: mode, Ink: "#FFFF0000");
+            var preview = engine.Preview(doc, Command.Of("effect.add", effect, "photo"));
+            var result = Assert.IsType<Pixels>(gpu.Composite(preview, cacheOwner: owner));
+            Assert.False(initial.Rgba.AsSpan(0, 8).SequenceEqual(result.Rgba.AsSpan(0, 8)));
+            var fidelity = EffectBenchmarkReport.Compare(renderer.Composite(preview), result);
+            Assert.InRange(fidelity.MaxPremultipliedColorDelta, 0, 2);
+        }
+        Assert.Contains(renderer.Diagnostics!.Snapshot().Metrics, metric => metric.Name == "GPU effect · ColorOverlay");
+    }
+
+    [EglFact]
     public void PosedPuppetRendersOnGpuWithCpuFidelity()
     {
         using var egl = new EglContext();
