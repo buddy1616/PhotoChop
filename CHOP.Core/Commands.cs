@@ -166,6 +166,9 @@ public sealed class CommandEngine(IRasterBackend backend)
         return ExecuteEditAsync(Command.Of(command, 0, target));
     }
 
+    public Task ExecuteAdjustmentAsync(Effect effect, string target, bool mask = false) =>
+        ExecuteEditAsync(Command.Of(mask ? "mask.filter" : "layer.filter", effect, target));
+
     public Task ExecuteLevelsAsync(LevelsArgs args, string target, bool mask = false) =>
         ExecuteEditAsync(Command.Of(mask ? "mask.levels" : "layer.levels", args, target));
 
@@ -429,6 +432,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "mask.move" or "mask.align" => "Move mask",
         "mask.flip" => "Flip mask",
         "mask.filter" => $"Apply {EffectLabel(command.Read<Effect>().Kind)} to mask",
+        "layer.filter" => $"Apply {EffectLabel(command.Read<Effect>().Kind)}",
         "mask.gradient" => "Draw mask gradient",
         "mask.bucket" or "mask.fill" => "Fill mask",
         "mask.shape" => "Draw shape on mask",
@@ -2117,6 +2121,15 @@ public sealed class CommandEngine(IRasterBackend backend)
                 }
                 return Edit(layer => layer.Kind == LayerKind.Raster ? backend.AdjustLevels(doc, layer, levels)
                     : throw new InvalidDataException("Select a raster layer to adjust Levels."));
+            case "layer.filter":
+            {
+                var adjustment = command.Read<Effect>();
+                if (adjustment.Kind is not (EffectKind.BrightnessContrast or EffectKind.HueSaturation or EffectKind.Opacity or EffectKind.Burn or EffectKind.Dodge))
+                    throw new InvalidDataException("Choose an image adjustment.");
+                CheckEffect(adjustment);
+                return Edit(layer => layer.Kind == LayerKind.Raster ? backend.FilterRaster(doc, layer, adjustment)
+                    : throw new InvalidDataException("Select a raster layer to adjust its pixels."));
+            }
             case "mask.filter":
                 var maskFilter = command.Read<Effect>().NormalizeNoise();
                 if (maskFilter.Kind is not (EffectKind.BrightnessContrast or EffectKind.HueSaturation or EffectKind.Opacity or
