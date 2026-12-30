@@ -707,7 +707,22 @@ public partial class MainWindow
                 rowActions.Children.Add(Button("Edit", () => { if (EffectForm(effect) is { } edited) RunLayer("effect.update", edited); }));
             if (i > 0) rowActions.Children.Add(Button("↑", () => RunLayer("effect.reorder", new EffectOrder(effect.Id, index - 1)), "Move effect up"));
             if (i + 1 < layer.Effects.Length) rowActions.Children.Add(Button("↓", () => RunLayer("effect.reorder", new EffectOrder(effect.Id, index + 1)), "Move effect down"));
-            rowActions.Children.Add(Button("×", () => RunLayer("effect.remove", effect.Id), "Remove effect"));
+            var bake = Button("Bake", async () =>
+            {
+                if (active is not { } session) return;
+                StartWaiting();
+                try
+                {
+                    await session.Engine.ExecuteEffectBakeAsync(effect.Id, layer.Id);
+                    if (ReferenceEquals(active, session)) Refresh();
+                }
+                catch (Exception error) { Guard(() => throw error); }
+                finally { StopWaiting(); }
+            }, "Bake the first enabled effect into the layer pixels");
+            bake.IsEnabled = CommandEngine.CanBakeEffect(layer, effect.Id);
+            ToolTipService.SetShowOnDisabled(bake, true);
+            rowActions.Children.Add(bake);
+            rowActions.Children.Add(Button("🗑", () => RunLayer("effect.remove", effect.Id), "Remove effect"));
             panel.Children.Add(rowActions);
         }
     }

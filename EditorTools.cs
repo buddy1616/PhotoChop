@@ -1385,6 +1385,8 @@ public partial class MainWindow
             e.Handled = true;
             return;
         }
+        if (interactiveTransform is not null && e.Key == Key.Enter &&
+            e.OriginalSource is TextBox { Tag: "TransformDimension" }) return;
         if (interactiveTransform is not null && e.Key is Key.Escape or Key.Enter)
         {
             if (e.Key == Key.Enter) ApplyTransform(); else CancelTransform();

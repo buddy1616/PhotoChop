@@ -43,6 +43,8 @@ public partial class MainWindow
         public EditorCanvas.TransformImage? Image { get; set; }
         public Point Center => new(Corners.Average(p => p.X), Corners.Average(p => p.Y));
         public bool Antialias { get; set; } = true;
+        public bool ConstrainProportions { get; set; } = true;
+        public Action? SyncDimensions { get; set; }
         public WarpArgs Args => new(Kind, Source, Corners.Select(p => new PointD(p.X, p.Y)).ToArray(),
             SavePivot: !Mask && (PivotChanged || HasPivot), CanvasPivot: HasPivot ? new(Origin.X, Origin.Y) : null, Antialias: Kind == SpatialKind.FreeTransform && Antialias);
     }
@@ -168,6 +170,7 @@ public partial class MainWindow
             }
         };
         ToolOptions.Children.Add(live);
+        if (state.Kind == SpatialKind.FreeTransform) AddTransformDimensions(state);
         if (state.Kind == SpatialKind.FreeTransform && (state.Mask || state.Command.Name == "layer.warpPixels" &&
             ActiveLayer() is { IsGeneratedArtwork: false, Kind: not LayerKind.Text }))
         {
@@ -182,6 +185,73 @@ public partial class MainWindow
         }
         ToolOptions.Children.Add(Button("Apply", ApplyTransform, "Apply transform (Enter)"));
         ToolOptions.Children.Add(Button("Cancel", CancelTransform, "Cancel transform (Esc)"));
+    }
+
+    private void AddTransformDimensions(TransformInteraction state)
+    {
+        var units = new ComboBox { ItemsSource = new[] { "%", "px", "in", "mm" }, SelectedIndex = 0,
+            Width = 58, Margin = new Thickness(2, 0, 6, 0) };
+        var width = new TextBox { Width = 68, Tag = "TransformDimension", Margin = new Thickness(2, 0, 5, 0) };
+        var height = new TextBox { Width = 68, Tag = "TransformDimension", Margin = new Thickness(2, 0, 5, 0) };
+        var constrain = new CheckBox { Content = "Constrain proportions", IsChecked = true,
+            IsEnabled = !state.LayoutGroup, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 8, 0) };
+        double resolution = state.Session.Engine.Current?.PixelsPerInch ?? 72;
+        double Pixels(double value, double original) => units.SelectedIndex switch
+        {
+            0 => original * value / 100, 2 => value * resolution, 3 => value * resolution / 25.4, _ => value
+        };
+        double Display(double pixels, double original) => units.SelectedIndex switch
+        {
+            0 => pixels / original * 100, 2 => pixels / resolution, 3 => pixels * 25.4 / resolution, _ => pixels
+        };
+        void Sync()
+        {
+            var w = (state.Corners[1] - state.Corners[0]).Length;
+            var h = (state.Corners[3] - state.Corners[0]).Length;
+            width.Text = Display(w, state.Source.Width).ToString("0.###");
+            height.Text = Display(h, state.Source.Height).ToString("0.###");
+        }
+        void ApplyDimension(bool horizontal)
+        {
+            var field = horizontal ? width : height;
+            if (!double.TryParse(field.Text, out double number) || !double.IsFinite(number) || number <= 0)
+            { Sync(); return; }
+            var anchor = state.Corners[0];
+            var x = state.Corners[1] - anchor;
+            var y = state.Corners[3] - anchor;
+            double determinant = x.X * y.Y - x.Y * y.X;
+            if (Math.Abs(determinant) < 1e-9) { Sync(); return; }
+            double sx = horizontal ? Pixels(number, state.Source.Width) / x.Length : 1;
+            double sy = horizontal ? 1 : Pixels(number, state.Source.Height) / y.Length;
+            if (state.LayoutGroup || state.ConstrainProportions)
+                sx = sy = horizontal ? sx : sy;
+            if (sx is < .01 or > 100 || sy is < .01 or > 100) { Sync(); return; }
+            Point[] Scale(Point[] points) => points.Select(point =>
+            {
+                var d = point - anchor;
+                double a = (d.X * y.Y - d.Y * y.X) / determinant;
+                double b = (x.X * d.Y - x.Y * d.X) / determinant;
+                return anchor + x * (a * sx) + y * (b * sy);
+            }).ToArray();
+            var result = Scale(state.Corners);
+            var origin = Scale([state.Origin])[0];
+            UpdateTransformGeometry(state, result, origin);
+            Sync();
+        }
+        width.LostKeyboardFocus += (_, _) => ApplyDimension(true);
+        height.LostKeyboardFocus += (_, _) => ApplyDimension(false);
+        width.KeyDown += (_, e) => { if (e.Key == Key.Enter) { ApplyDimension(true); e.Handled = true; } };
+        height.KeyDown += (_, e) => { if (e.Key == Key.Enter) { ApplyDimension(false); e.Handled = true; } };
+        units.SelectionChanged += (_, _) => Sync();
+        constrain.Click += (_, _) => state.ConstrainProportions = constrain.IsChecked == true;
+        ToolOptions.Children.Add(new TextBlock { Text = "W", VerticalAlignment = VerticalAlignment.Center });
+        ToolOptions.Children.Add(width);
+        ToolOptions.Children.Add(new TextBlock { Text = "H", VerticalAlignment = VerticalAlignment.Center });
+        ToolOptions.Children.Add(height);
+        ToolOptions.Children.Add(units);
+        ToolOptions.Children.Add(constrain);
+        state.SyncDimensions = Sync;
+        Sync();
     }
 
     private async Task PrepareTransformImage(TransformInteraction state, Document doc, Layer layer)
@@ -411,7 +481,7 @@ public partial class MainWindow
         }
         else if (state.Handle is >= 4 and <= 7)
         {
-            bool proportional = state.LayoutGroup || !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+            bool proportional = state.LayoutGroup || state.ConstrainProportions != Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
             result = TransformBoxGeometry.ResizeEdge(start.Select(p => new PointD(p.X, p.Y)).ToArray(),
                 state.Handle - 4, new PointD(delta.X, delta.Y), proportional)
                 .Select(p => new Point(p.X, p.Y)).ToArray();
@@ -425,7 +495,7 @@ public partial class MainWindow
             var next = initial + delta;
             double sx = Math.Clamp(Vector.Multiply(next, x) / Vector.Multiply(initial, x), .01, 100);
             double sy = Math.Clamp(Vector.Multiply(next, y) / Vector.Multiply(initial, y), .01, 100);
-            if (state.LayoutGroup || !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+            if (state.LayoutGroup || state.ConstrainProportions != Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
                 sx = sy = Math.Clamp(Vector.Multiply(next, initial) / initial.LengthSquared, .01, 100);
             result = start.Select(p => anchor + x * (Vector.Multiply(p - anchor, x) * sx) +
                 y * (Vector.Multiply(p - anchor, y) * sy)).ToArray();
@@ -443,6 +513,7 @@ public partial class MainWindow
             state.Origin = origin;
             state.Changed = true;
             ShowTransformBox();
+            state.SyncDimensions?.Invoke();
             PreviewTransform();
         }
         catch (InvalidDataException) { }

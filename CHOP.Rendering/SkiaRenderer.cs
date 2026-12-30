@@ -644,6 +644,14 @@ public sealed partial class SkiaRenderer : IRasterBackend
             canvas.DrawImage(image, frame.X, frame.Y, new SKSamplingOptions(SKFilterMode.Linear), paint),
             Diagnostics, "CPU frame image cache");
 
+    public RasterEdit BakeSingleEffect(Document document, Layer layer, Effect effect)
+    {
+        var source = layer with { Mask = null, VectorMask = null, FillOpacity = 1, Effects = [effect] };
+        var result = PrepareLayer(source, [effect], NativePrecision(document));
+        return result is { } frame ? new(frame.Pixels, frame.X, frame.Y)
+            : throw new InvalidDataException("The layer has no pixels to bake.");
+    }
+
     public RasterEdit RasterizeLayer(Document document, Layer layer)
     {
         if (layer.Kind == LayerKind.ParticleEmitter || layer.Effects.Any(effect => effect.Enabled && effect.Replication?.Type == ReplicationType.ParticleEmitter))
