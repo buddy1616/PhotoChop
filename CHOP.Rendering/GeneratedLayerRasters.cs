@@ -28,6 +28,16 @@ public sealed partial class SkiaRenderer
         int centerSize = Math.Max(1, (int)Math.Round(width * settings.CenterPercent / 100d));
         int centerStart = (width - centerSize) / 2;
         int centerEnd = centerStart + centerSize;
+        if (settings.CenterImage is { Length: > 0 } imageBytes)
+        {
+            using var image = SKImage.FromEncodedData(imageBytes) ?? throw new InvalidDataException("Invalid QR center image.");
+            float boxSize = centerSize * unit * (float)(settings.CenterImageScale / 100);
+            float scale = Math.Min(boxSize / image.Width, boxSize / image.Height);
+            float x = offset + (centerStart + centerSize / 2f) * unit;
+            float y = offset + (centerStart + centerSize / 2f) * unit;
+            var rect = SKRect.Create(x - image.Width * scale / 2, y - image.Height * scale / 2, image.Width * scale, image.Height * scale);
+            canvas.DrawImage(image, rect, new SKSamplingOptions(SKFilterMode.Linear));
+        }
         int version = (width - 21) / 4;
         int[] alignment = AlignmentCenters(version, width);
         for (int y = 0; y < width; y++)
@@ -37,7 +47,7 @@ public sealed partial class SkiaRenderer
             bool structural = alignmentPattern || x == 6 || y == 6 ||
                 x <= 8 && (y <= 8 || y >= width - 8) || y <= 8 && x >= width - 8 ||
                 version >= 7 && (x < 6 && y >= width - 11 || y < 6 && x >= width - 11);
-            bool hole = settings.BlankCenter && !structural && x >= centerStart && x < centerEnd && y >= centerStart && y < centerEnd;
+            bool hole = (settings.BlankCenter || settings.CenterImage is { Length: > 0 }) && !structural && x >= centerStart && x < centerEnd && y >= centerStart && y < centerEnd;
             if (hole || !modules[y + 4][x + 4]) continue;
             var rect = SKRect.Create(offset + x * unit, offset + y * unit, unit, unit);
             if (settings.ModuleShape == QrModuleShape.Dot && !structural && unit >= 2)

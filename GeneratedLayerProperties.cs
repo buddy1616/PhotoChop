@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media.Imaging;
 using Chop.Core;
+using Microsoft.Win32;
 using Chop.Rendering;
 
 namespace PhotoChop;
@@ -58,16 +59,34 @@ public partial class MainWindow
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var session = active;
         string background = settings.Background, ink = settings.Ink;
+        byte[]? centerImage = settings.CenterImage;
+        var imageRow = new WrapPanel();
+        var imageScale = Number(imageRow, "Image scale (%)", settings.CenterImageScale, 1, 100);
+        panel.Children.Add(imageRow);
         var autosave = new PropertyAutoSave(dialog, status, () =>
         {
             if (!ReferenceEquals(active, session)) return;
             var change = new QrCodeSettings(content.Text, center.IsChecked == true, (QrModuleShape)shape.SelectedItem,
                 double.Parse(radius.Text, CultureInfo.CurrentCulture), int.Parse(padding.Text, CultureInfo.CurrentCulture), background, ink,
-                int.Parse(centerSize.Text, CultureInfo.CurrentCulture));
+                int.Parse(centerSize.Text, CultureInfo.CurrentCulture), centerImage,
+                double.Parse(imageScale.Text, CultureInfo.CurrentCulture));
             change.Validate();
             if (session?.Engine.Current?.AllLayers().FirstOrDefault(item => item.Id == layer.Id)?.QrCode != change)
                 Run("qr.settings", change, layer.Id);
         });
+        imageRow.Children.Add(Button("Load image…", () =>
+        {
+            var picker = new OpenFileDialog { Filter = "Images|*.png;*.jpg;*.jpeg;*.webp;*.ico;*.heic;*.heif;*.avif;*.bmp;*.tif;*.tiff;*.gif" };
+            if (picker.ShowDialog(dialog) != true) return;
+            Guard(() =>
+            {
+                centerImage = renderer.EncodePng(renderer.DecodeImage(File.ReadAllBytes(picker.FileName)));
+                center.IsChecked = true;
+                centerSize.IsEnabled = true;
+                autosave.Queue();
+            });
+        }));
+        imageRow.Children.Add(Button("Remove image", () => { centerImage = null; autosave.Queue(); }));
         var colors = new WrapPanel();
         colors.Children.Add(new Label { Content = "Background" });
         colors.Children.Add(StyleFields.Swatch(dialog, "QR background", background, value => { background = value; autosave.Queue(); }));
@@ -75,7 +94,7 @@ public partial class MainWindow
         colors.Children.Add(StyleFields.Swatch(dialog, "QR code color", ink, value => { ink = value; autosave.Queue(); }));
         panel.Children.Add(colors);
         panel.Children.Add(status);
-        autosave.Watch(content, center, shape, radius, padding, centerSize);
+        autosave.Watch(content, center, shape, radius, padding, centerSize, imageScale);
     }
 
     private void AddAudioProperties(Window dialog, Layer layer, StackPanel panel)

@@ -166,6 +166,9 @@ public sealed class CommandEngine(IRasterBackend backend)
         return ExecuteEditAsync(Command.Of(command, 0, target));
     }
 
+    public Task ExecuteEffectBakeAsync(string effectId, string target) =>
+        ExecuteEditAsync(Command.Of("effect.bake", effectId, target));
+
     public Task ExecuteAdjustmentAsync(Effect effect, string target, bool mask = false) =>
         ExecuteEditAsync(Command.Of(mask ? "mask.filter" : "layer.filter", effect, target));
 
@@ -408,6 +411,7 @@ public sealed class CommandEngine(IRasterBackend backend)
         "layout.crop" => "Crop Canvas to Layout",
         "layout.line" => "Move Layout Line Endpoint",
         "layer.bakeNew" => "Bake into New Layer",
+        "effect.bake" => "Bake Layer Effect",
         "layout.update" => "Update Layout Properties",
         "layer.createChop" => "Create Chop Layer",
         "layer.rebakeChop" => "Re-bake Chop Layer",
@@ -2589,6 +2593,27 @@ public sealed class CommandEngine(IRasterBackend backend)
                 }).ToArray();
                 return Edit(layer => layer with { Effects = [.. layer.Effects, .. pastedEffects] });
             }
+            case "effect.bake":
+            {
+                string effectId = command.Read<string>();
+                return Edit(layer =>
+                {
+                    if (layer.Kind is not (LayerKind.Raster or LayerKind.Text or LayerKind.Rectangle or LayerKind.Ellipse or LayerKind.QrCode) ||
+                        layer.Layout is not null || layer.Puppet is not null || layer.PuppetPart is not null)
+                        throw new InvalidDataException("Choose a raster or individual artwork layer to bake this effect.");
+                    var chosen = layer.Effects.FirstOrDefault(effect => effect.Id == effectId)
+                        ?? throw new InvalidDataException("The effect no longer exists.");
+                    if (!CanBakeEffect(layer, effectId))
+                        throw new InvalidDataException("Bake the first enabled effect in the stack to preserve its appearance.");
+                    var pixels = backend.BakeSingleEffect(doc, layer, chosen);
+                    return layer with
+                    {
+                        Kind = LayerKind.Raster, Pixels = pixels.Pixels, RasterX = pixels.X, RasterY = pixels.Y,
+                        PixelShifts = [], Width = pixels.Pixels.Width, Height = pixels.Pixels.Height,
+                        Effects = layer.Effects.Where(effect => effect.Id != effectId).ToArray()
+                    };
+                });
+            }
             case "effect.add":
                 var effect = command.Read<Effect>().NormalizeNoise();
                 CheckEffect(effect);
@@ -2735,6 +2760,19 @@ public sealed class CommandEngine(IRasterBackend backend)
             return double.IsFinite(previous.X) && double.IsFinite(previous.Y)
                 ? doc.SelectionAmount((int)Math.Floor(previous.X), (int)Math.Floor(previous.Y)) : (byte)0;
         });
+    }
+
+    public static bool CanBakeEffect(Layer layer, string effectId)
+    {
+        if (layer.Kind is not (LayerKind.Raster or LayerKind.Text or LayerKind.Rectangle or LayerKind.Ellipse or LayerKind.QrCode) ||
+            layer.Layout is not null || layer.Puppet is not null || layer.PuppetPart is not null || !layer.TransformsEnabled)
+            return false;
+        var effects = layer.Effects;
+        IEnumerable<Effect> ordered = effects;
+        if (effects.All(effect => effect.PhotoshopStyle) &&
+            effects.Select(effect => effect.PhotoshopOrder()).SequenceEqual(effects.Select(effect => effect.PhotoshopOrder()).Order()))
+            ordered = effects.OrderBy(effect => effect.Kind is EffectKind.ColorOverlay or EffectKind.GradientOverlay or EffectKind.PatternOverlay ? -1 : effect.PhotoshopOrder());
+        return ordered.FirstOrDefault(effect => effect.Enabled && effect.Kind != EffectKind.BlendMode)?.Id == effectId;
     }
 
     private static string TextLayerTitle(string content)
